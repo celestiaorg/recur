@@ -202,7 +202,11 @@ impl SettingsView {
         } else {
             s.child_workspace_model.clone()
         };
-        let opts = [("parent", "Calling chat"), ("mode", "Mode default")];
+        let opts = [
+            ("parent", "Calling chat"),
+            ("mode", "Mode default"),
+            ("agent", "Agent picks"),
+        ];
         let w = radios_width(&opts.map(|o| o.1), window);
         let mut radios = div().flex().flex_col().gap(px(2.)).w_full().mt(px(-6.));
         for (val, label) in opts {
@@ -235,7 +239,7 @@ impl SettingsView {
                         "child-model",
                         "Child workspace model",
                         Some(vec![span(
-                            "When Agent opens a child workspace. Mode default uses the model for that child's mode above.",
+                            "When Agent opens a child workspace. Mode default uses the model for that child's mode above. Agent picks lets the agent choose a model per child, else the calling chat's. A model you name in chat always wins.",
                         )]),
                         cx,
                     )

@@ -137,6 +137,7 @@ async fn the_dock_mode_shapes_the_turn() {
         assert!(!has_tool(&s, t), "ask must not get {t}");
     }
     assert!(p.contains("create_artifact"));
+    assert!(!s.turn_append_prompt.contains("This chat runs on"));
     assert!(!s.mcp_url.is_empty());
     assert_eq!(fx.eng().workspace_chat_selection(&ws.id, "PA").2, "ask");
     let tabs = fx.eng().list_workspace_chats(&ws.id);
@@ -190,7 +191,21 @@ async fn the_dock_mode_shapes_the_turn() {
     ] {
         assert!(p.contains(want), "agent append missing {want:?}");
     }
+    assert!(
+        s.turn_append_prompt
+            .contains("This chat runs on claude-code/sonnet."),
+        "{}",
+        s.turn_append_prompt
+    );
     assert_eq!(fx.eng().workspace_chat_selection(&ws.id, "PA").2, "agent");
+
+    let mut set = fx.te.store.settings();
+    set.model_agent.clear();
+    fx.te.store.set_settings(set);
+    fx.send_mode(&ws.id, "PA2", "no model", "", "agent").await;
+    let s = last();
+    assert!(has_tool(&s, mcp::CREATE_WORKSPACE));
+    assert!(!s.turn_append_prompt.contains("This chat runs on"));
     fx.te.close().await;
 }
 

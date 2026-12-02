@@ -601,6 +601,15 @@ impl Host for EngineHost {
         }
     }
 
+    fn tool_description_note(&self, ws: &str, tool: &str) -> String {
+        match self.engine() {
+            Some(e) if tool == recur_agent_tools::names::CREATE_WORKSPACE => {
+                e.create_workspace_model_note(ws)
+            }
+            _ => String::new(),
+        }
+    }
+
     async fn create_workspace(&self, ws: &str, agent: &str, req: CreateWorkspaceRequest) -> String {
         match self.engine() {
             Some(e) => e.create_workspace_from_chat(ws, agent, req).await,

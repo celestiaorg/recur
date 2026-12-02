@@ -395,11 +395,14 @@ impl AppServices {
     }
 
     /// The boot work that runs once the bus reaches the UI: the git and
-    /// Cursor bridge checks, scheduled prompts, auto-resume, the PR sweep,
-    /// the provider usage poller and the Insights tool call backfill.
+    /// Cursor bridge checks, the model catalog for create_workspace, scheduled
+    /// prompts, auto-resume, the PR sweep, the provider usage poller and the
+    /// Insights tool call backfill.
     pub async fn start(self: &Arc<Self>) {
         self.engine.check_git();
         self.check_cursor_bridge();
+        let me = Arc::clone(self);
+        tokio::spawn(async move { me.model_catalog(false).await });
         if let Err(e) = self.engine.start_scheduled_prompts().await {
             tracing::warn!("scheduled prompts: {e}");
         }

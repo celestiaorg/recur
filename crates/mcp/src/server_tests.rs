@@ -75,6 +75,13 @@ impl Capture {
 
 #[async_trait::async_trait]
 impl Host for Capture {
+    fn tool_description_note(&self, ws: &str, tool: &str) -> String {
+        match tool {
+            "create_workspace" => format!("Models for {ws:?}."),
+            _ => String::new(),
+        }
+    }
+
     fn report_finding(&self, ws: &str, agent: &str, f: Finding) -> StoredFinding {
         self.findings
             .lock()
@@ -986,6 +993,10 @@ async fn initialize_and_tools_list() {
         assert!(!t.input_schema.is_empty(), "{} has an empty schema", t.name);
         let probe: Value = serde_json::from_str(&t.input_schema).unwrap();
         assert!(probe.is_object(), "{}", t.name);
+    }
+    for t in &tools {
+        let noted = t.description.ends_with(" Models for \"\".");
+        assert_eq!(noted, t.name == "create_workspace", "{}", t.name);
     }
     let names: HashSet<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     for want in [

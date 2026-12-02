@@ -1,7 +1,8 @@
 //! The `create_workspace` tool: an Agent chat or Ask Recur starts a fresh
-//! workspace (triage schedules, one workspace per issue). Model and flags
-//! follow Settings (the calling chat's pick, or the mode's default); Simplify
-//! follows the calling chat. Idempotent on title, so a recurring schedule
+//! workspace (triage schedules, one workspace per issue). A different
+//! `model` from the picker catalog wins (with its default flags); otherwise
+//! model and flags follow Settings (the calling chat's pick, or the mode's
+//! default); Simplify follows the calling chat. Idempotent on title, so a recurring schedule
 //! cannot fan out the same issue twice. By default a workspace in the
 //! caller's project is a merge-back child of the caller; Ask Recur (no
 //! calling workspace) always creates standalone ones.
@@ -9,10 +10,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use recur_agent::catalog::{ModelGroup, default_flags_from_dims};
 use recur_agent_tools::CreateWorkspaceRequest;
 use recur_domain::{
-    CHAT_MODE_AGENT, CHAT_MODE_LOOP, CHILD_WORKSPACE_MODEL_MODE, ChildFanOut, Workspace,
-    normalize_chat_mode,
+    CHAT_MODE_AGENT, CHAT_MODE_LOOP, CHILD_WORKSPACE_MODEL_AGENT, CHILD_WORKSPACE_MODEL_MODE,
+    ChildFanOut, Settings, Workspace, normalize_chat_mode, parse_model_ref,
 };
 
 use crate::Engine;
@@ -55,7 +57,51 @@ pub fn want_child(
     Ok(true)
 }
 
+fn catalog_refs(groups: &[ModelGroup]) -> Vec<&str> {
+    groups
+        .iter()
+        .flat_map(|g| &g.models)
+        .map(|m| m.model_ref.as_str())
+        .collect()
+}
+
+/// The list-time addendum to create_workspace's description: the `model`
+/// values and when to pass one under the current setting.
+pub fn create_workspace_model_note(
+    set: &Settings,
+    groups: &[ModelGroup],
+    from_app: bool,
+) -> String {
+    let refs = catalog_refs(groups);
+    let list = if refs.is_empty() {
+        String::new()
+    } else {
+        format!("Available models: {}. ", refs.join(", "))
+    };
+    let how = if set.effective_child_workspace_model() != CHILD_WORKSPACE_MODEL_AGENT {
+        "Set model only when the human named a model for this child; otherwise omit it and Settings decide."
+    } else if from_app {
+        "Choose the model that fits each workspace's task; omit to use that mode's default model."
+    } else {
+        "Choose the model that fits each child's task; omit to use this chat's model."
+    };
+    format!("{list}{how}")
+}
+
 impl Engine {
+    /// Services push the model picker's catalog here whenever they build it.
+    pub fn set_model_catalog(&self, groups: Vec<ModelGroup>) {
+        *self.model_catalog.lock() = groups;
+    }
+
+    pub fn create_workspace_model_note(&self, caller_workspace_id: &str) -> String {
+        create_workspace_model_note(
+            &self.settings(),
+            &self.model_catalog.lock(),
+            caller_workspace_id.is_empty(),
+        )
+    }
+
     /// Host `create_workspace`.
     pub async fn create_workspace_from_chat(
         &self,
@@ -151,6 +197,29 @@ impl Engine {
             (l.model, l.flags) = set.model_for_chat_mode(mode);
         } else {
             (l.model, l.flags, _) = self.workspace_chat_selection(caller_workspace_id, caller_code);
+        }
+        if !req.model.is_empty() && req.model != parse_model_ref(&l.model).to_string() {
+            let groups = self.model_catalog.lock();
+            match groups
+                .iter()
+                .flat_map(|g| &g.models)
+                .find(|m| m.model_ref == req.model)
+            {
+                Some(m) => {
+                    (l.model, l.flags) = (m.model_ref.clone(), default_flags_from_dims(&m.flags))
+                }
+                // simplify: before the first catalog build, Settings vet the provider only.
+                None if groups.is_empty() && !set.model_ref_unavailable(&req.model, false) => {
+                    (l.model, l.flags) = (req.model.clone(), Default::default())
+                }
+                None => {
+                    return format!(
+                        "create_workspace: model {:?} is not available; use one of: {}",
+                        req.model,
+                        catalog_refs(&groups).join(", ")
+                    );
+                }
+            }
         }
         l.simplify = self.chat_simplify(caller_workspace_id, caller_code);
         let _sched = self.schedule.lock().await;

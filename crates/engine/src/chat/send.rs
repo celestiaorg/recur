@@ -11,9 +11,10 @@ use std::time::Instant;
 
 use recur_agent::attach::DISPLAY_HIDDEN_SENTINEL;
 use recur_agent::{AgentEvent, Flags, TurnRequest, TurnResult, UserImage};
+use recur_agent_tools::names::mcp;
 use recur_domain::{
     AgentRole, CHAT_MODE_AGENT, CHAT_MODE_LOOP, CHAT_MODE_PLAN, ChatAttachment,
-    normalize_chat_mode, run_active,
+    normalize_chat_mode, parse_model_ref, run_active,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -484,7 +485,12 @@ impl Engine {
                 ),
                 &nudge,
             ),
-            turn_append_prompt: subject.clone(),
+            turn_append_prompt: match parse_model_ref(&model).to_string() {
+                m if !m.is_empty() && shape.tools.iter().any(|t| t == mcp::CREATE_WORKSPACE) => {
+                    join_append_prompt(&subject, &format!("This chat runs on {m}."))
+                }
+                _ => subject.clone(),
+            },
             allowed_tools: Some(shape.tools.clone()),
             prompt: prompt.clone(),
             display_text: if retry {

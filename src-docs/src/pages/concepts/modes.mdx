@@ -32,7 +32,8 @@ To split a task across parallel agents, start the message with: **Use child work
 - The parent can message a child. A running child is steered mid-turn; a finished child that is not yet merged or archived starts a new turn and reports back again.
 - Children appear nested under their parent in the sidebar. Open one to watch or chat with it directly.
 - Children do not create children of their own.
-- **Settings → Models → Child workspace model** chooses whether a child copies the calling chat's model or uses its mode's default.
+- Name a model when you ask for a child ("use Opus for this one") and the agent starts the child on it.
+- Otherwise **Settings → Models → Child workspace model** decides: **Calling chat** copies the calling chat's model, **Mode default** uses the child's mode default, and **Agent picks** lets the agent choose a model that fits each child's task, falling back to the calling chat's model.
 
 - Ask for a workspace in another project by name, and the agent starts a standalone workspace there. It is not a child and does not merge back.
 

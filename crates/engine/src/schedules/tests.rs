@@ -6,13 +6,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Local, TimeZone, Utc};
+use recur_agent::catalog::{FlagDimension, FlagOption, ModelChoice, ModelGroup};
 use recur_agent::error::ErrorKind;
 use recur_agent::{Provider, ProviderError};
 use recur_agent_tools::CreateWorkspaceRequest;
 use recur_domain::{
     APP_AGENT_CODE, AgentRole, CHAT_MODE_ASK, CHAT_MODE_LOOP, CHAT_MODE_PLAN,
-    CHILD_WORKSPACE_MODEL_MODE, CHILD_WORKSPACE_MODEL_PARENT, Flags, PROVIDER_CLAUDE_CODE, Pr,
-    PrSource, ScheduledPrompt, ScheduledPromptRun, UserQuestion, WorkspaceState,
+    CHILD_WORKSPACE_MODEL_AGENT, CHILD_WORKSPACE_MODEL_MODE, CHILD_WORKSPACE_MODEL_PARENT, Flags,
+    PROVIDER_CLAUDE_CODE, Pr, PrSource, ScheduledPrompt, ScheduledPromptRun, Settings,
+    UserQuestion, WorkspaceState,
 };
 use tokio_util::task::TaskTracker;
 
@@ -921,23 +923,120 @@ async fn ask_recur_creates_and_directs_workspaces() {
     sx.te.close().await;
 }
 
+fn picker_catalog() -> Vec<ModelGroup> {
+    let choice = |r: &str| ModelChoice {
+        model_ref: r.into(),
+        label: r.into(),
+        flags: vec![FlagDimension {
+            id: "effort".into(),
+            label: "Effort".into(),
+            options: vec![FlagOption {
+                value: "max".into(),
+                label: "Max".into(),
+                default: true,
+            }],
+        }],
+        ..ModelChoice::default()
+    };
+    vec![
+        ModelGroup {
+            provider: "claude-code".into(),
+            label: "Claude Code".into(),
+            models: vec![choice("claude-code/opus"), choice("claude-code/sonnet")],
+        },
+        ModelGroup {
+            provider: "cursor".into(),
+            label: "Cursor".into(),
+            models: vec![choice("cursor/composer-2.5")],
+        },
+    ]
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn create_workspace_from_chat_follows_the_child_model_setting() {
-    for (setting, want, not) in [
-        ("", "composer", ""),
-        (CHILD_WORKSPACE_MODEL_PARENT, "composer", ""),
-        (CHILD_WORKSPACE_MODEL_MODE, "sonnet", "composer"),
+    const OPUS: &str = "claude-code/opus";
+    const COMPOSER: &str = "cursor/composer-2.5";
+    for (setting, model, catalog, want, not, effort) in [
+        ("", "", true, "composer", "", Some("low")),
+        (
+            CHILD_WORKSPACE_MODEL_PARENT,
+            "",
+            true,
+            "composer",
+            "",
+            Some("low"),
+        ),
+        (
+            CHILD_WORKSPACE_MODEL_MODE,
+            "",
+            true,
+            "sonnet",
+            "composer",
+            None,
+        ),
+        (
+            CHILD_WORKSPACE_MODEL_AGENT,
+            "",
+            true,
+            "composer",
+            "",
+            Some("low"),
+        ),
+        (
+            CHILD_WORKSPACE_MODEL_MODE,
+            OPUS,
+            true,
+            "opus",
+            "sonnet",
+            Some("max"),
+        ),
+        (
+            CHILD_WORKSPACE_MODEL_PARENT,
+            OPUS,
+            true,
+            "opus",
+            "composer",
+            Some("max"),
+        ),
+        (
+            CHILD_WORKSPACE_MODEL_AGENT,
+            OPUS,
+            true,
+            "opus",
+            "composer",
+            Some("max"),
+        ),
+        (
+            CHILD_WORKSPACE_MODEL_AGENT,
+            COMPOSER,
+            true,
+            "composer",
+            "",
+            Some("low"),
+        ),
+        (
+            CHILD_WORKSPACE_MODEL_AGENT,
+            OPUS,
+            false,
+            "opus",
+            "composer",
+            None,
+        ),
     ] {
         let c = scripted("spawned", "Triaged.");
         let sx = Sx::new(Some(c.provider()));
         let eng = sx.eng();
+        if catalog {
+            eng.set_model_catalog(picker_catalog());
+        }
         let caller = eng.create_workspace(&sx.proj, "triage", "").await.unwrap();
         eng.ensure_pair_agent(&caller.id, PAIR_AGENT_CODE, "");
+        let low = Flags::from([("effort".to_owned(), "low".to_owned())]);
         eng.remember_workspace_chat_selection(
             &caller.id,
             PAIR_AGENT_CODE,
-            "cursor/composer-2.5",
-            None,
+            COMPOSER,
+            Some(&low),
             "agent",
             None,
         )
@@ -953,6 +1052,7 @@ async fn create_workspace_from_chat_follows_the_child_model_setting() {
                 CreateWorkspaceRequest {
                     title: "ACME-12: model pick".into(),
                     prompt: "Fix it.".into(),
+                    model: model.into(),
                     ..CreateWorkspaceRequest::default()
                 },
             )
@@ -972,8 +1072,77 @@ async fn create_workspace_from_chat_follows_the_child_model_setting() {
                 spec.model
             );
         }
+        if effort.is_some() {
+            assert_eq!(
+                spec.flags.get("effort").map(String::as_str),
+                effort,
+                "{setting:?} {model:?}"
+            );
+        }
         sx.te.close().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn create_workspace_from_chat_rejects_a_model_outside_the_picker() {
+    let sx = Sx::new(Some(scripted("spawned", "Triaged.").provider()));
+    let eng = sx.eng();
+    eng.set_model_catalog(picker_catalog());
+    let caller = eng.create_workspace(&sx.proj, "triage", "").await.unwrap();
+    let reply = eng
+        .create_workspace_from_chat(
+            &caller.id,
+            PAIR_AGENT_CODE,
+            CreateWorkspaceRequest {
+                title: "ACME-13: bad model".into(),
+                prompt: "Fix it.".into(),
+                model: "codex/gpt-9".into(),
+                ..CreateWorkspaceRequest::default()
+            },
+        )
+        .await;
+    assert_eq!(
+        reply,
+        "create_workspace: model \"codex/gpt-9\" is not available; use one of: claude-code/opus, claude-code/sonnet, cursor/composer-2.5"
+    );
+    assert!(
+        sx.te
+            .store
+            .workspaces()
+            .iter()
+            .all(|w| w.parent_id.is_empty())
+    );
+    sx.te.close().await;
+}
+
+#[test]
+fn create_workspace_model_note_lists_models_and_follows_the_setting() {
+    let groups = picker_catalog();
+    let note = |setting: &str, from_app: bool| {
+        let set = Settings {
+            child_workspace_model: setting.into(),
+            ..Settings::default()
+        };
+        crate::chat::create_tool::create_workspace_model_note(&set, &groups, from_app)
+    };
+    let list = "Available models: claude-code/opus, claude-code/sonnet, cursor/composer-2.5. ";
+    let only_named = "Set model only when the human named a model for this child; otherwise omit it and Settings decide.";
+    for setting in ["", CHILD_WORKSPACE_MODEL_PARENT, CHILD_WORKSPACE_MODEL_MODE] {
+        assert_eq!(note(setting, false), format!("{list}{only_named}"));
+    }
+    assert_eq!(
+        note(CHILD_WORKSPACE_MODEL_AGENT, false),
+        format!(
+            "{list}Choose the model that fits each child's task; omit to use this chat's model."
+        )
+    );
+    assert!(
+        note(CHILD_WORKSPACE_MODEL_AGENT, true).ends_with("omit to use that mode's default model.")
+    );
+    assert_eq!(
+        crate::chat::create_tool::create_workspace_model_note(&Settings::default(), &[], false),
+        only_named
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -552,7 +552,10 @@ impl Inner {
             .filter(|t| b.allows(t.name))
             .map(|t| ToolEntry {
                 name: t.name.into(),
-                description: t.description.into(),
+                description: with_note(
+                    t.description,
+                    &self.host.tool_description_note(&b.workspace_id, t.name),
+                ),
                 input_schema: t.schema.clone(),
             })
             .collect();
@@ -608,6 +611,14 @@ impl Inner {
             Err(e) => tool_error(e.0),
         };
         new_result(&req.id, RpcResult::CallTool(out))
+    }
+}
+
+fn with_note(description: &str, note: &str) -> String {
+    if note.is_empty() {
+        description.into()
+    } else {
+        format!("{description} {note}")
     }
 }
 

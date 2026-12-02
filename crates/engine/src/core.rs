@@ -258,6 +258,9 @@ pub struct Engine {
     pub(crate) procs: Mutex<crate::chat::procs::Procs>,
     /// Chat turn keys AutoResume relaunched whose resumed turn is not done.
     pub(crate) resuming_chats: Mutex<HashSet<String>>,
+    /// The model picker's catalog as services last built it, for
+    /// create_workspace's `model`.
+    pub(crate) model_catalog: Mutex<Vec<recur_agent::catalog::ModelGroup>>,
     /// The looking-at surface of each tab's last send, for Retry.
     pub(crate) last_chat_surfaces: Mutex<HashMap<String, crate::chat::surface::ChatSurface>>,
     /// Pull requests: holds, throttles, the sync single-flight and hoist
@@ -376,6 +379,7 @@ impl Engine {
                 merge_child_locks: Mutex::new(HashMap::new()),
                 procs: Mutex::default(),
                 resuming_chats: Mutex::new(HashSet::new()),
+                model_catalog: Mutex::default(),
                 last_chat_surfaces: Mutex::new(HashMap::new()),
                 prs: crate::prs::PrState::default(),
                 interrupted_chats: Mutex::new(Vec::new()),

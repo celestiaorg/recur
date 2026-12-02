@@ -81,7 +81,15 @@ impl ToolHost for InProcessTools {
             .filter(|t| t.name() != PERMISSION_REQUEST)
             .map(|t| ToolSpec {
                 name: advertised_name(t.as_ref(), allowed.unwrap_or_default()),
-                description: t.description().to_owned(),
+                description: match self
+                    .host
+                    .as_ref()
+                    .map(|h| h.tool_description_note(&self.req.workspace_id, t.name()))
+                    .filter(|n| !n.is_empty())
+                {
+                    Some(note) => format!("{} {note}", t.description()),
+                    None => t.description().to_owned(),
+                },
                 schema: serde_json::from_str(&t.schema()).unwrap_or_default(),
             })
             .collect()
@@ -159,5 +167,43 @@ impl Permitter for HostPermitter {
             },
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use recur_agent_tools::names::CREATE_WORKSPACE;
+
+    use super::*;
+
+    struct Noted;
+
+    impl Host for Noted {
+        fn tool_description_note(&self, ws: &str, tool: &str) -> String {
+            if tool == CREATE_WORKSPACE {
+                format!("Models for {ws}.")
+            } else {
+                String::new()
+            }
+        }
+    }
+
+    #[test]
+    fn create_workspace_gets_the_host_note() {
+        let req = TurnRequest {
+            workspace_id: "ws-1".into(),
+            ..TurnRequest::default()
+        };
+        let plain = InProcessTools::new(None, &req).tools(None);
+        let noted = InProcessTools::new(Some(Arc::new(Noted)), &req).tools(None);
+        assert_eq!(plain.len(), noted.len());
+        for (p, n) in plain.iter().zip(&noted) {
+            if n.name == CREATE_WORKSPACE {
+                assert_eq!(n.description, format!("{} Models for ws-1.", p.description));
+            } else {
+                assert_eq!(n.description, p.description, "{}", n.name);
+            }
+        }
+        assert!(noted.iter().any(|t| t.name == CREATE_WORKSPACE));
     }
 }

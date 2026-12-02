@@ -57,6 +57,7 @@ pub const PERMISSION_MODE_DENY: &str = "dontAsk";
 // How create_workspace picks the spawned tab's model and flags.
 pub const CHILD_WORKSPACE_MODEL_PARENT: &str = "parent";
 pub const CHILD_WORKSPACE_MODEL_MODE: &str = "mode";
+pub const CHILD_WORKSPACE_MODEL_AGENT: &str = "agent";
 
 const DEFAULT_WORKSPACE_TITLE_MODEL: &str = "claude-code/claude-haiku-4-5-20251001";
 
@@ -91,7 +92,8 @@ pub struct Settings {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub flags_workspace_title: Flags,
     /// Empty or "parent": copy the calling chat. "mode": Settings → Models
-    /// for the child's chat mode.
+    /// for the child's chat mode. "agent": the calling chat picks per child,
+    /// else copy it. A `model` the agent passes always wins.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub child_workspace_model: String,
     /// The machine-global permission switch for EVERY agent turn. Off (the
@@ -707,10 +709,10 @@ impl Settings {
     /// How create_workspace picks the spawned tab's model and flags. Empty or
     /// unknown → parent (copy the calling chat).
     pub fn effective_child_workspace_model(&self) -> &'static str {
-        if self.child_workspace_model.trim() == CHILD_WORKSPACE_MODEL_MODE {
-            CHILD_WORKSPACE_MODEL_MODE
-        } else {
-            CHILD_WORKSPACE_MODEL_PARENT
+        match self.child_workspace_model.trim() {
+            CHILD_WORKSPACE_MODEL_MODE => CHILD_WORKSPACE_MODEL_MODE,
+            CHILD_WORKSPACE_MODEL_AGENT => CHILD_WORKSPACE_MODEL_AGENT,
+            _ => CHILD_WORKSPACE_MODEL_PARENT,
         }
     }
 
@@ -1009,6 +1011,7 @@ mod tests {
             (CHILD_WORKSPACE_MODEL_PARENT, CHILD_WORKSPACE_MODEL_PARENT),
             (CHILD_WORKSPACE_MODEL_MODE, CHILD_WORKSPACE_MODEL_MODE),
             (" mode ", CHILD_WORKSPACE_MODEL_MODE),
+            (CHILD_WORKSPACE_MODEL_AGENT, CHILD_WORKSPACE_MODEL_AGENT),
             ("junk", CHILD_WORKSPACE_MODEL_PARENT),
         ] {
             let s = Settings {

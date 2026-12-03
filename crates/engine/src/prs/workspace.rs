@@ -9,8 +9,8 @@ use recur_domain::{
     Commit, DiffStat, InboxItem, MergeMethod, Pr, PrSource, Project, SquashCommitMessage,
     SummaryPara, UPDATE_WORKSPACE_CONFLICT, UPDATE_WORKSPACE_NOOP, UPDATE_WORKSPACE_UPDATED,
     UpdateBaseMethod, UpdateWorkspaceResult, Workspace, WorkspaceLandState, WorkspaceState,
-    effective_merge_method, effective_squash_commit_message, effective_update_base_method,
-    normalize_merge_method, normalize_update_base_method, run_active,
+    effective_conventional_commits, effective_merge_method, effective_squash_commit_message,
+    effective_update_base_method, normalize_merge_method, normalize_update_base_method, run_active,
 };
 use recur_forge::model::{commit_subjects, pr_description, single_line};
 
@@ -61,6 +61,31 @@ pub fn workspace_merge_commit_message(
         return format_squash_commit_message(&title, 0, false, commits, desc, squash).combined();
     }
     format!("Merge {name} into {base}")
+}
+
+/// A lone commit's subject and body, which spare a squash the title-model
+/// turn. `None` when the subject is too long for a title or breaks the
+/// project's Conventional Commits rule.
+fn lone_commit_text(commits: &[Commit], conventional: bool) -> Option<(String, String)> {
+    let [c] = commits else { return None };
+    let subject = single_line(&c.message).trim().to_owned();
+    let fits = !subject.is_empty() && subject.chars().count() <= 80;
+    (fits && (!conventional || is_conventional_subject(&subject)))
+        .then(|| (subject, c.body.trim().to_owned()))
+}
+
+/// `type(scope)!: summary`, scope and `!` optional.
+fn is_conventional_subject(subject: &str) -> bool {
+    let Some((head, summary)) = subject.split_once(": ") else {
+        return false;
+    };
+    let head = head.strip_suffix('!').unwrap_or(head);
+    let kind = match head.split_once('(') {
+        Some((kind, scope)) if scope.len() > 1 && scope.ends_with(')') => kind,
+        Some(_) => return false,
+        None => head,
+    };
+    !summary.trim().is_empty() && !kind.is_empty() && kind.chars().all(|c| c.is_ascii_lowercase())
 }
 
 /// A hand-driven workspace PR's summary: what changed, no convergence
@@ -267,7 +292,10 @@ impl Engine {
             return Err("nothing to merge: commit changes in this workspace first".into());
         }
         let mut generated = (String::new(), String::new());
-        if *method == MergeMethod::Squash {
+        let conventional = effective_conventional_commits(proj, &self.settings());
+        if let Some(text) = lone_commit_text(&commits, conventional) {
+            generated = text;
+        } else if *method == MergeMethod::Squash {
             let (_, diff_body) = mgr.changed_diff(&ws.worktree_path, &compare).await;
             if let Ok(g) = self
                 .generate_pr_description(

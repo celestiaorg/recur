@@ -94,12 +94,19 @@ fn state_pill(color: Color, label: &str, live: bool, t: &Tokens) -> Div {
         .bg(hsla(color.mix(0.14, recur_ui::color::TRANSPARENT)))
         .child(dot)
         .child(
-            text(label.to_string())
-                .mono()
-                .size(11.)
-                .weight(500.)
-                .color(color)
-                .nowrap(),
+            div()
+                .debug_selector({
+                    let label = label.to_string();
+                    move || format!("ov-pill:{label}")
+                })
+                .child(
+                    text(label.to_string())
+                        .mono()
+                        .size(11.)
+                        .weight(500.)
+                        .color(color)
+                        .nowrap(),
+                ),
         )
 }
 
@@ -194,6 +201,27 @@ fn section_label(label: &str, t: &Tokens) -> AnyElement {
         .weight(500.)
         .color(t.muted)
         .nowrap()
+        .into_any_element()
+}
+
+/// An ask card, labeled with the child workspace that raised it on its parent's overview.
+fn asked_by(sel: String, asker: Option<String>, card: impl IntoElement, t: &Tokens) -> AnyElement {
+    div()
+        .debug_selector(move || sel)
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .when_some(asker, |d, name| {
+            d.child(
+                div()
+                    .debug_selector({
+                        let name = name.clone();
+                        move || format!("ov-asker:{name}")
+                    })
+                    .child(section_label(&format!("From {name}"), t)),
+            )
+        })
+        .child(card)
         .into_any_element()
 }
 
@@ -364,7 +392,7 @@ impl BriefingView {
     ) -> Div {
         let t = Theme::of(cx).tokens;
         let running = ov.is_some_and(|o| o.running);
-        let (pill_color, pill_label) = if running {
+        let (pill_color, pill_label) = if running && brief.bucket != "needs" {
             (t.amber, "Working")
         } else {
             match brief.bucket.as_str() {
@@ -557,7 +585,22 @@ impl BriefingView {
                             .child(state_pill(pill_color, pill_label, running, &t)),
                     )
                     .child(crumb),
-            );
+            )
+            .when(!brief.now.is_empty(), |d| {
+                d.child(
+                    div()
+                        .debug_selector({
+                            let now = brief.now.clone();
+                            move || format!("ov-now:{now}")
+                        })
+                        .child(
+                            text(brief.now.clone())
+                                .size(12.5)
+                                .leading(1.45)
+                                .color(t.muted),
+                        ),
+                )
+            });
         div()
             .flex()
             .flex_none()
@@ -576,25 +619,27 @@ impl BriefingView {
         let t = Theme::of(cx).tokens;
         let ctx = &o.context;
         let wid = brief.workspace_id.clone();
+        let family = self.family(&wid, cx);
         let mut out = Vec::new();
 
-        let questions: Vec<_> = self
-            .vcx
-            .state
-            .read(cx)
+        let s = self.vcx.state.read(cx);
+        let from = |ws: &str| {
+            (ws != wid).then(|| {
+                s.workspace(ws)
+                    .map_or_else(|| ws.to_owned(), recur_engine::briefing::workspace_title)
+            })
+        };
+        let questions: Vec<_> = s
             .user_questions
             .iter()
-            .filter(|q| q.workspace_id == wid)
-            .cloned()
+            .filter(|q| family.contains(&q.workspace_id))
+            .map(|q| (q.clone(), from(&q.workspace_id)))
             .collect();
-        let perms: Vec<_> = self
-            .vcx
-            .state
-            .read(cx)
+        let perms: Vec<_> = s
             .permission_requests
             .iter()
-            .filter(|r| r.workspace_id == wid)
-            .cloned()
+            .filter(|r| family.contains(&r.workspace_id))
+            .map(|r| (r.clone(), from(&r.workspace_id)))
             .collect();
         let plan_waiting = brief
             .reasons
@@ -617,7 +662,8 @@ impl BriefingView {
             out.push(c.into_any_element());
         }
 
-        for r in perms {
+        for (r, asker) in perms {
+            let sel = format!("ov-perm:{}", r.id);
             let state = self.vcx.state.clone();
             let entity = self
                 .permission_cards
@@ -627,9 +673,10 @@ impl BriefingView {
             if entity.read(cx).request != r {
                 entity.update(cx, |c, cx| c.set_request(r, cx));
             }
-            out.push(entity.into_any_element());
+            out.push(asked_by(sel, asker, entity, &t));
         }
-        for q in questions {
+        for (q, asker) in questions {
+            let sel = format!("ov-question:{}", q.id);
             let state = self.vcx.state.clone();
             let entity = self
                 .question_cards
@@ -644,7 +691,7 @@ impl BriefingView {
                     cx.new(|cx| QuestionCard::new(like, None, false, state, window, cx))
                 })
                 .clone();
-            out.push(entity.into_any_element());
+            out.push(asked_by(sel, asker, entity, &t));
         }
         for (i, a) in ctx
             .open_asks
@@ -652,7 +699,10 @@ impl BriefingView {
             .filter(|a| a.kind == "escalation")
             .enumerate()
         {
-            let target = format!("workspace:{wid}");
+            let target = match a.workspace_id.as_str() {
+                "" => format!("workspace:{wid}"),
+                child => format!("workspace:{child}"),
+            };
             out.push(
                 list_card(&t)
                     .child(
@@ -678,6 +728,7 @@ impl BriefingView {
                                     NOTE_LH,
                                     cx,
                                 )
+                                .debug_selector(move || format!("ov-escalation-{i}"))
                                 .on_click(
                                     cx.guarded_listener(move |v, _, _, cx| route(v, &target, cx)),
                                 ),

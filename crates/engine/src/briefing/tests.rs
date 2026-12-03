@@ -183,6 +183,35 @@ fn reason_precedence() {
             BRIEF_BUCKET_WORKING,
         ),
         (
+            "a live agent beats its unseen reply, findings and plan",
+            BriefInputs {
+                agents: vec![Agent {
+                    unseen: true,
+                    ..agent("PA", "Agent", "working", "editing login.go")
+                }],
+                open_findings: 3,
+                ..inputs(Workspace {
+                    plan: Some(unapproved()),
+                    ..auth()
+                })
+            },
+            BRIEF_REASON_ACTIVE_AGENT,
+            BRIEF_BUCKET_WORKING,
+        ),
+        (
+            "waiting on a child beats an unseen reply",
+            BriefInputs {
+                agents: vec![Agent {
+                    unseen: true,
+                    ..agent("PA", "Agent", "idle", "")
+                }],
+                waiting_on: vec!["Sandboxes".into()],
+                ..inputs(auth())
+            },
+            BRIEF_REASON_ACTIVE_AGENT,
+            BRIEF_BUCKET_WORKING,
+        ),
+        (
             "unfinished plan is pickup",
             inputs(Workspace {
                 plan: Some(unfinished()),
@@ -546,6 +575,12 @@ async fn mark_workspace_viewed_is_a_watermark() {
         180,
         "no rewind"
     );
+    te.engine.mark_workspace_viewed("W-view", 0);
+    assert_eq!(
+        te.store.workspace("W-view").unwrap().seen_activity_at,
+        200,
+        "no brief: through its own activity"
+    );
     assert!(te.events.has("briefing.updated"));
     te.close().await;
 }
@@ -744,5 +779,81 @@ async fn the_snapshot_and_context_services() {
         .workspace_overview("W-host")
         .expect("host overview");
     assert_eq!(ov.context.pr.map(|p| p.number), Some(52));
+    te.close().await;
+}
+
+#[tokio::test]
+async fn a_child_has_no_card_and_its_asks_land_on_the_parent() {
+    let te = TestEngine::new(None);
+    for (id, short, parent) in [("P", "Remote hosts", ""), ("C", "Sandboxes", "P")] {
+        te.store
+            .add_workspace(Workspace {
+                id: id.into(),
+                short: short.into(),
+                parent_id: parent.into(),
+                ..Workspace::default()
+            })
+            .unwrap();
+        te.store.upsert_agent(
+            id,
+            Agent {
+                workspace_id: id.into(),
+                unseen: true,
+                ..agent(
+                    "PA",
+                    "Agent",
+                    if id == "C" { "working" } else { "idle" },
+                    "",
+                )
+            },
+        );
+    }
+    let cards = || te.engine.briefing_snapshot().workspaces.unwrap_or_default();
+    let all = cards();
+    assert_eq!(ids(&all), ["P"]);
+    assert_eq!(all[0].bucket, BRIEF_BUCKET_WORKING);
+    assert_eq!(all[0].now, "Waiting on child workspace “Sandboxes”");
+
+    let q = te.engine.ask_user_broker().park(
+        UserQuestion {
+            workspace_id: "C".into(),
+            ..question()
+        },
+        None,
+    );
+    let all = cards();
+    assert_eq!(ids(&all), ["P"]);
+    assert_eq!(all[0].bucket, BRIEF_BUCKET_NEEDS);
+    assert!(all[0].now.starts_with("Sandboxes: "), "{}", all[0].now);
+    assert_eq!(all[0].primary.target, format!("question:{}", q.id));
+
+    let esc = te.store.add_escalation(Escalation {
+        workspace_id: "C".into(),
+        question: "Which region?".into(),
+        ..Escalation::default()
+    });
+    let asks = te.engine.workspace_overview("P").unwrap().context.open_asks;
+    let of = |kind: &str| asks.iter().find(|a| a.kind == kind).expect("ask");
+    assert_eq!(of("question").id, q.id);
+    assert_eq!(of("escalation").id, esc.id);
+    assert_eq!(of("escalation").summary, "Sandboxes: Which region?");
+    assert_eq!(of("escalation").workspace_id, "C");
+
+    let all = te
+        .engine
+        .coordinator_snapshot()
+        .workspaces
+        .unwrap_or_default();
+    let mut coordinator = ids(&all);
+    coordinator.sort();
+    assert_eq!(coordinator, ["C", "P"], "Ask Recur still sees the child");
+    let child = te.engine.workspace_context("C").expect("child context");
+    assert_eq!(child.brief.bucket, BRIEF_BUCKET_NEEDS);
+    assert_eq!(reason0(&child.brief), BRIEF_REASON_QUESTION);
+    assert_eq!(child.open_asks.len(), 2);
+    assert!(child.open_asks.iter().all(|a| a.workspace_id.is_empty()));
+
+    te.store.update_workspace("P", |w| w.archived = true);
+    assert_eq!(ids(&cards()), ["C"], "an orphaned child stands on its own");
     te.close().await;
 }

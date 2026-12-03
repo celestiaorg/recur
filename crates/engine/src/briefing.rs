@@ -3,7 +3,7 @@
 //! coordinator reads, and the activity watermarks (`mark_workspace_viewed`,
 //! `touch_workspace_activity`) that drive "changed since you looked".
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Local};
 use recur_domain::{
@@ -34,7 +34,7 @@ pub const BRIEF_EXCERPT_MAX: usize = 8;
 pub const BRIEF_LINE_MAX: usize = 240;
 
 #[derive(Debug, Clone, Default)]
-struct BriefReason {
+pub(crate) struct BriefReason {
     code: &'static str,
     rank: i32,
     now: String,
@@ -56,6 +56,10 @@ pub struct BriefInputs {
     pub escalation: Option<Escalation>,
     pub pr: Option<Pr>,
     pub open_findings: i64,
+    /// What child workspaces need from the human: the child has no card of its own.
+    pub(crate) child_asks: Vec<BriefReason>,
+    /// Titles of the child workspaces still working.
+    pub waiting_on: Vec<String>,
 }
 
 fn action(label: &str, target: String, kind: &str) -> BriefAction {
@@ -171,6 +175,9 @@ pub fn build_workspace_brief(inp: &BriefInputs) -> Option<WorkspaceBrief> {
 }
 
 fn settled_empty(inp: &BriefInputs) -> bool {
+    if !inp.child_asks.is_empty() || !inp.waiting_on.is_empty() {
+        return false;
+    }
     if matches!(
         inp.ws.state,
         WorkspaceState::Merged | WorkspaceState::Stopped
@@ -217,7 +224,7 @@ fn has_meaningful_work(inp: &BriefInputs) -> bool {
 }
 
 fn collect_brief_reasons(inp: &BriefInputs) -> Vec<BriefReason> {
-    let mut out = Vec::new();
+    let mut out = inp.child_asks.clone();
     let ws = &inp.ws;
     if let Some(perm) = &inp.perm {
         let tool = match perm.tool.trim() {
@@ -286,7 +293,7 @@ fn collect_brief_reasons(inp: &BriefInputs) -> Vec<BriefReason> {
     {
         out.push(BriefReason {
             code: BRIEF_REASON_PLAN_APPROVAL,
-            rank: 5,
+            rank: 6,
             now: "Plan is ready but not approved".into(),
             next: "Review and approve the plan".into(),
             action: action(
@@ -304,7 +311,7 @@ fn collect_brief_reasons(inp: &BriefInputs) -> Vec<BriefReason> {
         };
         out.push(BriefReason {
             code: BRIEF_REASON_FINDINGS,
-            rank: 6,
+            rank: 7,
             now,
             next: "Review findings".into(),
             action: action(
@@ -324,7 +331,7 @@ fn collect_brief_reasons(inp: &BriefInputs) -> Vec<BriefReason> {
         };
         out.push(BriefReason {
             code: BRIEF_REASON_PR_ATTENTION,
-            rank: 7,
+            rank: 8,
             now: label.into(),
             next: "Review the PR".into(),
             action: action("Review", format!("pr:{}", p.id), BRIEF_ACTION_REVIEW),
@@ -334,7 +341,7 @@ fn collect_brief_reasons(inp: &BriefInputs) -> Vec<BriefReason> {
     if !code.is_empty() {
         out.push(BriefReason {
             code: BRIEF_REASON_UNSEEN_CHAT,
-            rank: 8,
+            rank: 9,
             now: unread_chat_now(&name),
             next: "Read the response".into(),
             action: action("Read", format!("chat:{}:{code}", ws.id), BRIEF_ACTION_OPEN),
@@ -353,7 +360,7 @@ fn collect_brief_reasons(inp: &BriefInputs) -> Vec<BriefReason> {
         }
         out.push(BriefReason {
             code: BRIEF_REASON_ACTIVE_AGENT,
-            rank: 9,
+            rank: 5,
             now,
             next,
             action: action(
@@ -369,10 +376,30 @@ fn collect_brief_reasons(inp: &BriefInputs) -> Vec<BriefReason> {
         }
         out.push(BriefReason {
             code: BRIEF_REASON_ACTIVE_AGENT,
-            rank: 9,
+            rank: 5,
             now: status_now(ws),
             next,
             action: action("Open", loop_chat_target(ws), BRIEF_ACTION_OPEN),
+        });
+    } else if let Some(first) = inp.waiting_on.first() {
+        let mut next = next_plan_step(ws.plan.as_ref());
+        if next.is_empty() {
+            next = "Open the chat".into();
+        }
+        let (code, _) = latest_chat(&inp.headers, &inp.agents);
+        out.push(BriefReason {
+            code: BRIEF_REASON_ACTIVE_AGENT,
+            rank: 5,
+            now: match inp.waiting_on.len() {
+                1 => format!("Waiting on child workspace “{}”", truncate(first, 80)),
+                n => format!("Waiting on {n} child workspaces"),
+            },
+            next,
+            action: action(
+                "Open",
+                chat_or_workspace_target(&ws.id, &code),
+                BRIEF_ACTION_OPEN,
+            ),
         });
     }
     if let Some(p) = &ws.plan
@@ -432,6 +459,27 @@ fn collect_brief_reasons(inp: &BriefInputs) -> Vec<BriefReason> {
         }
     }
     out
+}
+
+/// The reasons of a child only the human can resolve, named after the child.
+fn child_asks(child: &BriefInputs) -> Vec<BriefReason> {
+    let title = workspace_title(&child.ws);
+    collect_brief_reasons(child)
+        .into_iter()
+        .filter(|r| {
+            matches!(
+                r.code,
+                BRIEF_REASON_PERMISSION
+                    | BRIEF_REASON_QUESTION
+                    | BRIEF_REASON_ESCALATION
+                    | BRIEF_REASON_RETRYABLE_FAILURE
+            )
+        })
+        .map(|r| BriefReason {
+            now: format!("{title}: {}", r.now),
+            ..r
+        })
+        .collect()
 }
 
 fn bucket_for(code: &str, inp: &BriefInputs) -> &'static str {
@@ -846,8 +894,17 @@ fn conversation_excerpt(st: &Store, session_id: &str) -> Vec<ConversationLine> {
 }
 
 impl Engine {
-    /// The current cross-workspace projection.
+    /// The Inbox projection: a child has no row, its asks land on its parent.
     pub fn briefing_snapshot(&self) -> BriefingSnapshot {
+        self.snapshot(false)
+    }
+
+    /// Ask Recur's projection: every workspace, children with rows (and asks) of their own.
+    pub(crate) fn coordinator_snapshot(&self) -> BriefingSnapshot {
+        self.snapshot(true)
+    }
+
+    fn snapshot(&self, child_rows: bool) -> BriefingSnapshot {
         let now = self.now();
         let workspaces = self.store.workspaces();
         let proj_name: HashMap<String, String> = self
@@ -894,12 +951,42 @@ impl Engine {
         for q in self.pending_ask_users() {
             q_by_ws.entry(q.workspace_id.clone()).or_insert(q);
         }
+        let live: HashSet<&str> = workspaces
+            .iter()
+            .filter(|w| !w.archived)
+            .map(|w| w.id.as_str())
+            .collect();
+        let mut children: HashMap<&str, (Vec<BriefReason>, Vec<String>)> = HashMap::new();
+        let mut managed: HashSet<&str> = HashSet::new();
+        for ws in workspaces.iter().filter(|w| !w.archived) {
+            let parent = ws.parent_id.trim();
+            if parent == ws.id || !live.contains(parent) {
+                continue;
+            }
+            let (asks, working) = children.entry(parent).or_default();
+            if !child_rows {
+                managed.insert(&ws.id);
+                asks.extend(child_asks(&BriefInputs {
+                    ws: ws.clone(),
+                    agents: self.store.agents(&ws.id),
+                    headers: headers.get(&ws.id).cloned().unwrap_or_default(),
+                    perm: perm_by_ws.get(&ws.id).cloned(),
+                    question: q_by_ws.get(&ws.id).cloned(),
+                    escalation: esc.get(&ws.id).cloned(),
+                    ..BriefInputs::default()
+                }));
+            }
+            if self.workspace_working(&ws.id) {
+                working.push(workspace_title(ws));
+            }
+        }
         let mut briefs = Vec::new();
         let mut seen_pr: Vec<String> = Vec::new();
         for ws in &workspaces {
-            if ws.archived {
+            if ws.archived || managed.contains(ws.id.as_str()) {
                 continue;
             }
+            let (child_asks, waiting_on) = children.remove(ws.id.as_str()).unwrap_or_default();
             let hs = headers.get(&ws.id).cloned().unwrap_or_default();
             let mut pr = pr_by_ws.get(ws.id.as_str()).map(|p| (*p).clone());
             let activity = effective_workspace_activity(
@@ -925,6 +1012,8 @@ impl Engine {
                 escalation: esc.get(&ws.id).cloned(),
                 pr,
                 open_findings: self.store.open_findings_count(&ws.id) as i64,
+                child_asks,
+                waiting_on,
             };
             let Some(b) = build_workspace_brief(&inp) else {
                 continue;
@@ -966,7 +1055,7 @@ impl Engine {
             .filter(|w| !w.archived)
             .ok_or_else(|| EngineError(format!("workspace {id:?} not found")))?;
         let found = self
-            .briefing_snapshot()
+            .coordinator_snapshot()
             .workspaces
             .unwrap_or_default()
             .into_iter()
@@ -1059,39 +1148,17 @@ impl Engine {
                 unseen: a.unseen,
             })
             .collect();
-        if let Some(p) = self
-            .pending_permissions()
-            .into_iter()
-            .find(|p| p.workspace_id == ws.id)
-        {
-            ctx.open_asks.push(OpenAsk {
-                kind: "permission".into(),
-                id: p.id,
-                agent_code: p.agent_code,
-                summary: p.summary,
-            });
-        }
-        if let Some(q) = self
-            .pending_ask_users()
-            .into_iter()
-            .find(|q| q.workspace_id == ws.id)
-        {
-            ctx.open_asks.push(OpenAsk {
-                kind: "question".into(),
-                id: q.id,
-                agent_code: q.agent_code,
-                summary: q.question,
-            });
-        }
-        if let Some(esc) = self.store.escalation(&ws.id)
-            && esc.answer.trim().is_empty()
-        {
-            ctx.open_asks.push(OpenAsk {
-                kind: "escalation".into(),
-                id: esc.id,
-                summary: esc.question,
-                ..OpenAsk::default()
-            });
+        self.push_open_asks(ws, &mut ctx.open_asks);
+        for child in self.store.workspaces() {
+            if child.archived || child.id == ws.id || child.parent_id.trim() != ws.id {
+                continue;
+            }
+            let from = ctx.open_asks.len();
+            self.push_open_asks(&child, &mut ctx.open_asks);
+            for a in &mut ctx.open_asks[from..] {
+                a.summary = format!("{}: {}", workspace_title(&child), a.summary);
+                a.workspace_id = child.id.clone();
+            }
         }
         if let Some(p) = self.workspace_pr(ws) {
             ctx.pr = Some(PrSummary {
@@ -1105,9 +1172,49 @@ impl Engine {
         }
     }
 
+    fn push_open_asks(&self, ws: &Workspace, out: &mut Vec<OpenAsk>) {
+        if let Some(p) = self
+            .pending_permissions()
+            .into_iter()
+            .find(|p| p.workspace_id == ws.id)
+        {
+            out.push(OpenAsk {
+                kind: "permission".into(),
+                id: p.id,
+                agent_code: p.agent_code,
+                summary: p.summary,
+                ..OpenAsk::default()
+            });
+        }
+        if let Some(q) = self
+            .pending_ask_users()
+            .into_iter()
+            .find(|q| q.workspace_id == ws.id)
+        {
+            out.push(OpenAsk {
+                kind: "question".into(),
+                id: q.id,
+                agent_code: q.agent_code,
+                summary: q.question,
+                ..OpenAsk::default()
+            });
+        }
+        if let Some(esc) = self.store.escalation(&ws.id)
+            && esc.answer.trim().is_empty()
+        {
+            out.push(OpenAsk {
+                kind: "escalation".into(),
+                id: esc.id,
+                summary: esc.question,
+                ..OpenAsk::default()
+            });
+        }
+    }
+
     /// The shell rendered this workspace through `seen_through_activity_at`:
     /// LastViewedAt is now; SeenActivityAt only advances to what the UI
-    /// showed (max, so a racing event stays new).
+    /// showed (max, so a racing event stays new), or to the workspace's own
+    /// activity when the UI had no brief for it (a managed child), passed as 0.
     pub fn mark_workspace_viewed(&self, workspace_id: &str, seen_through_activity_at: i64) {
         if workspace_id.trim().is_empty() {
             return;
@@ -1119,8 +1226,12 @@ impl Engine {
                 if now > l.last_viewed_at {
                     l.last_viewed_at = now;
                 }
-                if seen_through_activity_at > l.seen_activity_at {
-                    l.seen_activity_at = seen_through_activity_at;
+                let seen = match seen_through_activity_at {
+                    0 => l.last_activity_at,
+                    at => at,
+                };
+                if seen > l.seen_activity_at {
+                    l.seen_activity_at = seen;
                 }
             })
             .is_some()

@@ -684,14 +684,12 @@ impl WorkspaceView {
             .find(|w| w.workspace_id == self.ws_id)
             .map_or(0, |w| w.last_activity_at);
         self.viewed_for = self.ws_id.clone();
-        if activity > 0 {
-            let (svc, id) = (self.services.clone(), self.ws_id.clone());
-            cx.background_executor()
-                .spawn(async move {
-                    let _ = svc.briefing.mark_workspace_viewed(&id, activity).await;
-                })
-                .detach();
-        }
+        let (svc, id) = (self.services.clone(), self.ws_id.clone());
+        cx.background_executor()
+            .spawn(async move {
+                let _ = svc.briefing.mark_workspace_viewed(&id, activity).await;
+            })
+            .detach();
     }
 
     /// Swap the composer draft when the active chat tab changes.

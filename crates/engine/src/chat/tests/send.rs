@@ -315,3 +315,30 @@ async fn listing_and_creating_tabs_keeps_agents_idle() {
     assert_eq!(fx.te.store.agent(&ws.id, &tab.code).unwrap().status, "idle");
     fx.te.close().await;
 }
+
+#[tokio::test]
+async fn a_reply_after_an_answered_question_is_unread() {
+    let c = capture_same("ws-ask-resume", "Painted it blue.");
+    let fx = Fx::new(Some(c.provider()));
+    let ws = fx.workspace("ask-resume").await;
+    let ans = recur_domain::UserQuestionAnswer {
+        choice: "Blue".into(),
+        ..Default::default()
+    };
+    let broker = fx.eng().ask_user_broker();
+    let q = broker.park(
+        recur_domain::UserQuestion {
+            workspace_id: ws.id.clone(),
+            agent_code: "PA".into(),
+            question: "Which color?".into(),
+            ..Default::default()
+        },
+        None,
+    );
+    let (q, _) = broker.answer(&q.id, &ans).expect("answered");
+    fx.eng().resume_after_ask_user(q, ans, Vec::new()).await;
+    assert!(fx.te.store.agent(&ws.id, "PA").is_some_and(|a| a.unseen));
+    let row = crate::attention::chat_inbox::chat_inbox_id(&ws.id, "PA");
+    let inbox = fx.te.store.inbox().unwrap_or_default();
+    assert!(inbox.iter().any(|i| i.id == row), "{inbox:?}");
+}

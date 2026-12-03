@@ -511,9 +511,41 @@ impl BriefingView {
         }
     }
 
+    /// The notifications, a carded parent's children's filed under the parent.
+    fn inbox(&self, cx: &App) -> Vec<InboxItem> {
+        let s = self.vcx.state.read(cx);
+        let mut inbox = s.inbox.clone();
+        for i in &mut inbox {
+            if let Some(w) = s.workspace(&i.workspace_id)
+                && s.briefing
+                    .workspaces
+                    .iter()
+                    .flatten()
+                    .any(|b| b.workspace_id == w.parent_id)
+            {
+                i.workspace_id = w.parent_id.clone();
+            }
+        }
+        inbox
+    }
+
+    /// A workspace and its children.
+    fn family(&self, id: &str, cx: &App) -> Vec<String> {
+        let s = self.vcx.state.read(cx);
+        std::iter::once(id.to_owned())
+            .chain(
+                s.workspaces
+                    .iter()
+                    .filter(|w| w.parent_id == id && !w.archived)
+                    .map(|w| w.id.clone()),
+            )
+            .collect()
+    }
+
     fn lists(&self, cx: &App) -> Lists {
         let s = self.vcx.state.read(cx);
-        let notes = inbox_by_workspace(&s.inbox);
+        let inbox = self.inbox(cx);
+        let notes = inbox_by_workspace(&inbox);
         let projects: BTreeSet<&String> = self.project_filter.iter().collect();
         let briefs: Vec<WorkspaceBrief> = self
             .briefs_all(cx)
@@ -549,7 +581,7 @@ impl BriefingView {
                 .iter()
                 .map(|w| &w.workspace_id)
                 .collect();
-            s.inbox
+            inbox
                 .iter()
                 .filter(|i| {
                     (i.workspace_id.is_empty() || !carded.contains(&i.workspace_id))
@@ -774,7 +806,7 @@ impl BriefingView {
         }
         self.selected = Some(id.to_owned());
         self.vacated = false;
-        self.seen_notes = inbox_by_workspace(&self.vcx.state.read(cx).inbox)
+        self.seen_notes = inbox_by_workspace(&self.inbox(cx))
             .remove(id)
             .unwrap_or_default();
         self.ov_open = overview::Open::default();
@@ -799,7 +831,9 @@ impl BriefingView {
     /// The row's dot: unread notifications, or activity since it was last viewed.
     pub(crate) fn is_unread(&self, id: &str, cx: &App) -> bool {
         let s = self.vcx.state.read(cx);
-        s.inbox.iter().any(|i| i.unread && i.workspace_id == id)
+        self.inbox(cx)
+            .iter()
+            .any(|i| i.unread && i.workspace_id == id)
             || s.briefing
                 .workspaces
                 .iter()
@@ -815,9 +849,12 @@ impl BriefingView {
     pub(crate) fn mark_read(&mut self, id: &str, cx: &mut Context<Self>) {
         let activity = self.set_changed(id, false, cx);
         let (svc, wid) = (self.vcx.services.clone(), id.to_owned());
-        self.vcx
-            .state
-            .update(cx, |s, cx| s.mark_workspace_inbox_read(&wid, cx));
+        let family = self.family(id, cx);
+        self.vcx.state.update(cx, |s, cx| {
+            for w in &family {
+                s.mark_workspace_inbox_read(w, cx);
+            }
+        });
         if activity > 0 {
             cx.background_spawn(async move {
                 let _ = svc.briefing.mark_workspace_viewed(&wid, activity).await;
@@ -993,9 +1030,10 @@ impl BriefingView {
                 changes,
             } => (workspace_id, changes),
         };
-        if !ws.is_empty() && ws != sel {
+        if !ws.is_empty() && !self.family(&sel, cx).contains(&ws) {
             return;
         }
+        let changes = changes && (ws.is_empty() || ws == sel);
         let queued = self.refresh_queued.is_some();
         self.refresh_queued = Some(self.refresh_queued.unwrap_or(false) || changes);
         if queued {

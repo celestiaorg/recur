@@ -54,20 +54,22 @@ impl Engine {
         let chat_idle = status == "idle" && is_chat_attention_code(code);
         let _unseen = chat_idle.then(|| self.chat_unseen_mu.lock());
         let mut became_unseen = false;
-        let (pending, focused) = if chat_idle {
+        let (pending, asking, focused) = if chat_idle {
             (
-                self.pending_mode_continue_for(workspace_id, code),
+                self.pending_mode_continue_for(workspace_id, code)
+                    || self.parent_manages(workspace_id),
+                self.idle_on_question(workspace_id, code),
                 self.is_chat_focused(workspace_id, code),
             )
         } else {
-            (false, false)
+            (false, false, false)
         };
         self.store.update_agent(workspace_id, code, |a| {
             let prev = std::mem::replace(&mut a.status, status.to_owned());
             if chat_idle && (prev == "working" || prev == "directing") {
-                if pending || focused {
+                if focused || (pending && !asking) {
                     a.unseen = false;
-                } else {
+                } else if !asking {
                     a.unseen = true;
                     became_unseen = true;
                 }
@@ -88,6 +90,14 @@ impl Engine {
         } else if chat_idle && self.is_chat_focused(workspace_id, code) {
             self.clear_chat_inbox(workspace_id, code, true);
         }
+    }
+
+    /// A child of a live workspace: its replies report to the parent, not the human.
+    pub(crate) fn parent_manages(&self, workspace_id: &str) -> bool {
+        self.store
+            .workspace(workspace_id)
+            .and_then(|w| self.store.workspace(w.parent_id.trim()))
+            .is_some_and(|p| !p.archived && p.id != workspace_id)
     }
 
     /// The tab is selected and the human can actually see it.
@@ -234,7 +244,10 @@ impl Engine {
     /// row), re-checking focus after the write so a concurrent mark-seen
     /// wins.
     pub fn flag_chat_unseen(&self, workspace_id: &str, code: &str, loop_finished: bool) {
-        if !is_chat_attention_code(code) || self.is_chat_focused(workspace_id, code) {
+        if !is_chat_attention_code(code)
+            || self.is_chat_focused(workspace_id, code)
+            || self.parent_manages(workspace_id)
+        {
             return;
         }
         let _g = self.chat_unseen_mu.lock();

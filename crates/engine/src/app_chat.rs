@@ -766,7 +766,7 @@ impl Engine {
             return None;
         }
         if let Some(b) = self
-            .briefing_snapshot()
+            .coordinator_snapshot()
             .workspaces
             .unwrap_or_default()
             .into_iter()

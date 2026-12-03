@@ -673,7 +673,7 @@ impl Host for EngineHost {
 
     async fn list_workspace_briefs(&self) -> BriefingSnapshot {
         match self.engine() {
-            Some(e) => e.briefing_snapshot(),
+            Some(e) => e.coordinator_snapshot(),
             None => NoopHost.list_workspace_briefs().await,
         }
     }

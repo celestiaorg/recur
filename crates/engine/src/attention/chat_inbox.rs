@@ -111,7 +111,7 @@ impl Engine {
             return false;
         }
         // A parked ask_user already has a Needs-you row for this tab.
-        if self.ask_user_pending_for(workspace_id, code) {
+        if self.idle_on_question(workspace_id, code) {
             return false;
         }
         if self.pending_mode_continue_for(workspace_id, code) {

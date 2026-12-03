@@ -884,3 +884,107 @@ async fn sync_chat_inbox_skips_pending_ask_without_spurious_publish() {
     assert_eq!(t.events.count("inbox.updated"), before, "nothing changed");
     assert!(inbox(&t, &chat_inbox_id(ws, PAIR_AGENT_CODE)).is_none());
 }
+
+#[tokio::test]
+async fn a_child_reply_does_not_raise_unseen() {
+    let t = TestEngine::new(None);
+    workspace(&t, "parent");
+    workspace(&t, "child");
+    t.store
+        .update_workspace("child", |w| w.parent_id = "parent".into());
+    pair(&t, "child", PAIR_AGENT_CODE);
+    let finish = || {
+        t.engine
+            .update_agent_status("child", PAIR_AGENT_CODE, "working");
+        t.engine
+            .update_agent_status("child", PAIR_AGENT_CODE, "idle");
+    };
+    finish();
+    t.engine.flag_chat_unseen("child", PAIR_AGENT_CODE, true);
+    assert!(!unseen(&t, "child", PAIR_AGENT_CODE));
+    assert!(inbox(&t, &chat_inbox_id("child", PAIR_AGENT_CODE)).is_none());
+    t.store.update_workspace("parent", |w| w.archived = true);
+    finish();
+    assert!(unseen(&t, "child", PAIR_AGENT_CODE));
+    t.close().await;
+}
+
+#[tokio::test]
+async fn parking_a_question_does_not_raise_unseen() {
+    let t = TestEngine::new(None);
+    workspace(&t, "ws");
+    pair(&t, "ws", PAIR_AGENT_CODE);
+    t.engine
+        .update_agent_status("ws", PAIR_AGENT_CODE, "working");
+    t.engine.ask_user_broker().park(
+        recur_domain::UserQuestion {
+            id: "q".into(),
+            workspace_id: "ws".into(),
+            agent_code: PAIR_AGENT_CODE.into(),
+            question: "Which color?".into(),
+            ..Default::default()
+        },
+        None,
+    );
+    t.engine.update_agent_status("ws", PAIR_AGENT_CODE, "idle");
+    assert!(!unseen(&t, "ws", PAIR_AGENT_CODE));
+    t.close().await;
+}
+
+#[tokio::test]
+async fn an_asking_turn_unwinding_after_the_answer_does_not_raise_unseen() {
+    let t = TestEngine::new(None);
+    workspace(&t, "ws");
+    pair(&t, "ws", PAIR_AGENT_CODE);
+    let turn = t
+        .engine
+        .register_chat_turn("ws", PAIR_AGENT_CODE, Default::default())
+        .unwrap();
+    t.engine
+        .update_agent_status("ws", PAIR_AGENT_CODE, "working");
+    let q = t.engine.ask_user_broker().park(
+        recur_domain::UserQuestion {
+            workspace_id: "ws".into(),
+            agent_code: PAIR_AGENT_CODE.into(),
+            ..Default::default()
+        },
+        Some(turn.clone()),
+    );
+    t.engine
+        .ask_user_broker()
+        .answer(&q.id, &Default::default())
+        .unwrap();
+    assert!(
+        t.engine
+            .park_chat_turn_if("ws", PAIR_AGENT_CODE, Some(&turn))
+    );
+    t.engine.update_agent_status("ws", PAIR_AGENT_CODE, "idle");
+    assert!(!unseen(&t, "ws", PAIR_AGENT_CODE));
+    t.close().await;
+}
+
+#[tokio::test]
+async fn parking_a_question_keeps_an_earlier_unread_reply() {
+    let t = TestEngine::new(None);
+    workspace(&t, "ws");
+    pair(&t, "ws", PAIR_AGENT_CODE);
+    t.engine
+        .update_agent_status("ws", PAIR_AGENT_CODE, "working");
+    t.engine.update_agent_status("ws", PAIR_AGENT_CODE, "idle");
+    assert!(unseen(&t, "ws", PAIR_AGENT_CODE));
+    t.engine
+        .update_agent_status("ws", PAIR_AGENT_CODE, "working");
+    t.engine.ask_user_broker().park(
+        recur_domain::UserQuestion {
+            id: "q".into(),
+            workspace_id: "ws".into(),
+            agent_code: PAIR_AGENT_CODE.into(),
+            question: "Which color?".into(),
+            ..Default::default()
+        },
+        None,
+    );
+    t.engine.update_agent_status("ws", PAIR_AGENT_CODE, "idle");
+    assert!(unseen(&t, "ws", PAIR_AGENT_CODE));
+    t.close().await;
+}

@@ -1146,3 +1146,132 @@ fn the_overview_state_is_never_covered_by_its_actions(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// Boots with a child of [`SIGN_IN`] that has no card of its own.
+fn with_child(cx: &mut TestAppContext, opts: Overrides) -> (S<'_>, String) {
+    let mut parent = String::new();
+    let s = with(
+        cx,
+        |seed| {
+            let mut child = seed
+                .workspaces
+                .iter()
+                .find(|w| w.short == SIGN_IN || w.goal == SIGN_IN)
+                .cloned()
+                .expect("parent");
+            parent = std::mem::replace(&mut child.id, "child".into());
+            child.parent_id = parent.clone();
+            child.short = "Sandboxes".into();
+            child.group = "".into();
+            seed.workspaces.push(child);
+        },
+        opts,
+    );
+    (s, parent)
+}
+
+#[gpui::test]
+fn a_childs_notification_is_read_on_its_parents_row(cx: &mut TestAppContext) {
+    let (mut s, _) = with_child(cx, Overrides::default());
+    s.click(&row(SIGN_IN));
+    s.click(&row(RATE));
+    s.state.update(s.cx, |st, cx| {
+        st.inbox.push(recur_domain::InboxItem {
+            id: "ib-esc-child".into(),
+            group: "needs".into(),
+            unread: true,
+            kind: "pause".into(),
+            title: "Sandboxes paused".into(),
+            workspace_id: "child".into(),
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    s.settle();
+    assert!(
+        s.has(&format!("wbrief-unread:{SIGN_IN}=1:1 unread notification"))
+            || s.has(&format!("wbrief-unread:{SIGN_IN}=1:Sandboxes paused"))
+    );
+    assert!(!s.has("ibrow:Sandboxes paused:unread"), "not in Elsewhere");
+    s.click(&row(SIGN_IN));
+    assert!(s.has("ov-note:ib-esc-child"));
+    assert!(s.has("ov-read:read"));
+    assert!(s.state.read_with(s.cx, |st, _| {
+        st.inbox.iter().any(|i| i.id == "ib-esc-child" && !i.unread)
+    }));
+}
+
+#[gpui::test]
+fn a_childs_asks_show_on_its_parents_overview(cx: &mut TestAppContext) {
+    let opts = Overrides::default().workspace_overview(|_, _| {
+        let mut o = recur_domain::WorkspaceOverview {
+            running: true,
+            ..Default::default()
+        };
+        o.context.open_asks.push(recur_domain::OpenAsk {
+            kind: "escalation".into(),
+            id: "esc".into(),
+            summary: "Sandboxes: Which region?".into(),
+            workspace_id: "child".into(),
+            ..Default::default()
+        });
+        Ok(o)
+    });
+    let (mut s, parent) = with_child(cx, opts);
+    let q: recur_domain::UserQuestion = serde_json::from_value(json!({
+        "id": "q1", "workspaceId": "child", "agentCode": "PA", "question": "Ship it?",
+    }))
+    .unwrap();
+    let p: recur_domain::PermissionRequest = serde_json::from_value(json!({
+        "id": "p1", "workspaceId": "child", "agentCode": "PA", "tool": "Bash", "summary": "ls",
+    }))
+    .unwrap();
+    s.state.update(s.cx, |st, cx| {
+        st.user_questions.push(q);
+        st.permission_requests.push(p);
+        let b = st
+            .briefing
+            .workspaces
+            .iter_mut()
+            .flatten()
+            .find(|b| b.workspace_id == parent)
+            .expect("parent brief");
+        b.bucket = "needs".into();
+        b.now = "Sandboxes: A chat is waiting for an answer".into();
+        cx.notify();
+    });
+    s.click(&row(SIGN_IN));
+    assert!(s.has("ov-now:Sandboxes: A chat is waiting for an answer"));
+    assert!(s.has("ov-pill:Needs you"), "asking beats running");
+    assert!(s.has("ov-perm:p1") && s.has("ov-question:q1"));
+    assert!(s.has("ov-asker:Sandboxes"), "a child's ask names the child");
+    s.click("ov-escalation-0");
+    assert_eq!(s.view(), ViewName::Detail);
+    assert_eq!(
+        s.state
+            .read_with(s.cx, |s, _| s.selected_workspace_id.clone()),
+        "child"
+    );
+}
+
+#[gpui::test]
+fn a_childs_event_refreshes_its_parents_overview(cx: &mut TestAppContext) {
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = calls.clone();
+    let opts = Overrides::default().workspace_overview(move |_, id| {
+        log.lock().unwrap().push(id);
+        Ok(recur_domain::WorkspaceOverview::default())
+    });
+    let (mut s, parent) = with_child(cx, opts);
+    s.click(&row(SIGN_IN));
+    s.wait(1000);
+    calls.lock().unwrap().clear();
+    s.dispatch(AppEvent::AgentUpdated(AgentUpdated {
+        workspace_id: "child".into(),
+        agent_id: "child-PA".into(),
+        status: "working".into(),
+        ..Default::default()
+    }));
+    s.wait(1000);
+    assert!(calls.lock().unwrap().contains(&parent));
+}

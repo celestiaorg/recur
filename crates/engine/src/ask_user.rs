@@ -171,6 +171,15 @@ impl AskUserBroker {
                 .any(|q| q.workspace_id == workspace_id && q.agent_code == code)
     }
 
+    /// An unanswered question on this tab.
+    fn parked_for(&self, workspace_id: &str, code: &str) -> bool {
+        self.state
+            .lock()
+            .pending
+            .values()
+            .any(|p| p.req.workspace_id == workspace_id && p.req.agent_code == code)
+    }
+
     fn publish_resolved(&self, id: &str, ans: &UserQuestionAnswer) {
         let f = self.resolved.lock().clone();
         if let Some(f) = f {
@@ -331,6 +340,15 @@ impl Engine {
     /// A parked or resuming question on this tab.
     pub(crate) fn ask_user_pending_for(&self, workspace_id: &str, code: &str) -> bool {
         self.ask_users.pending_for(workspace_id, code)
+    }
+
+    /// The tab's idle turn ended on a question, not a reply: the question is
+    /// unanswered, or the asking turn is still unwinding after the answer. The
+    /// resumed turn's own reply is neither.
+    pub(crate) fn idle_on_question(&self, workspace_id: &str, code: &str) -> bool {
+        self.ask_users.parked_for(workspace_id, code)
+            || (self.ask_user_pending_for(workspace_id, code)
+                && self.chat_turn_was_parked(workspace_id, code))
     }
 
     /// Drops a workspace's parked questions and their inbox rows

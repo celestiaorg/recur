@@ -1275,3 +1275,30 @@ fn a_childs_event_refreshes_its_parents_overview(cx: &mut TestAppContext) {
     s.wait(1000);
     assert!(calls.lock().unwrap().contains(&parent));
 }
+
+#[gpui::test]
+fn a_refused_plan_approval_toasts_the_refusal(cx: &mut TestAppContext) {
+    use recur_domain::{BriefingSnapshot, WorkspaceBrief};
+    use recur_ui::widgets::ToastKind;
+
+    const REFUSED: &str = "Refused: this workspace has no structured plan to approve.";
+    let overrides = Overrides::default()
+        .get_briefing(|_, _| {
+            Ok(BriefingSnapshot {
+                workspaces: Some(vec![WorkspaceBrief {
+                    workspace_id: "ws-a".into(),
+                    title: "ws-a".into(),
+                    bucket: "needs".into(),
+                    reasons: Some(vec!["plan_approval".into()]),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            })
+        })
+        .approve_plan(|_, _| Ok(REFUSED.into()));
+    let mut s = with(cx, |_| {}, overrides);
+    s.click(&row("ws-a"));
+    s.click("ov-approve-plan");
+    assert!(s.toasted(ToastKind::Error, REFUSED));
+    assert!(!s.toasted(ToastKind::Info, "Plan approved"));
+}

@@ -1305,7 +1305,11 @@ impl BriefingView {
                             move |v, _, _, cx| {
                                 let id = id.clone();
                                 v.act(Some("Plan approved"), cx, async move |s| {
-                                    s.workspaces.approve_plan(&id).await.map(|_| ())
+                                    let status = s.workspaces.approve_plan(&id).await?;
+                                    if status.starts_with("Refused") {
+                                        return Err(recur_services::Error::new(status));
+                                    }
+                                    Ok(())
                                 });
                             },
                         )),

@@ -203,6 +203,36 @@ async fn cancel_app_message_interrupts_a_live_turn() {
 }
 
 #[tokio::test]
+async fn a_notice_never_displaces_a_live_turn() {
+    let te = TestEngine::new(None);
+    let eng = &te.engine;
+    let cancel = CancellationToken::new();
+    let turn = eng
+        .register_chat_turn("", APP_AGENT_CODE, cancel.clone())
+        .expect("live turn");
+    let display = format!(
+        "{}ws finished (w1)",
+        recur_agent::attach::DISPLAY_HIDDEN_SENTINEL
+    );
+    let reply = eng
+        .run_app_turn(
+            APP_AGENT_CODE,
+            "Workspace w1 has finished.",
+            &display,
+            "",
+            None,
+        )
+        .await;
+    assert!(
+        !cancel.is_cancelled(),
+        "the live turn was cancelled: {reply}"
+    );
+    assert!(eng.app_chat_items(APP_AGENT_CODE).is_empty(), "{reply}");
+    eng.unregister_chat_turn("", APP_AGENT_CODE, &turn);
+    te.close().await;
+}
+
+#[tokio::test]
 async fn app_chat_selection_persists() {
     let te = TestEngine::new(None);
     let f = [("effort".to_owned(), "low".to_owned())]

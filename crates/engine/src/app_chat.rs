@@ -452,16 +452,26 @@ impl Engine {
             },
             ..TurnRequest::default()
         };
-        let (token, url) = match self.register_mcp("", &code, &code, &allowed, &model).await {
-            Ok(t) => t,
-            Err(e) => return format!("I can't run right now: {e}"),
-        };
-        req.mcp_url = url;
         let cancel = CancellationToken::new();
-        let Some(turn) = self.register_chat_turn("", &code, cancel.clone()) else {
-            self.unregister_mcp(&token);
+        // A notice must not displace a live turn (another workspace's report
+        // included): the displaced one would count as delivered unseen.
+        let turn = if notice {
+            self.register_chat_turn_if_idle("", &code, cancel.clone())
+        } else {
+            self.register_chat_turn("", &code, cancel.clone())
+        };
+        let Some(turn) = turn else {
             return "I can't start Ask Recur right now.".into();
         };
+        let (token, url) = match self.register_mcp("", &code, &code, &allowed, &model).await {
+            Ok(t) => t,
+            Err(e) => {
+                self.unregister_chat_turn("", &code, &turn);
+                cancel.cancel();
+                return format!("I can't run right now: {e}");
+            }
+        };
+        req.mcp_url = url;
         turn.arm(APP_CHAT_TIMEOUT);
         let finish = |e: &Engine| {
             e.unregister_chat_turn("", &code, &turn);

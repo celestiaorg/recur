@@ -705,6 +705,30 @@ async fn create_workspace_from_chat() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn working_copy_creates_child_workspaces() {
+    let c = scripted("spawned", "Done.");
+    let sx = Sx::new(Some(c.provider()));
+    let eng = sx.eng();
+    let main = eng.open_main_workspace(&sx.proj).await.unwrap();
+    eng.ensure_pair_agent(&main.id, PAIR_AGENT_CODE, "");
+    let req = CreateWorkspaceRequest {
+        title: "Child of the working copy".into(),
+        prompt: "Do the thing.".into(),
+        ..CreateWorkspaceRequest::default()
+    };
+    let reply = eng
+        .create_workspace_from_chat(&main.id, PAIR_AGENT_CODE, req.clone())
+        .await;
+    assert!(reply.starts_with("Created subagent "), "{reply}");
+    sx.drain_schedules().await;
+    let ws = spawned(&sx, &req.title);
+    assert_eq!(ws.parent_id, main.id, "{ws:?}");
+    assert_eq!(ws.base_branch, main.branch, "{ws:?}");
+    assert!(!ws.worktree_path.is_empty(), "{ws:?}");
+    sx.te.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ask_recur_creates_and_directs_workspaces() {
     let c = CaptureScript::new(|_| crate::turn::test_support::maestro_tool_fixture("spawned"));
     let sx = Sx::new(Some(c.provider()));

@@ -1685,7 +1685,8 @@ impl Observatory {
             self.draft.clear();
             self.saved_content.clear();
             if let Some(next) = self.open_files.first().cloned() {
-                self.open_path(OpenRequest::new(next), window, cx).detach();
+                let req = OpenRequest::new(next).keep_center(self.center_kept_hidden(cx));
+                self.open_path(req, window, cx).detach();
             } else {
                 self.detach_lsp(cx);
             }

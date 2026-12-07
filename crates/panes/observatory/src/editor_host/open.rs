@@ -238,20 +238,16 @@ impl Observatory {
             Pane::Split => &mut self.split_editor_sync,
         };
         match vs {
-            Some(vs) => {
-                if sync.restored_live {
-                    sync.restored_live = false;
-                    t.update(cx, |e, cx| e.focus(window, cx));
-                } else if t.read(cx).state().doc.is_empty() {
-                    sync.pending_view = Some(vs);
-                } else {
-                    t.update(cx, |e, cx| {
-                        e.apply_view_state(&vs, window, cx);
-                        e.focus(window, cx);
-                    });
-                }
+            Some(_) if sync.restored_live => sync.restored_live = false,
+            Some(vs) if t.read(cx).state().doc.is_empty() => {
+                sync.pending_view = Some(vs);
+                return;
             }
-            None => t.update(cx, |e, cx| e.focus(window, cx)),
+            Some(vs) => t.update(cx, |e, cx| e.apply_view_state(&vs, window, cx)),
+            None => {}
+        }
+        if !self.editor_hidden(cx) {
+            t.update(cx, |e, cx| e.focus(window, cx));
         }
     }
 
@@ -717,19 +713,19 @@ impl Observatory {
             from_disk,
             start_col,
             end_col,
+            keep_center,
         } = req;
         if path.is_empty() {
             return Task::ready(());
         }
         self.image.base_failed_src.clear();
         self.review_unhid_for.clear();
-        if !self.restoring_session_views {
+        let keep_center = keep_center || (from_disk && self.center_kept_hidden(cx));
+        if !self.restoring_session_views && !keep_center {
             self.set_main_surface(crate::model::MainSurface::Editor, cx);
-        }
-        if !self.props.workspace_id.is_empty() && self.editor_hidden(cx) {
-            let id = self.props.workspace_id.clone();
-            self.state
-                .update(cx, |s, cx| s.set_editor_hidden(&id, false, cx));
+            if !from_disk {
+                self.show_editor_place(cx);
+            }
         }
         let st = self.git_status.get(&path).cloned().unwrap_or_default();
         let image_path = is_binary_image_path(&path);
@@ -951,22 +947,18 @@ impl Observatory {
         if path.is_empty() {
             return Task::ready(());
         }
-        if !self.restoring_session_views {
+        if !self.restoring_session_views && !self.center_kept_hidden(cx) {
             self.set_main_surface(crate::model::MainSurface::Editor, cx);
-        }
-        if !self.props.workspace_id.is_empty() && self.editor_hidden(cx) {
-            let id = self.props.workspace_id.clone();
-            self.state
-                .update(cx, |s, cx| s.set_editor_hidden(&id, false, cx));
         }
         let path = path.to_string();
         if !from_disk && path == self.split_path {
             self.sync_editors(window, cx);
+            let hidden = self.center_hidden(cx);
             if let Some(e) = self.split_editor.clone() {
                 e.update(cx, |e, cx| {
                     if line > 0 {
                         e.scroll_to_line(line, end_line, start_col, end_col, window, cx);
-                    } else {
+                    } else if !hidden {
                         e.focus(window, cx);
                     }
                 });
@@ -1093,7 +1085,9 @@ impl Observatory {
                 o.prefetch_base_doc(&path, cx);
                 o.sync_editors(window, cx);
                 if line > 0 {
-                    if let Some(e) = o.split_editor.clone() {
+                    if let Some(e) = o.split_editor.clone()
+                        && !o.editor_hidden(cx)
+                    {
                         e.update(cx, |e, cx| {
                             e.scroll_to_line(line, end_line, start_col, end_col, window, cx)
                         });
@@ -1428,7 +1422,7 @@ impl Observatory {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if line == 0 {
+        if line == 0 || self.editor_hidden(cx) {
             return;
         }
         self.highlight_line = line;

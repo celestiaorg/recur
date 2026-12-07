@@ -154,6 +154,10 @@ impl Observatory {
         }
         let max = self.max_open_files(cx);
         self.open_files = self.trim_open_files(next, path, max, cx);
+        // A session with tabs reopens on the view it names, so the default one is named.
+        if self.main_surface_pref.is_none() {
+            self.main_surface_pref = Some(self.main_surface(cx));
+        }
         cx.notify();
     }
 
@@ -459,13 +463,33 @@ impl Observatory {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<bool> {
+        self.load_artifact(id, title, kind, path, false, window, cx)
+    }
+
+    /// [`Self::open_artifact`]; a reload leaves a hidden or covered center as it is.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn load_artifact(
+        &mut self,
+        id: &str,
+        title: &str,
+        kind: &str,
+        path: &str,
+        reload: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
         let id = id.trim().to_string();
         let rel = path.trim_start_matches('/').to_string();
         if id.is_empty() || !rel.starts_with("workspaces/") {
             toast(ToastKind::Error, "Invalid artifact", cx);
             return Task::ready(false);
         }
-        self.show_editor_surface(cx);
+        if !reload {
+            self.show_editor_surface(cx);
+        } else if !self.center_kept_hidden(cx) {
+            self.review_unhid_for.clear();
+            self.set_main_surface(crate::model::MainSurface::Editor, cx);
+        }
         // Opened is seen: it no longer counts on the Artifacts icon.
         if let Some(ids) = cx
             .default_global::<crate::UnseenArtifacts>()

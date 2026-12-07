@@ -18,6 +18,8 @@ A workspace shows the agent chat on the left, one view at a time with the termin
 
 The buttons at the front of the toolbar's center group pick the center's view: **Plan**, **Editor**, **Review** and, once the workspace has one, **Pull request**. A button switches to its view and does nothing when it is already showing. The Plan button counts the plan's remaining steps. A link to the plan in the chat switches the center to it.
 
+The icon before them hides the center, so the chat has the whole width (and the right panel beside or over it). Click it again to bring the center back on the view it had. Opening something also brings it back: a view button, a file, a diff, a plan or finding link, or a file picked from the right panel. Work the agent does in the background does not: an artifact it presents waits on the Artifacts icon, and a plan it files waits in the Plan view. `⌥⌘E` goes to the editor from another view, hides the center from the editor, and shows it on the editor when it is hidden. The chat and the center are never hidden together: hiding one shows the other. Each workspace remembers whether its center is hidden.
+
 The **Artifacts** panel is on the right by default, beside the chat: opening an artifact from it opens the artifact as an editor tab while the list stays in view, and you can drag a row into the chat to @-mention it. Its icon counts the artifacts that arrived since you last looked at the list.
 
 The left column holds the chat and the **Findings** panel, one at a time, switched by their icons at the left of the toolbar; the first icon (`⌥⌘B`) hides and shows the column. Findings are on the left so you can read one beside the code it is about: a link to a finding in the chat opens the panel and the finding's file. The Findings icon counts the open ones. Other panels you place on the left in Settings show their icons there too.
@@ -40,7 +42,9 @@ The Terminal button in the toolbar (``⌃` ``) shows and hides the terminal, and
 - **In place of the editor**: the terminal is a view of the center column, like the editor or the review. The Terminal button switches to it, and the other views' buttons switch away; the shells keep running. ``⌃` `` switches to the terminal and back to the view it covered, and `⌥⌘E` switches between the terminal and the editor.
 - **Beside the editor**: the editor and the terminal side by side, with a split you can drag.
 
-Picking a placement shows the terminal there and is remembered for that workspace. Workspaces you have not picked one for follow **Settings → Code editor → Code panels → Terminal**; **Use default** in the menu puts a workspace back on it. Below the editor or the chat, drag the terminal's top edge to resize it (the two share one height). In a narrow window the full-width terminal sits under the stacked panels. ``⌃⇧` `` maximizes the terminal in every placement.
+While the center is hidden, the terminal is a row under the chat in every placement but **In place of the editor**, where it hides and shows with the center. Closing the terminal leaves the center hidden.
+
+Picking a placement shows the terminal there (and the center, if it was hidden) and is remembered for that workspace. Workspaces you have not picked one for follow **Settings → Code editor → Code panels → Terminal**; **Use default** in the menu puts a workspace back on it. Below the editor or the chat, drag the terminal's top edge to resize it (the two share one height). In a narrow window the full-width terminal sits under the stacked panels. ``⌃⇧` `` maximizes the terminal in every placement.
 
 ### Pull request view
 

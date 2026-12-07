@@ -189,6 +189,7 @@ impl Observatory {
                     false,
                     move |o, w, cx| {
                         o.close_ctx(cx);
+                        o.show_editor_place(cx);
                         o.open_in_split(
                             &c,
                             0,

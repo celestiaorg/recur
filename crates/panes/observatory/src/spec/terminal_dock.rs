@@ -1,5 +1,5 @@
 //! The terminal dock's contract with the terminal service (adopt, restore,
-//! stream and ack, park on hide, close), its tabs and keys, maximize / beside / hide editor,
+//! stream and ack, park on hide, close), its tabs and keys, maximize / beside / hidden center,
 //! per-workspace chrome, keep-alive across workspace switches, and the run controls. The
 //! ⌃` / ⌃⇧` bindings and the ⌘R / ⌘⇧R palettes belong to the shell and the palettes; their
 //! effects on the dock (the dock chrome flags, run requests) are driven here through the
@@ -99,7 +99,12 @@ impl Term {
             t4.log("SetTerminalDockChrome", &[&ws]);
             t4.chrome_sets.lock().push(c.clone());
             let mut chrome = t4.chrome.lock();
-            if !c.open && !c.beside && c.beside_pct <= 0 && c.placement.is_empty() {
+            if !c.open
+                && !c.editor_hidden
+                && !c.beside
+                && c.beside_pct <= 0
+                && c.placement.is_empty()
+            {
                 chrome.remove(&ws);
             } else {
                 chrome.insert(
@@ -811,67 +816,120 @@ async fn maximize_and_restore_while_the_dock_is_beside_the_editor(cx: &mut TestA
 }
 
 #[gpui::test]
-async fn hide_editor_expands_the_terminal_in_the_middle_panel(cx: &mut TestAppContext) {
+async fn a_hidden_center_leaves_the_terminal_a_row_under_the_chat(cx: &mut TestAppContext) {
     let t = Term::default();
     let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
-    open_dock(&mut h);
-    let with_editor = h.bounds("term-dock").expect("dock").size.height;
-    h.click("obs-editor-toggle");
-    assert!(
-        !h.read(|o, cx| o.editor_tucked(cx)),
-        "the editor button does not hide what it shows"
-    );
-    h.update(|o, _, cx| o.toggle_editor_surface(cx));
-    h.settle();
-    assert!(h.read(|o, cx| o.editor_tucked(cx)));
-    assert!(!h.has("obs-editors"));
-    assert!(h.has("obs-toolbar") && h.has("obs-side") && h.has("obs-editor-toggle"));
-    assert!(!h.read(|o, _| o.term_overlaying()));
-    let filled = h.bounds("term-dock").expect("dock").size.height;
-    assert!(filled > with_editor);
-    h.click("obs-editor-toggle");
-    assert!(!h.read(|o, cx| o.editor_tucked(cx)));
-    assert!(h.has("obs-editors"));
-    let back = h.bounds("term-dock").expect("dock").size.height;
-    assert!(f32::from((back - with_editor).abs()) < 3.);
+    for option in [
+        "Below the editor",
+        "Below the chat and editor",
+        "Beside the editor",
+    ] {
+        pick_placement(&mut h, option);
+        h.click("obs-center-toggle");
+        assert!(h.read(|o, cx| o.center_hidden(cx)), "{option}");
+        assert!(dock_open(&mut h) && !h.has("obs-main"));
+        let [dock, chat, side, obs] =
+            ["term-dock", "obs-left", "obs-side", "obs"].map(|s| h.bounds(s).expect(s));
+        assert_eq!((dock.left(), dock.right()), (chat.left(), chat.right()));
+        assert_eq!((dock.top(), dock.bottom()), (chat.bottom(), obs.bottom()));
+        assert_eq!(dock.size.height, gpui::px(dock_height(&mut h)), "{option}");
+        assert_eq!(
+            (side.left(), side.bottom()),
+            (chat.right(), obs.bottom()),
+            "the right panel keeps the whole height"
+        );
+        let saved = dock_height(&mut h);
+        drag_top_edge(&mut h, dock);
+        assert_eq!(dock_height(&mut h), saved + 100., "{option}");
+        h.state_update(|s, cx| s.set_panel(PanelKey::TerminalDock, saved, cx));
+
+        h.state_update(|s, cx| s.set_terminal_dock_maximized(WS, true, cx));
+        h.wait(400);
+        let (obs, max) = obs_dock_boxes(&mut h);
+        assert!(near(obs, max) < 8., "{option}");
+        h.state_update(|s, cx| s.set_terminal_dock_maximized(WS, false, cx));
+        h.wait(400);
+        assert!(near(h.bounds("term-dock").expect("dock"), dock) < 8.);
+
+        h.click("obs-term-toggle");
+        assert!(!dock_open(&mut h));
+        assert!(
+            h.read(|o, cx| o.center_hidden(cx)),
+            "closing it leaves the center hidden"
+        );
+        h.click("obs-term-toggle");
+        h.wait(100);
+        assert!(dock_open(&mut h) && h.read(|o, cx| o.center_hidden(cx)));
+        h.click("obs-center-toggle");
+        assert!(h.has("obs-main") && h.has("obs-editors"));
+    }
 }
 
 #[gpui::test]
-async fn hiding_the_editor_opens_the_terminal_when_it_was_closed(cx: &mut TestAppContext) {
+async fn in_place_of_the_editor_the_terminal_hides_and_shows_with_the_center(
+    cx: &mut TestAppContext,
+) {
     let t = Term::default();
     let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
-    assert!(!dock_open(&mut h));
-    h.keys("secondary-alt-e");
-    h.wait(100);
-    assert!(dock_open(&mut h));
-    assert!(h.read(|o, cx| o.editor_tucked(cx)));
-}
-
-#[gpui::test]
-// Linux: the second ⌥⌃E reaches the focused terminal, which keeps Ctrl chords (as xterm.js does).
-#[cfg_attr(not(target_os = "macos"), ignore)]
-async fn opt_cmd_e_toggles_editor_visibility(cx: &mut TestAppContext) {
-    let t = Term::default();
-    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
-    h.keys("secondary-alt-e");
-    h.wait(100);
-    assert!(h.read(|o, cx| o.editor_tucked(cx)));
-    assert!(dock_open(&mut h));
-    h.keys("secondary-alt-e");
-    assert!(!h.read(|o, cx| o.editor_tucked(cx)));
-}
-
-#[gpui::test]
-async fn hiding_the_terminal_clears_editor_hidden(cx: &mut TestAppContext) {
-    let t = Term::default();
-    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
-    h.keys("secondary-alt-e");
-    h.wait(100);
-    assert!(h.read(|o, cx| o.editor_tucked(cx)));
+    pick_placement(&mut h, "In place of the editor");
+    for show in ["toggle", "button", "ctrl-backtick", "cmd-3"] {
+        h.click("obs-center-toggle");
+        h.wait(100);
+        assert!(h.read(|o, cx| o.center_hidden(cx)), "{show}");
+        assert!(!dock_open(&mut h));
+        match show {
+            "toggle" => h.click("obs-center-toggle"),
+            "button" => h.click("obs-term-toggle"),
+            "ctrl-backtick" => h.state_update(|s, cx| s.toggle_terminal_dock(WS, cx)),
+            _ => h.keys("secondary-3"),
+        }
+        h.wait(100);
+        assert!(!h.read(|o, cx| o.center_hidden(cx)), "{show}");
+        assert!(h.read(|o, cx| o.term_is_center(cx)) && dock_open(&mut h));
+    }
+    // Nor does deleting the selected file while it is hidden give the terminal's place away.
+    for path in ["src/main.go", "README.md"] {
+        h.open(path);
+    }
     h.click("obs-term-toggle");
-    assert!(!dock_open(&mut h));
-    assert!(!h.read(|o, cx| o.editor_tucked(cx)));
-    assert!(h.has("obs-editors"));
+    h.click("obs-center-toggle");
+    h.update(|o, window, cx| o.drop_open_path("README.md", window, cx));
+    h.wait(100);
+    h.click("obs-center-toggle");
+    h.wait(100);
+    assert!(h.read(|o, cx| o.term_is_center(cx)) && dock_open(&mut h));
+    // A view button reopens the center on its view, not under the terminal.
+    h.click("obs-center-toggle");
+    h.click("obs-review-toggle");
+    assert!(h.has("obs-review-host") && !dock_open(&mut h));
+}
+
+#[gpui::test]
+async fn opt_cmd_e_leaves_the_terminal_as_it_is(cx: &mut TestAppContext) {
+    let t = Term::default();
+    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
+    h.keys("secondary-alt-e");
+    h.wait(100);
+    assert!(h.read(|o, cx| o.center_hidden(cx)) && !dock_open(&mut h));
+    h.keys("secondary-alt-e");
+    assert!(!h.read(|o, cx| o.center_hidden(cx)));
+}
+
+#[gpui::test]
+async fn a_hidden_center_survives_a_reload_with_the_terminal_closed(
+    cx: &mut TestAppContext,
+    restarted: &mut TestAppContext,
+) {
+    let t = Term::default();
+    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
+    h.click("obs-center-toggle");
+    let saved = t.chrome_sets.lock().last().cloned().expect("saved");
+    assert!(saved.editor_hidden && !saved.open);
+    h.quit();
+    let mut h = restart_mount(restarted, &t);
+    h.wait(100);
+    assert!(h.read(|o, cx| o.center_hidden(cx)));
+    assert!(!dock_open(&mut h) && !h.has("obs-main"));
 }
 
 #[gpui::test]

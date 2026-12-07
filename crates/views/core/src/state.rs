@@ -990,12 +990,27 @@ impl AppState {
             return;
         }
         self.dock.set_open(id, on);
+        self.show_center_terminal(id, on);
         self.persist_dock_chrome(id, cx);
         cx.notify();
     }
 
+    /// In place of the editor the terminal is a center view: showing it shows the center.
+    fn show_center_terminal(&mut self, id: &str, on: bool) {
+        if on && self.terminal_placement(id) == prefs::TerminalPlacement::Center {
+            self.dock.set_editor_hidden(id, false);
+        }
+    }
+
+    /// The terminal is open, and not a view of a hidden center.
+    pub fn terminal_shown(&self, id: &str) -> bool {
+        self.dock.is_open(id)
+            && !(self.center_hidden(id)
+                && self.terminal_placement(id) == prefs::TerminalPlacement::Center)
+    }
+
     pub fn toggle_terminal_dock(&mut self, id: &str, cx: &mut Context<Self>) {
-        let on = !self.dock.is_open(id);
+        let on = !self.terminal_shown(id);
         self.set_terminal_dock_open(id, on, cx);
     }
 
@@ -1004,6 +1019,7 @@ impl AppState {
             return;
         }
         self.dock.set_maximized(id, on);
+        self.show_center_terminal(id, on);
         self.persist_dock_chrome(id, cx);
         cx.notify();
     }
@@ -1020,32 +1036,34 @@ impl AppState {
             .unwrap_or(self.panels.terminal_placement)
     }
 
-    /// The terminal has the center column to itself: ⌥⌘E, or the terminal showing where its
-    /// placement is in place of the editor.
-    pub fn editor_hidden(&self, id: &str) -> bool {
-        if self.terminal_placement(id) == prefs::TerminalPlacement::Center {
-            self.dock.is_open(id)
-        } else {
-            self.dock.is_editor_hidden(id)
-        }
+    /// The center column is hidden (its toolbar toggle, ⌥⌘E).
+    pub fn center_hidden(&self, id: &str) -> bool {
+        self.dock.is_editor_hidden(id)
     }
 
-    pub fn set_editor_hidden(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+    pub fn set_center_hidden(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
         if id.is_empty() {
             return;
         }
-        if self.terminal_placement(id) == prefs::TerminalPlacement::Center {
-            self.dock.set_open(id, on);
-        } else {
-            self.dock.set_editor_hidden(id, on);
-        }
+        self.dock.set_editor_hidden(id, on);
         self.persist_dock_chrome(id, cx);
         cx.notify();
     }
 
-    pub fn toggle_editor_hidden(&mut self, id: &str, cx: &mut Context<Self>) {
-        let on = !self.editor_hidden(id);
-        self.set_editor_hidden(id, on, cx);
+    /// The center's other views have no place: it is hidden, or the terminal shows in place of
+    /// the editor.
+    pub fn editor_hidden(&self, id: &str) -> bool {
+        self.center_hidden(id)
+            || (self.terminal_placement(id) == prefs::TerminalPlacement::Center
+                && self.dock.is_open(id))
+    }
+
+    /// Shows the center on its view, the terminal in place of the editor out of the way.
+    pub fn show_editor(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.terminal_placement(id) == prefs::TerminalPlacement::Center {
+            self.dock.set_open(id, false);
+        }
+        self.set_center_hidden(id, false, cx);
     }
 
     /// The workspace's own terminal placement (the toolbar's menu), shown there; `None` goes

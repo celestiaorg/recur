@@ -725,15 +725,18 @@ impl WorkspaceView {
         }
         let before = std::mem::replace(&mut self.had_plan_for, marker);
         if before == format!("{}\t0", ws.id) && ws.plan.is_some() {
-            let id = ws.id.clone();
-            self.state.update(cx, |s, cx| {
-                s.observatory_jump = Some(recur_view_core::state::ObsJump {
-                    workspace_id: id,
-                    panel: "plan".into(),
-                    ..Default::default()
+            // An agent's plan leaves a hidden center hidden.
+            if !self.observatory.read(cx).center_kept_hidden(cx) {
+                let id = ws.id.clone();
+                self.state.update(cx, |s, cx| {
+                    s.observatory_jump = Some(recur_view_core::state::ObsJump {
+                        workspace_id: id,
+                        panel: "plan".into(),
+                        ..Default::default()
+                    });
+                    cx.notify();
                 });
-                cx.notify();
-            });
+            }
             recur_view_core::toast(
                 recur_ui::widgets::ToastKind::Success,
                 "Plan filed: review and approve it in the Plan view",

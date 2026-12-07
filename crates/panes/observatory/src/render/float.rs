@@ -63,6 +63,18 @@ impl Observatory {
         }
     }
 
+    /// The docked right panel's width (0 without one) beside the chat, while the center is
+    /// hidden and the chat takes the rest.
+    pub fn beside_chat_alone(&self, cx: &gpui_kit::App) -> Option<f32> {
+        self.center_hidden(cx).then(|| {
+            if self.has_right(cx) && self.show_side && !self.floating(cx) {
+                self.obs_side_width(cx)
+            } else {
+                0.
+            }
+        })
+    }
+
     /// How much of the floating panel is out, stepping its slide: out when it opens, back in
     /// when it closes (reversing from where it is). `None` once it is fully in.
     pub(super) fn step_side_slide(
@@ -122,7 +134,10 @@ impl Observatory {
                     move |o, e: &MouseDownEvent, _, cx| {
                         let center = o.bounds.work.get();
                         let edge = center.right() - px(width + HANDLE_REACH);
-                        if center.contains(&e.position) && e.position.x < edge {
+                        if !o.center_hidden(cx)
+                            && center.contains(&e.position)
+                            && e.position.x < edge
+                        {
                             o.close_side_float(cx);
                         }
                     },

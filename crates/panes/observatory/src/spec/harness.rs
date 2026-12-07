@@ -516,6 +516,14 @@ impl H<'_> {
         self.has(&format!("tab-chip:file-tab:{path}:on"))
     }
 
+    pub fn open(&mut self, path: &str) {
+        self.update(|o, window, cx| {
+            o.open_path(crate::OpenRequest::new(path), window, cx)
+                .detach()
+        });
+        self.settle();
+    }
+
     pub fn open_files(&mut self) -> Vec<String> {
         self.read(|o, _| o.open_files.clone())
     }

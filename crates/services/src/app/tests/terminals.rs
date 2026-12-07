@@ -340,7 +340,7 @@ async fn terminal_dock_chrome_round_trip_across_shutdown() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn set_terminal_dock_chrome_closed_drops_maximize() {
+async fn set_terminal_dock_chrome_closed_drops_maximize_and_keeps_the_hidden_center() {
     let fx = Fx::new().await;
     add_ws(&fx, "ws-1", "p", "");
     let t = &fx.s.terminal;
@@ -350,7 +350,12 @@ async fn set_terminal_dock_chrome_closed_drops_maximize() {
         ..Default::default()
     };
     t.set_terminal_dock_chrome("ws-1", &c).await.unwrap();
-    assert!(t.list_terminal_dock_chrome().await.unwrap().is_empty());
+    let got = t.list_terminal_dock_chrome().await.unwrap();
+    assert_eq!(got.len(), 1);
+    assert!(
+        !got[0].open && !got[0].maximized && got[0].editor_hidden,
+        "{got:?}"
+    );
     fx.close().await;
 }
 

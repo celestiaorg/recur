@@ -233,7 +233,12 @@ impl Observatory {
                             .explorer(crate::ExplorerReveal::Scroll);
                         o.open_path(req, window, cx).detach();
                     }
-                    E::PickSymbol { line, .. } => o.scroll_to_line(*line, 0, 0, 0, window, cx),
+                    E::PickSymbol { line, .. } => {
+                        if o.editor_hidden(cx) {
+                            o.show_editor_surface(cx);
+                        }
+                        o.scroll_to_line(*line, 0, 0, 0, window, cx)
+                    }
                     E::Closed => {}
                 }
             },
@@ -525,7 +530,7 @@ impl Observatory {
         self.session_load_settled = false;
         self.syntax_maps_ready = false;
         self.restore_session_from_backend(root, self.root_token, window, cx);
-        if self.editor_hidden(cx) && self.term_open(cx) && !ws.is_empty() {
+        if self.term_is_center(cx) && !ws.is_empty() {
             let token = self.root_token;
             let queued = window.focused(cx);
             cx.on_next_frame(window, move |o, window, cx| {
@@ -1085,7 +1090,10 @@ impl Observatory {
                         let _ = this.update_in(cx, |o, window, cx| {
                             o.focused_pane = Pane::Main;
                             o.sync_editors(window, cx);
-                            if let Some(e) = o.main_editor.clone() {
+                            if let Some(e) = o.main_editor.clone()
+                                && !o.center_hidden(cx)
+                                && !o.term_is_center(cx)
+                            {
                                 e.update(cx, |e, cx| e.focus(window, cx));
                             }
                             cx.notify();
@@ -1331,7 +1339,10 @@ impl Observatory {
                 let Some(a) = recur_engine::view::artifacts::artifact_from_event(&raw) else {
                     return;
                 };
-                if e.workspace_id != self.props.workspace_id || !self.props.shell_active {
+                if e.workspace_id != self.props.workspace_id
+                    || !self.props.shell_active
+                    || self.center_kept_hidden(cx)
+                {
                     self.bump_unseen_artifact(&e.workspace_id, &a.id, cx);
                     return;
                 }
@@ -1542,7 +1553,7 @@ impl Observatory {
         cx.default_global::<crate::Owners>().menu = id.clone();
         let zone = self.focus_zone;
         let in_term = zone == FocusZone::Terminal;
-        let in_editor = zone == FocusZone::Editor;
+        let in_editor = zone == FocusZone::Editor && !self.center_hidden(cx);
         let in_agent = zone == FocusZone::Agent;
         let in_review = in_editor && self.main_surface(cx) == MainSurface::Review;
         let tab_count = if in_term {

@@ -2,6 +2,7 @@
 //! explorer scope) on the typed service fakes.
 
 mod cards;
+mod center;
 mod editor_hotpath;
 mod editor_syntax;
 mod explorer_scope;

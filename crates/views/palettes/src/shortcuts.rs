@@ -105,9 +105,15 @@ pub const SHORTCUTS: &[(&str, &str, &str, &[&str])] = &[
     ("Workbench", "Toggle right panel", "⌥⌘⇧B", &[]),
     (
         "Workbench",
-        "Toggle editor",
+        "Toggle center",
         "⌥⌘E",
-        &["hide editor", "show editor"],
+        &[
+            "hide editor",
+            "show editor",
+            "hide center",
+            "show center",
+            "chat only",
+        ],
     ),
     (
         "Workbench",

@@ -152,6 +152,8 @@ impl Observatory {
             "Terminal (⌃` goes back)".to_string()
         } else if open {
             "Hide terminal (⌃`)".to_string()
+        } else if self.center_hidden(cx) && placement != TerminalPlacement::Center {
+            "Show terminal (⌃`)".to_string()
         } else {
             format!("Show terminal {} (⌃`)", placement.label().to_lowercase())
         };
@@ -240,7 +242,8 @@ impl Observatory {
         // Floating, the right panel has no column, and the left group takes what the center
         // column leaves, as the left dock under it does.
         let floating = self.floating(cx);
-        let flex_left = floating && !no_left;
+        let hidden = self.center_hidden(cx);
+        let flex_left = floating && !no_left && !hidden;
         let no_side = !has_right || !self.show_side || floating;
         let blocked = self.props.main_blocked;
         let surface = self.main_surface(cx);
@@ -264,7 +267,7 @@ impl Observatory {
         let left_col = |d: Div| {
             if flex_left {
                 d.flex_1()
-            } else if has_left && !no_left && !narrow {
+            } else if has_left && !no_left && !narrow && !hidden {
                 d.flex_none().w(px(dock_w))
             } else {
                 d.flex_none()
@@ -298,15 +301,13 @@ impl Observatory {
                 pane_toggle("left-gutter", IconName::PanelLeft, left_open, None, cx)
                     .debug_selector(|| "obs-left-toggle".into())
                     .when(unread > 0, |d| d.child(pane_badge(unread, cx)))
-                    .on_click(cx.guarded_listener(move |o, _, _, cx| {
-                        o.set_left_gutter_open(!left_open, cx)
-                    })),
+                    .on_click(cx.guarded_listener(|o, _, _, cx| o.toggle_visible_left_panel(cx))),
             );
             let icons = (!solo).then(|| self.panel_icons(PanelSide::Left, cx));
             bar = bar.child(left_col(
                 group()
                     .when(!narrow, |d| {
-                        d.border_r_1().border_color(hsla(if no_left {
+                        d.border_r_1().border_color(hsla(if no_left || hidden {
                             recur_ui::color::TRANSPARENT
                         } else {
                             t.line
@@ -334,8 +335,40 @@ impl Observatory {
         let mut tools = group().justify_end();
         if !self.props.workspace_id.is_empty() {
             let dis = blocked.then_some(t.pane);
-            let editor_on = surface == MainSurface::Editor && !self.editor_hidden(cx);
-            let covered = self.term_is_center(cx);
+            let covered = hidden || self.term_is_center(cx);
+            let editor_on = surface == MainSurface::Editor && !covered;
+            if has_left {
+                tools = tools.child(titled(
+                    "center-toggle-t",
+                    if blocked {
+                        WAITING.to_string()
+                    } else {
+                        let verb = if hidden { "Show" } else { "Hide" };
+                        // ⌥⌘E does the same only on the editor, and not where the terminal
+                        // takes its place.
+                        let same = surface == MainSurface::Editor
+                            && self.term_placement(cx) != TerminalPlacement::Center;
+                        format!("{verb} center{}", if same { " (⌥⌘E)" } else { "" })
+                    },
+                    pane_toggle(
+                        "center-toggle",
+                        if hidden {
+                            IconName::PanelRightOpen
+                        } else {
+                            IconName::PanelRightClose
+                        },
+                        !hidden,
+                        dis,
+                        cx,
+                    )
+                    .debug_selector(|| "obs-center-toggle".into())
+                    .when(!blocked, |d| {
+                        d.on_click(
+                            cx.guarded_listener(|o, _, window, cx| o.toggle_center(window, cx)),
+                        )
+                    }),
+                ));
+            }
             if self.surface_available(MainSurface::Plan, cx) {
                 let n = self.plan_open_count(cx);
                 tools =
@@ -909,7 +942,11 @@ impl Observatory {
                     .bg(hsla(t.bg))
                     .child(body),
             );
-        aside = if !portal && self.floating(cx) {
+        aside = if !portal && self.center_hidden(cx) {
+            aside.flex_1().when(narrow && self.show_side, |d| {
+                d.border_b_1().border_color(hsla(t.line))
+            })
+        } else if !portal && self.floating(cx) {
             // The right panel floating: the center column keeps its width and this takes
             // the rest.
             aside
@@ -1085,8 +1122,10 @@ impl Observatory {
         let mut flex_left = false;
         let floating = self.floating(cx);
         // The full-width terminal runs under the chat and the center only: the right panel
-        // keeps the whole height, beside it when docked and over it when floating.
-        let under = !narrow && self.term_full_layout(cx);
+        // keeps the whole height, beside it when docked and over it when floating. A hidden
+        // center leaves the chat alone over it.
+        let hidden = self.center_hidden(cx);
+        let under = !narrow && (hidden || self.term_full_layout(cx));
         let mut docked = None;
         let mut body = div().relative().flex().flex_1().min_h_0().min_w_0();
         body = if narrow {
@@ -1110,7 +1149,7 @@ impl Observatory {
                 let style = gpui_kit::StyleRefinement::default().h_full();
                 body = body.child(recur_ui::style::cached_view(
                     &pane,
-                    if floating {
+                    if floating || hidden {
                         style.flex_1().min_w_0()
                     } else {
                         style.flex_none().w(px(width))
@@ -1121,7 +1160,11 @@ impl Observatory {
             }
             flex_left = floating;
         }
-        let main = self.render_main(window, cx);
+        if hidden {
+            self.ensure_dock(window, cx);
+            body = body.child(crate::geometry::probe(&self.bounds.main));
+        }
+        let mut main = (!hidden).then(|| self.render_main(window, cx));
         let mut work = div()
             .debug_selector(|| "obs-work".into())
             .relative()
@@ -1159,7 +1202,7 @@ impl Observatory {
         } else {
             work.flex_row()
         };
-        work = if self.editor_fullscreen {
+        work = if let Some(main) = main.take_if(|_| self.editor_fullscreen) {
             // `.obs-main.fullscreen`: the editor pane over the whole window (`z-index: 150`).
             let vp = window.viewport_size();
             work.child(
@@ -1171,7 +1214,7 @@ impl Observatory {
                 )
                 .with_priority(150),
             )
-        } else {
+        } else if let Some(main) = main {
             let tabs = self
                 .tabs_pane
                 .get_or_insert_with(|| recur_ui::pane::Pane::of(cx, Self::center_tabs_body))
@@ -1196,6 +1239,8 @@ impl Observatory {
                     .children(tabs)
                     .child(main),
             )
+        } else {
+            work
         };
         let shown = if floating {
             self.step_side_slide(window, cx)
@@ -1231,6 +1276,8 @@ impl Observatory {
                 flyout = Some(self.render_side_flyout(side, shown, cx));
             } else if under {
                 docked = Some(side);
+            } else if hidden {
+                body = body.child(side);
             } else {
                 work = work.child(side);
             }
@@ -1256,7 +1303,7 @@ impl Observatory {
                 .with_priority(10),
             );
         }
-        let body = body.child(work);
+        let body = body.children((!hidden).then_some(work));
         if !under {
             return body
                 .debug_selector(|| "obs-body".into())
@@ -1279,7 +1326,11 @@ impl Observatory {
                     .min_w_0()
                     .min_h_0()
                     .child(body)
-                    .children(self.render_dock_row(false, cx)),
+                    .children(
+                        self.term_full_layout(cx)
+                            .then(|| self.render_dock_row(false, cx))
+                            .flatten(),
+                    ),
             )
             .children(docked)
             .children(flyout)

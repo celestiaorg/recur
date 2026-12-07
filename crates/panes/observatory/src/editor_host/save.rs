@@ -484,7 +484,15 @@ impl Observatory {
                 let t = this
                     .update_in(cx, |o, window, cx| {
                         o.drop_editor_buffer(&path, cx);
-                        o.open_artifact(&a.id, &a.title, &a.kind.to_string(), &a.path, window, cx)
+                        o.load_artifact(
+                            &a.id,
+                            &a.title,
+                            &a.kind.to_string(),
+                            &a.path,
+                            true,
+                            window,
+                            cx,
+                        )
                     })
                     .ok();
                 if let Some(t) = t
@@ -524,7 +532,9 @@ impl Observatory {
         self.split_writable = false;
         self.focused_pane = Pane::Main;
         self.sync_editors(window, cx);
-        if let Some(e) = self.main_editor.clone() {
+        if let Some(e) = self.main_editor.clone()
+            && !self.center_hidden(cx)
+        {
             e.update(cx, |e, cx| e.focus(window, cx));
         }
         cx.notify();
@@ -580,7 +590,7 @@ impl Observatory {
         cx: &gpui_kit::App,
     ) -> Option<gpui_kit::Entity<recur_editor::view::EditorView>> {
         if self.focus_zone != crate::model::FocusZone::Editor
-            || self.main_surface(cx) != crate::model::MainSurface::Editor
+            || !self.surface_showing(crate::model::MainSurface::Editor, cx)
             || self.show_pdf_pane()
             || self.show_image_pane()
             || self.show_video_pane()

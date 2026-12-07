@@ -124,6 +124,7 @@ impl DockToolbar {
                 .get(&CodePanelKey::Maestro)
                 .copied()
                 .unwrap_or(PanelSide::Left);
+            let side_is_left = side == PanelSide::Left;
             let w = s.panels.size(if side == PanelSide::Right {
                 PanelKey::ObsSide
             } else {
@@ -133,6 +134,15 @@ impl DockToolbar {
             let vw = f32::from(window.viewport_size().width);
             let dock = if vw <= recur_view_observatory::style::NARROW_MAX_W {
                 vw
+            } else if let Some(side) = v.observatory().read(cx).beside_chat_alone(cx)
+                && side_is_left
+            {
+                let rail = if s.rail_collapsed {
+                    0.
+                } else {
+                    s.panels.size(PanelKey::Rail)
+                };
+                vw - rail - side
             } else {
                 w - 1.
             };

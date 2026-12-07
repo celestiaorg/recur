@@ -724,7 +724,7 @@ fn markdown(body: &str) -> Asset {
     }
 }
 
-fn artifact_assets(bodies: Vec<(&'static str, &'static str)>) -> Overrides {
+pub(super) fn artifact_assets(bodies: Vec<(&'static str, &'static str)>) -> Overrides {
     Overrides::default().fetch_asset(move |_, url| {
         match bodies.iter().find(|(p, _)| url.ends_with(p)) {
             Some((_, b)) => Ok(markdown(b)),
@@ -740,7 +740,7 @@ fn created(workspace_id: &str, artifact: Artifact) -> AppEvent {
     })
 }
 
-fn presented(workspace_id: &str, artifact: Artifact) -> AppEvent {
+pub(super) fn presented(workspace_id: &str, artifact: Artifact) -> AppEvent {
     AppEvent::ArtifactPresented(ArtifactEvent {
         workspace_id: workspace_id.into(),
         artifact,
@@ -840,7 +840,47 @@ fn artifact_in(workspace: &str, id: &str, title: &str) -> Artifact {
     }
 }
 
-fn artifact(id: &str, title: &str) -> Artifact {
+#[gpui::test]
+async fn a_presented_artifact_leaves_a_hidden_center_hidden_and_counts_as_unseen(
+    cx: &mut TestAppContext,
+) {
+    let opts = artifact_assets(vec![("art-1.md", "# Report\n")]);
+    let mut h = mount(cx, opts, |_| {}, |_| {});
+    h.click("obs-center-toggle");
+    h.event(presented(WS, artifact("art-1", "Report")));
+    assert!(h.read(|o, cx| o.center_hidden(cx)));
+    assert!(h.open_files().is_empty());
+    assert_eq!(
+        h.read(|o, cx| o.pane_badge_count(CodePanelKey::Artifacts, cx)),
+        1
+    );
+}
+
+#[gpui::test]
+async fn an_artifact_presented_behind_pr_detail_leaves_a_hidden_center_hidden(
+    cx: &mut TestAppContext,
+) {
+    let opts = artifact_assets(vec![("art-1.md", "# Report\n")]);
+    let mut h = mount(cx, opts, |_| {}, |_| {});
+    h.click("obs-center-toggle");
+    h.state_update(|s, cx| {
+        let ws = s.workspaces.iter_mut().find(|w| w.id == WS).expect("ws");
+        ws.host_pr_id = "pr-old".into();
+        s.selected_pr_id = "pr-old".into();
+        s.view = recur_view_core::ViewName::PrDetail;
+        cx.notify();
+    });
+    assert!(h.read(|o, cx| o.portal_agent_to_pr(cx) && !o.center_hidden(cx)));
+    h.event(presented(WS, artifact("art-1", "Report")));
+    h.state_update(|s, cx| {
+        s.view = recur_view_core::ViewName::Detail;
+        cx.notify();
+    });
+    assert!(h.read(|o, cx| o.center_hidden(cx)));
+    assert!(h.open_files().is_empty());
+}
+
+pub(super) fn artifact(id: &str, title: &str) -> Artifact {
     artifact_in(WS, id, title)
 }
 
@@ -1216,6 +1256,27 @@ async fn a_new_workspace_opens_on_the_review_until_the_editor_is_chosen(
 }
 
 #[gpui::test]
+async fn a_file_opened_behind_a_hidden_center_reopens_on_the_default_review(
+    cx: &mut TestAppContext,
+    restarted: &mut TestAppContext,
+) {
+    let store = SessionStore::default();
+    let opts = || store.install(Overrides::default());
+    let mut h = mount_unchosen(cx, |_| {}, opts(), |_| {}, |_| {});
+    h.state_update(|s, cx| s.set_center_hidden(WS, true, cx));
+    h.settle();
+    h.update(|o, window, cx| {
+        let req = crate::obs::OpenRequest::new("src/main.go").keep_center(true);
+        o.open_path(req, window, cx).detach();
+    });
+    h.wait(1000);
+    h.quit();
+    assert_eq!(store.0.lock()[WS].main_surface, "review");
+    let mut h = mount_unchosen(restarted, |_| {}, opts(), |_| {}, |_| {});
+    assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Review);
+}
+
+#[gpui::test]
 async fn the_main_working_copy_opens_on_the_editor(cx: &mut TestAppContext) {
     let seed = |s: &mut Seed| {
         s.workspaces
@@ -1229,13 +1290,16 @@ async fn the_main_working_copy_opens_on_the_editor(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_hidden_editor_keeps_the_terminal_in_the_center(cx: &mut TestAppContext) {
+async fn a_hidden_center_stays_hidden_over_the_default_review(cx: &mut TestAppContext) {
     let mut h = mount_unchosen(cx, |_| {}, Overrides::default(), |_| {}, |_| {});
     assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Review);
-    h.state_update(|s, cx| s.set_editor_hidden(WS, true, cx));
+    h.state_update(|s, cx| s.set_center_hidden(WS, true, cx));
     h.settle();
-    assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Editor);
     assert!(h.read(|o, cx| o.center_hidden(cx)));
+    h.state_update(|s, cx| s.set_center_hidden(WS, false, cx));
+    h.settle();
+    assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Review);
+    assert!(h.has("obs-review-host"));
 }
 
 #[gpui::test]
@@ -1269,7 +1333,7 @@ async fn the_default_review_refreshes_under_a_terminal_in_place_of_the_editor(
     assert_eq!(shown(&mut h), strings(&["src/a.go"]));
     h.state_update(|s, cx| s.toggle_terminal_dock(WS, cx));
     h.wait(100);
-    assert!(h.read(|o, cx| o.term_is_center(cx) && o.center_hidden(cx)));
+    assert!(h.read(|o, cx| o.term_is_center(cx)));
     paths.lock().push("src/b.go".into());
     h.fs_changed();
     h.wait(crate::obs::REVIEW_REFRESH_MS + 1000);

@@ -518,7 +518,7 @@ pub fn app_menus(
             state.toggle_right_panel,
         ),
         item("Float Right Panel", FloatRightPanel),
-        contextual("Toggle Editor", ToggleEditor, state.toggle_editor),
+        contextual("Toggle Center", ToggleEditor, state.toggle_editor),
         contextual("Toggle Terminal", ToggleTerminal, state.toggle_terminal),
         contextual(
             "Maximize Terminal",

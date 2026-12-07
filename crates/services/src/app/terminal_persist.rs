@@ -109,12 +109,10 @@ impl Chrome {
             && self.placement.is_empty()
     }
 
-    /// A closed dock is never maximized or covering the editor; the split is
-    /// 20–80% (0 = unset).
+    /// A closed dock is never maximized; the split is 20–80% (0 = unset).
     pub fn clamped(mut self) -> Self {
         if !self.open {
             self.maximized = false;
-            self.editor_hidden = false;
         }
         self.beside_pct = match self.beside_pct {
             n if n <= 0 => 0,

@@ -202,6 +202,8 @@ pub struct OpenRequest {
     pub from_disk: bool,
     pub start_col: usize,
     pub end_col: usize,
+    /// Leaves the center as it is: not shown, nor switched to the editor.
+    pub keep_center: bool,
 }
 
 impl OpenRequest {
@@ -215,6 +217,7 @@ impl OpenRequest {
             from_disk: false,
             start_col: 0,
             end_col: 0,
+            keep_center: false,
         }
     }
 
@@ -246,6 +249,11 @@ impl OpenRequest {
     pub fn cols(mut self, start: usize, end: usize) -> Self {
         self.start_col = start;
         self.end_col = end;
+        self
+    }
+
+    pub fn keep_center(mut self, on: bool) -> Self {
+        self.keep_center = on;
         self
     }
 }
@@ -603,7 +611,8 @@ pub struct Observatory {
     pub(crate) term_max_anim: Option<(OverlayRect, Instant)>,
     pub(crate) term_max_for_ws: String,
     pub(crate) term_slot_h: f32,
-    pub(crate) overlay_keep_editor_hidden: bool,
+    /// The maximized terminal came from the center column ([`Self::term_is_center`]).
+    pub(crate) overlay_keep_center: bool,
     /// The floating right panel's slide: sliding out (or back in), from how much of it was
     /// out, since when.
     pub(crate) side_slide: Option<(bool, f32, Instant)>,
@@ -885,7 +894,7 @@ impl Observatory {
             term_max_anim: None,
             term_max_for_ws: String::new(),
             term_slot_h: 0.,
-            overlay_keep_editor_hidden: false,
+            overlay_keep_center: false,
             side_slide: None,
             side_float_seen: None,
             narrow: false,
@@ -990,16 +999,14 @@ impl Observatory {
 
     /// The view before any was chosen: the review, except on the main working copy. The editor
     /// holds the place until the session load says nothing was and the worktree exists: without
-    /// one the code service reads the project's own checkout. It also keeps it while hidden, so
-    /// the terminal keeps the center; a terminal in place of the editor needs no such help.
+    /// one the code service reads the project's own checkout.
     fn default_surface(&self, cx: &App) -> MainSurface {
         let worktree = self
             .state
             .read(cx)
             .workspace(&self.props.workspace_id)
             .is_some_and(|w| !w.is_main && !w.worktree_path.is_empty());
-        let hidden = self.editor_tucked(cx) && !self.term_is_center(cx);
-        if worktree && self.session_load_settled && !hidden {
+        if worktree && self.session_load_settled {
             MainSurface::Review
         } else {
             MainSurface::Editor
@@ -1052,7 +1059,7 @@ impl Observatory {
     // ---- derived: dock chrome ----
 
     pub(crate) fn term_open(&self, cx: &App) -> bool {
-        self.state.read(cx).dock.is_open(&self.props.workspace_id)
+        self.state.read(cx).terminal_shown(&self.props.workspace_id)
     }
 
     pub(crate) fn term_maximized(&self, cx: &App) -> bool {
@@ -1064,8 +1071,9 @@ impl Observatory {
                 .is_maximized(&self.props.workspace_id)
     }
 
+    /// The center's other views are not on screen: it is hidden, or the terminal covers them.
     pub(crate) fn editor_hidden(&self, cx: &App) -> bool {
-        self.state.read(cx).editor_hidden(&self.props.workspace_id)
+        self.center_hidden(cx) || self.term_is_center(cx)
     }
 
     pub(crate) fn term_placement(&self, cx: &App) -> TerminalPlacement {
@@ -1077,14 +1085,29 @@ impl Observatory {
     /// The terminal is the center view, where its placement is in place of the editor: it
     /// covers the editor, the review and the pull request alike.
     pub(crate) fn term_is_center(&self, cx: &App) -> bool {
-        self.term_placement(cx) == TerminalPlacement::Center && self.editor_tucked(cx)
+        self.term_placement(cx) == TerminalPlacement::Center
+            && self.term_open(cx)
+            && (!self.term_overlaying() || self.overlay_keep_center)
     }
 
-    /// The terminal has the center column: [`Self::term_is_center`], or ⌥⌘E over the editor.
-    pub(crate) fn center_hidden(&self, cx: &App) -> bool {
-        self.editor_tucked(cx)
-            && (self.main_surface(cx) == MainSurface::Editor
-                || self.term_placement(cx) == TerminalPlacement::Center)
+    /// The center column is hidden and the left column has its width. It shows regardless while
+    /// nothing else would.
+    pub fn center_hidden(&self, cx: &App) -> bool {
+        self.center_kept_hidden(cx) && !self.portal_agent_to_pr(cx)
+    }
+
+    /// [`Self::center_hidden`], or it will be once the chat is back from PR detail: what the
+    /// agent does in the background must not show it.
+    pub fn center_kept_hidden(&self, cx: &App) -> bool {
+        self.state.read(cx).center_hidden(&self.props.workspace_id)
+            && self.has_left(cx)
+            && self.left_gutter_open()
+            && !self.props.main_blocked
+    }
+
+    /// The center shows this view (not hidden, nor covered by the terminal).
+    pub(crate) fn surface_showing(&self, s: MainSurface, cx: &App) -> bool {
+        self.main_surface(cx) == s && !self.term_is_center(cx) && !self.center_hidden(cx)
     }
 
     /// The right panel floats over the workspace as a flyout instead of taking a column (the
@@ -1115,23 +1138,15 @@ impl Observatory {
         self.term_max_phase != TermMaxPhase::Idle
     }
 
-    pub(crate) fn editor_tucked(&self, cx: &App) -> bool {
-        if self.term_overlaying() {
-            self.overlay_keep_editor_hidden
-        } else {
-            self.editor_hidden(cx)
-        }
-    }
-
     pub(crate) fn term_beside_layout(&self, cx: &App) -> bool {
-        self.term_open(cx) && self.term_beside(cx) && !self.editor_tucked(cx)
+        self.term_open(cx) && self.term_beside(cx) && !self.center_hidden(cx)
     }
 
-    /// The dock under every column, the full width of the Observatory.
+    /// The dock under the chat and the center, or under the chat alone while the center is
+    /// hidden.
     pub(crate) fn term_full_layout(&self, cx: &App) -> bool {
         self.term_open(cx)
-            && self.term_placement(cx) == TerminalPlacement::Full
-            && !self.editor_tucked(cx)
+            && (self.term_placement(cx) == TerminalPlacement::Full || self.center_hidden(cx))
     }
 
     // ---- derived: panels ----

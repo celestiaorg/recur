@@ -39,7 +39,7 @@ impl Observatory {
         })
     }
 
-    fn in_dock(&self, window: &Window, cx: &App) -> bool {
+    pub(crate) fn in_dock(&self, window: &Window, cx: &App) -> bool {
         self.dock
             .as_ref()
             .is_some_and(|(_, d)| d.read(cx).contains_focus(window, cx))
@@ -130,14 +130,16 @@ impl Observatory {
             if self.props.workspace_id.is_empty() || blocked || self.term_overlaying() {
                 return;
             }
-            self.toggle_editor_surface(cx);
+            self.toggle_editor_surface(window, cx);
             return;
         }
         if mod_ && m.alt && !m.shift && lower == "r" {
             if in_context(ev, &["EditorSearch", "PreviewFind", "TerminalFind"]) || in_term {
                 return;
             }
-            if in_context(ev, &["Input"]) {
+            // Beside a hidden center the keys are in the composer: there it brings the review.
+            let from_chat = self.center_hidden(cx) && in_context(ev, &["ChatComposer"]);
+            if in_context(ev, &["Input"]) && !from_chat {
                 return;
             }
             if self.quick_open.read(cx).is_open() || self.overlay_open(cx) {
@@ -150,7 +152,7 @@ impl Observatory {
             {
                 return;
             }
-            let opening = self.main_surface(cx) != MainSurface::Review;
+            let opening = !self.surface_showing(MainSurface::Review, cx);
             let needs_park = if opening {
                 self.main_focus.contains_focused(window, cx)
                     || self.tabs_focus.contains_focused(window, cx)
@@ -191,7 +193,7 @@ impl Observatory {
                 return;
             }
             if self.focus_zone == FocusZone::Editor
-                && self.main_surface(cx) == MainSurface::Editor
+                && self.surface_showing(MainSurface::Editor, cx)
                 && !self.selected_path.is_empty()
             {
                 if blocked {
@@ -226,7 +228,7 @@ impl Observatory {
             return;
         }
         if mod_ && k.key == "\\" {
-            if blocked {
+            if blocked || self.center_hidden(cx) {
                 return;
             }
             self.toggle_split(window, cx);
@@ -274,11 +276,12 @@ impl Observatory {
     /// ⌥⌘←/→ and the menu's previous / next tab: review tabs, file tabs or agent tabs.
     fn cycle_tab_in_zone(&mut self, dir: i32, window: &mut Window, cx: &mut Context<Self>) {
         let blocked = self.props.main_blocked;
-        if self.focus_zone == FocusZone::Editor && self.main_surface(cx) == MainSurface::Review {
+        let in_editor = self.focus_zone == FocusZone::Editor && !self.center_hidden(cx);
+        if in_editor && self.main_surface(cx) == MainSurface::Review {
             if !blocked {
                 self.cycle_review_tab(dir, cx);
             }
-        } else if self.focus_zone == FocusZone::Editor && self.open_files.len() > 1 {
+        } else if in_editor && self.open_files.len() > 1 {
             if !blocked {
                 self.rotate_file_tab(dir, window, cx);
             }
@@ -387,7 +390,7 @@ impl Observatory {
             "toggle-editor"
                 if !self.props.workspace_id.is_empty() && !blocked && !self.term_overlaying() =>
             {
-                self.toggle_editor_surface(cx);
+                self.toggle_editor_surface(window, cx);
             }
             "quick-open" if !blocked => {
                 self.open_quick_open(crate::quick_open::QuickOpenMode::File, window, cx);
@@ -407,7 +410,7 @@ impl Observatory {
                 if self.focus_zone == FocusZone::Terminal {
                     self.dock_close_active_tab(window, cx);
                 } else if self.focus_zone == FocusZone::Editor
-                    && self.main_surface(cx) == MainSurface::Editor
+                    && self.surface_showing(MainSurface::Editor, cx)
                     && !self.selected_path.is_empty()
                     && !blocked
                 {

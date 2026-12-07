@@ -33,6 +33,8 @@ pub enum IconName {
     PanelBottom,
     PanelLeft,
     PanelRight,
+    PanelRightClose,
+    PanelRightOpen,
     Columns,
     SquareSplitHorizontal,
     Columns2,
@@ -178,7 +180,7 @@ pub enum IconName {
 }
 
 impl IconName {
-    pub const ALL: [IconName; 172] = [
+    pub const ALL: [IconName; 174] = [
         IconName::Plus,
         IconName::Box,
         IconName::Github,
@@ -209,6 +211,8 @@ impl IconName {
         IconName::PanelBottom,
         IconName::PanelLeft,
         IconName::PanelRight,
+        IconName::PanelRightClose,
+        IconName::PanelRightOpen,
         IconName::Columns,
         IconName::SquareSplitHorizontal,
         IconName::Columns2,
@@ -386,6 +390,8 @@ impl IconName {
             IconName::PanelBottom => "panel-bottom",
             IconName::PanelLeft => "panel-left",
             IconName::PanelRight => "panel-right",
+            IconName::PanelRightClose => "panel-right-close",
+            IconName::PanelRightOpen => "panel-right-open",
             IconName::Columns => "columns",
             IconName::SquareSplitHorizontal => "square-split-horizontal",
             IconName::Columns2 => "columns-2",

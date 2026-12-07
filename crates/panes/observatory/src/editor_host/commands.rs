@@ -213,6 +213,7 @@ impl Observatory {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<()> {
+        self.show_hidden_editor(cx);
         self.sync_editors(window, cx);
         let split =
             self.focused_pane == Pane::Split && self.split_open && self.split_editor.is_some();
@@ -415,6 +416,7 @@ impl Observatory {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_hidden_editor(cx);
         self.sync_editors(window, cx);
         let Some(ed) = self.focused_editor() else {
             toast(ToastKind::Error, "Open a file in the editor first", cx);

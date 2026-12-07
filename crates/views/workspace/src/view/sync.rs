@@ -76,6 +76,7 @@ impl WorkspaceView {
         self.load_escalation(cx);
         self.load_loops(cx);
         self.load_findings(cx);
+        self.load_bg_procs(cx);
         self.install_session_card(cx);
     }
 
@@ -243,6 +244,16 @@ impl WorkspaceView {
         }
     }
 
+    /// The run_background processes this chat started that are still running (id, title).
+    fn running_procs(&self) -> Vec<(String, String)> {
+        let code = self.active_code();
+        self.bg_procs
+            .iter()
+            .filter(|(by, ..)| *by == code)
+            .map(|(_, id, title)| (id.clone(), title.clone()))
+            .collect()
+    }
+
     fn can_steer(&self, cx: &App) -> bool {
         recur_view_core::models::chat_steer_follow_up(
             self.chat_key_busy(&self.active_key(), cx),
@@ -308,6 +319,7 @@ impl WorkspaceView {
             status_text: status,
             wakeup_due_at,
             wakeup_reason,
+            background_procs: self.running_procs(),
             can_stop: self.loop_walk_live(cx),
             can_flush_queue: !busy
                 && !self.setup_hold(cx)

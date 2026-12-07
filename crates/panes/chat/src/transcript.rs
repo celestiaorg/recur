@@ -260,7 +260,9 @@ impl AgentChat {
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
                 .join(" · ");
-            if !status.is_empty() {
+            if !self.props.background_procs.is_empty() {
+                out.push(self.procs_row(status, cx));
+            } else if !status.is_empty() {
                 out.push(self.turn_row(status, false, cx));
             }
         }
@@ -328,12 +330,57 @@ impl AgentChat {
     fn turn_row(&self, s: String, elapsed: bool, cx: &Context<Self>) -> AnyElement {
         let t = Theme::of(cx).tokens;
         let label_el = label(s, Family::Mono, 11., 400.).tabular().color(t.faint);
+        self.status_row(label_el.into_any_element(), elapsed)
+    }
+
+    /// The idle status row naming this chat's running background processes, each a link to
+    /// its terminal tab, then the rest of the status.
+    fn procs_row(&self, rest: String, cx: &mut Context<Self>) -> AnyElement {
+        let t = Theme::of(cx).tokens;
+        let faint = |s: String| label(s, Family::Mono, 11., 400.).color(t.faint);
+        let mut row = div()
+            .flex()
+            .min_w_0()
+            .gap(px(4.))
+            .child(faint("Running in background:".into()));
+        for (i, (id, title)) in self.props.background_procs.iter().enumerate() {
+            if i > 0 {
+                row = row.child(faint(",".into()));
+            }
+            let id = id.clone();
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("bg-proc-{id}")))
+                    .debug_selector({
+                        let id = id.clone();
+                        move || format!("bg-proc:{id}")
+                    })
+                    .min_w_0()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .text_color(hsla(t.cyan))
+                    .hover(|s| s.text_color(hsla(t.text)))
+                    .child(label(title.clone(), Family::Mono, 11., 400.).truncate())
+                    .on_click(cx.guarded_listener(move |_, _, _, cx| {
+                        cx.emit(ChatEvent::OpenTerminal(id.clone()))
+                    })),
+            );
+        }
+        if !rest.is_empty() {
+            row = row.child(faint(format!("· {rest}")));
+        }
+        self.status_row(row.into_any_element(), false)
+    }
+
+    fn status_row(&self, content: AnyElement, elapsed: bool) -> AnyElement {
         div()
             .flex()
             .when(elapsed, |d| d.debug_selector(|| "chat-turn-elapsed".into()))
             .child(
                 div()
                     .flex()
+                    .min_w_0()
+                    .overflow_hidden()
                     .items_center()
                     .gap(px(8.))
                     .mt(px(4.))
@@ -343,7 +390,7 @@ impl AgentChat {
                         &self.think_dots,
                         div().flex_none().w(px(23.)).h(px(5.)).style().clone(),
                     ))
-                    .child(label_el),
+                    .child(content),
             )
             .into_any_element()
     }

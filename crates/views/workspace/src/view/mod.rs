@@ -190,6 +190,9 @@ pub struct WorkspaceView {
     pub(crate) loaded_for: String,
     pub(crate) chat_findings: Vec<Finding>,
     pub(crate) findings_gen: u64,
+    /// Live run_background processes: (chat code that started it, terminal id, title).
+    pub(crate) bg_procs: Vec<(String, String, String)>,
+    pub(crate) bg_procs_gen: u64,
 
     // ---- prompt actions ----
     pub(crate) prompt_running: bool,
@@ -405,6 +408,8 @@ impl WorkspaceView {
             loaded_for: String::new(),
             chat_findings: Vec::new(),
             findings_gen: 0,
+            bg_procs: Vec::new(),
+            bg_procs_gen: 0,
             prompt_running: false,
             prompt_abort: None,
             prompt_target_key: String::new(),

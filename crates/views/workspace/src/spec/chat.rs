@@ -1819,6 +1819,55 @@ async fn typing_at_lists_terminals_and_inserts_a_chip(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn an_idle_chat_links_the_background_processes_it_started(cx: &mut TestAppContext) {
+    let long = format!("mise run linux:host-artifacts {}", "--flag ".repeat(40));
+    let live: Arc<Mutex<Vec<TermInfo>>> = Arc::new(Mutex::new(
+        [("PA", long.as_str()), ("MA", "other chat")]
+            .map(|(by, title)| TermInfo {
+                id: format!("bg-{by}"),
+                workspace_id: WS.into(),
+                title: title.into(),
+                background: true,
+                hidden: true,
+                started_by: by.into(),
+                ..Default::default()
+            })
+            .into(),
+    ));
+    let (l, activated) = (live.clone(), calls());
+    let a = activated.clone();
+    let mut h = boot(
+        cx,
+        Overrides::default()
+            .list_terminals(move |_, _| Ok(l.lock().clone()))
+            .set_active_terminal(move |_, (_, id)| {
+                a.lock().push(vec![id]);
+                Ok(())
+            }),
+    );
+    h.select_tab("PA");
+    let procs = |h: &mut H| {
+        h.chat()
+            .read_with(h.cx, |c, _| c.props().background_procs.clone())
+    };
+    assert_eq!(procs(&mut h), [("bg-PA".to_string(), long.clone())]);
+    let link = h.bounds("bg-proc:bg-PA").expect("the link");
+    assert!(link.right() <= h.bounds("chat").expect("chat").right());
+    h.click("bg-proc:bg-PA");
+    h.wait(500);
+    assert!(h.read(|v, cx| v.state.read(cx).dock.is_open(WS)));
+    assert_eq!(activated.lock().last(), Some(&vec!["bg-PA".to_string()]));
+
+    live.lock().clear();
+    h.dispatch(AppEvent::Term(recur_term::Event::Exit {
+        id: "bg-PA".into(),
+        workspace_id: WS.into(),
+        exit_code: 0,
+    }));
+    assert!(procs(&mut h).is_empty());
+}
+
+#[gpui::test]
 async fn typing_at_lists_artifacts_and_inserts_a_chip(cx: &mut TestAppContext) {
     let sent = calls();
     let opts = files_opts(&["README.md"], sent.clone()).list_artifacts(|_, _| {

@@ -8865,6 +8865,7 @@ dependencies = [
  "recur-editor",
  "recur-engine",
  "recur-services",
+ "recur-term",
  "recur-terminal-view",
  "recur-ui",
  "recur-view-chat",

@@ -1092,11 +1092,27 @@ impl Observatory {
         });
     }
 
+    /// Opens the terminal dock on session `id`'s tab with keys in it.
+    pub fn focus_terminal(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let token = self.root_token;
+        self.focus_terminal_panel_on(token, Some(id), window, cx);
+    }
+
     /// ⌘3 `focusTerminalPanel`: open the dock and put keys in its shell (retrying while
     /// the first pane spawns).
     pub(crate) fn focus_terminal_panel(
         &mut self,
         token: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_terminal_panel_on(token, None, window, cx);
+    }
+
+    fn focus_terminal_panel_on(
+        &mut self,
+        token: u64,
+        tab: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1120,8 +1136,14 @@ impl Observatory {
                         }
                         o.ensure_dock(window, cx);
                         if let Some((_, d)) = o.dock.clone() {
-                            d.update(cx, |d, cx| d.focus_active(window, cx));
-                            return d.read(cx).contains_focus(window, cx);
+                            let shown = d.update(cx, |d, cx| match &tab {
+                                Some(t) => d.show_tab(t, window, cx),
+                                None => {
+                                    d.focus_active(window, cx);
+                                    true
+                                }
+                            });
+                            return shown && d.read(cx).contains_focus(window, cx);
                         }
                         false
                     })

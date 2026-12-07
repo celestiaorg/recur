@@ -762,6 +762,19 @@ impl TerminalDock {
         self.refresh_find(window, cx);
     }
 
+    /// Selects and focuses a session's tab, showing it again if its tab was closed. False
+    /// while the dock has not listed it yet.
+    pub fn show_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.hidden.iter().any(|t| t.id == id) {
+            self.reopen_hidden(id, window, cx);
+        } else if self.tabs.iter().any(|t| t.id == id) {
+            self.select_tab(id, window, cx);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// `rotateTab` (⌥⌘←/→).
     pub fn rotate_tab(&mut self, dir: i32, window: &mut Window, cx: &mut Context<Self>) {
         let n = self.tabs.len();

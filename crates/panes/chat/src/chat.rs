@@ -80,6 +80,9 @@ pub struct ChatProps {
     /// counts down to it in the turn-status row.
     pub wakeup_due_at: i64,
     pub wakeup_reason: String,
+    /// Running background processes this chat started (terminal id, title): an idle chat
+    /// links each in the turn-status row to its terminal tab.
+    pub background_procs: Vec<(String, String)>,
     /// A loop walk is live on this tab: Stop even when the conductor is not sending.
     pub can_stop: bool,
     /// Idle with held follow-ups (after Stop): Send / Enter flushes the queue.
@@ -134,6 +137,7 @@ impl Default for ChatProps {
             status_text: String::new(),
             wakeup_due_at: 0,
             wakeup_reason: String::new(),
+            background_procs: Vec::new(),
             can_stop: false,
             can_flush_queue: false,
             compact: false,
@@ -208,6 +212,8 @@ pub enum ChatEvent {
         end_col: Option<i64>,
     },
     OpenArtifact(OpenArtifact),
+    /// Show a terminal tab by session id.
+    OpenTerminal(String),
     AnswerEscalation {
         choice: String,
         text: String,

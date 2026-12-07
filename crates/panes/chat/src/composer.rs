@@ -18,7 +18,6 @@ use recur_engine::view::composer::{PromptChipSpec, RefKind, Segment, parse_promp
 use recur_engine::view::mentions::{
     attachment_marker, format_file_mention_chip, mention_query_at, parse_file_mention_chip,
     prepare_file_mention_insert, repair_file_mention_boundaries, skill_query_at,
-    strip_attachment_markers,
 };
 use recur_engine::view::prompts::{
     params_from_args, prompt_arg_slot_optional, prompt_arg_specs, prompt_required_args_filled,
@@ -1839,7 +1838,7 @@ impl AgentChat {
         self.reveal_caret();
     }
 
-    /// `onPaste`: images become drafts (not on Ask Recur); text pastes as plain text.
+    /// `onPaste`: images become drafts; text pastes as plain text.
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
@@ -1867,9 +1866,7 @@ impl AgentChat {
             }
         }
         if !drafts.is_empty() {
-            if !self.app_surface() {
-                self.insert_drafts(drafts, window, cx);
-            }
+            self.insert_drafts(drafts, window, cx);
             return;
         }
         let text = item
@@ -1886,12 +1883,8 @@ impl AgentChat {
 
     /// A copied message bubble at the caret: its chips and images come back as chips.
     fn paste_message(&mut self, clip: MessageClip, cx: &mut Context<Self>) {
-        let (mut wire, drafts) = rekey_clip(clip);
-        if self.app_surface() {
-            wire = strip_attachment_markers(&wire);
-        } else {
-            self.attachments.extend(drafts);
-        }
+        let (wire, drafts) = rekey_clip(clip);
+        self.attachments.extend(drafts);
         self.doc.insert_text("");
         let text = self.doc.wire();
         let caret = self.doc.wire_caret();
@@ -1909,7 +1902,7 @@ impl AgentChat {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.props.readonly || self.app_surface() {
+        if self.props.readonly {
             return;
         }
         let drop = classify_os_drop(&paths, &[], &self.props.root_path);
@@ -2009,7 +2002,7 @@ impl AgentChat {
         d: &recur_services::events::FilesDropped,
         cx: &mut Context<Self>,
     ) {
-        if self.props.readonly || self.app_surface() || d.files.is_empty() {
+        if self.props.readonly || d.files.is_empty() {
             return;
         }
         let target = d

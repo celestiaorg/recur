@@ -1161,7 +1161,7 @@ fake_services! {
             Ok(())
         }
 
-        async fn send_app_message(&self, code: &str, text: &str, model: &str, flags: &BTreeMap<String, String>, viewing: &str) -> Result<String> {
+        async fn send_app_message(&self, code: &str, text: &str, model: &str, flags: &BTreeMap<String, String>, viewing: &str, attachments: &[ChatAttachment]) -> Result<String> {
             Ok(String::new())
         }
 

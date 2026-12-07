@@ -9,13 +9,15 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use recur_agent::attach::DISPLAY_HIDDEN_SENTINEL;
+use recur_agent::UserImage;
+use recur_agent::attach::{DISPLAY_HIDDEN_SENTINEL, sanitize_attachment_id};
 use recur_domain::{
-    ChildFanOut, FEED_CARD_FAN_OUT, FeedItem, Group, Workspace, WorkspaceState, finding_loc,
+    ChatAttachment, ChildFanOut, FEED_CARD_FAN_OUT, FeedItem, Group, Workspace, WorkspaceState,
+    finding_loc,
 };
 
 use crate::Engine;
-use crate::app_chat::{APP_REPORT_ARMED, app_report_tab};
+use crate::app_chat::{APP_CHAT_ATTACHMENTS_ID, APP_REPORT_ARMED, app_report_tab};
 use crate::chatlife::ChatTurn;
 use crate::codes::{PAIR_AGENT_CODE, chat_turn_key, is_chat_child, is_pair_chat_code};
 use crate::loops::fanout::{FanOutChild, FanOutWave};
@@ -802,9 +804,15 @@ impl Engine {
             return format!("message_child: {child_id} is not a child of this workspace");
         };
         let display = format!("From parent {parent_id}: {message}");
-        let steer = format!("{PARENT_STEER_PREFIX}{message}");
         match self
-            .deliver_workspace_message(&child, message, &steer, &display, is_chat_child(&child))
+            .deliver_workspace_message(
+                &child,
+                message,
+                &[],
+                PARENT_STEER_PREFIX,
+                &display,
+                is_chat_child(&child),
+            )
             .await
         {
             Delivered::Steered => "Steered the child mid-turn; the child accepted the message.".into(),
@@ -826,13 +834,24 @@ impl Engine {
         code: &str,
         workspace_id: &str,
         message: &str,
+        attachments: &[String],
     ) -> String {
         let message = message.trim();
         let Some(ws) = self.store.workspace(workspace_id).filter(|w| !w.archived) else {
             return format!("message_workspace: no open workspace {workspace_id}");
         };
+        let imgs = crate::attachments::user_images_by_ids(
+            &self.data_dir,
+            APP_CHAT_ATTACHMENTS_ID,
+            attachments,
+        );
+        if let Some(id) = attachments
+            .iter()
+            .find(|id| !imgs.iter().any(|i| i.id == sanitize_attachment_id(id)))
+        {
+            return format!("message_workspace: no attached image {id} in this chat");
+        }
         let display = format!("From Ask Recur: {message}");
-        let steer = format!("{APP_STEER_PREFIX}{message}");
         let prev = self.arm_app_report(workspace_id, code, APP_REPORT_ARMED);
         let reports = if prev.is_some() {
             " You get a turn here with its report when it finishes."
@@ -840,7 +859,7 @@ impl Engine {
             ""
         };
         match self
-            .deliver_workspace_message(&ws, message, &steer, &display, true)
+            .deliver_workspace_message(&ws, message, &imgs, APP_STEER_PREFIX, &display, true)
             .await
         {
             Delivered::Steered | Delivered::LoopSteered => {
@@ -877,7 +896,7 @@ impl Engine {
             return Err(format!("No open workspace {workspace_id}"));
         };
         match self
-            .deliver_workspace_message(&ws, message, message, message, true)
+            .deliver_workspace_message(&ws, message, &[], "", message, true)
             .await
         {
             Delivered::Steered | Delivered::LoopSteered => Ok("Sent to the running agent".into()),
@@ -887,15 +906,25 @@ impl Engine {
     }
 
     /// Steers the live Agent chat turn or running workflow, else (when
-    /// `start_idle`) starts a new turn on the settled Agent chat.
+    /// `start_idle`) starts a new turn on the settled Agent chat. A steer
+    /// cannot carry image blocks, so it names the images' files instead.
     async fn deliver_workspace_message(
         &self,
         ws: &Workspace,
         message: &str,
-        steer: &str,
+        imgs: &[UserImage],
+        steer_prefix: &str,
         display: &str,
         start_idle: bool,
     ) -> Delivered {
+        let mut noted = message.to_owned();
+        if !imgs.is_empty() {
+            noted.push_str("\n\nAttached images:");
+            for i in imgs {
+                noted.push_str(&format!("\n- {}", self.data_dir.join(&i.path).display()));
+            }
+        }
+        let steer = format!("{steer_prefix}{noted}");
         let prefix = chat_turn_key(&ws.id, "");
         let mut code = PAIR_AGENT_CODE.to_owned();
         for (key, _) in self.live_chat_turns() {
@@ -913,11 +942,11 @@ impl Engine {
                 code = tab.to_owned();
             }
         }
-        if self.try_inject_chat(&ws.id, &code, steer, display).await {
+        if self.try_inject_chat(&ws.id, &code, &steer, display).await {
             return Delivered::Steered;
         }
         if let Some(lp) = self.running_loop_by_id(&ws.id) {
-            lp.queue_steer(message);
+            lp.queue_steer(&noted);
             return Delivered::LoopSteered;
         }
         if !start_idle || ws.worktree_path.is_empty() || !self.child_settled_for_chat(&ws.id) {
@@ -930,8 +959,17 @@ impl Engine {
             message.to_owned(),
             display.to_owned(),
         );
+        let atts: Vec<ChatAttachment> = imgs
+            .iter()
+            .map(|i| ChatAttachment {
+                id: i.id.clone(),
+                name: i.name.clone(),
+                mime: i.mime.clone(),
+                data: i.data.clone(),
+            })
+            .collect();
         tokio::spawn(async move {
-            eng.send_workspace_message(&id, &code, &m, &model, Some(&flags), &[], &mode, &d)
+            eng.send_workspace_message(&id, &code, &m, &model, Some(&flags), &atts, &mode, &d)
                 .await;
         });
         Delivered::Started

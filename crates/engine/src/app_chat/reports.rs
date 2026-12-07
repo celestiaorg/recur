@@ -134,7 +134,14 @@ impl Engine {
         let (model, flags) = self.app_chat_selection(code);
         let flags = (!flags.is_empty()).then_some(&flags);
         let reply = self
-            .run_app_turn(code, &self.app_report_notice(ws), &display, &model, flags)
+            .run_app_turn(
+                code,
+                &self.app_report_notice(ws),
+                &display,
+                &model,
+                flags,
+                Vec::new(),
+            )
             .await;
         if self.app_notice_count(code, &display) > before || reply == CHAT_STOPPED_REPLY {
             self.settle_app_report(&ws.id);
@@ -273,7 +280,7 @@ impl Engine {
                 let (model, flags) = self.app_chat_selection(code);
                 let flags = (!flags.is_empty()).then_some(&flags);
                 let reply = self
-                    .run_app_turn(code, notice, display, &model, flags)
+                    .run_app_turn(code, notice, display, &model, flags, Vec::new())
                     .await;
                 if self.app_notice_count(code, display) > before || reply == CHAT_STOPPED_REPLY {
                     return;

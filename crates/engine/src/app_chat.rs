@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 
 use recur_agent::attach::DISPLAY_HIDDEN_SENTINEL;
 use recur_agent::display::summarize_tool_input;
-use recur_agent::{Flags, SessionRoute, TurnRequest};
+use recur_agent::{Flags, SessionRoute, TurnRequest, UserImage};
 use recur_agent_tools::names::mcp;
 use recur_domain::{
     APP_AGENT_CODE, AgentRole, BRIEF_ACTION_OPEN, BriefAction, CHAT_MODE_ASK,
-    CONTEXT_MODE_PROVIDER, ChatItem, PROVIDER_CLAUDE_CODE, PresentWorkspaceResult,
+    CONTEXT_MODE_PROVIDER, ChatAttachment, ChatItem, PROVIDER_CLAUDE_CODE, PresentWorkspaceResult,
     SESSION_KIND_APP, Session, WorkspaceBrief, WorkspaceChatTab, WorkspaceOverview,
     parse_model_ref,
 };
@@ -42,6 +42,9 @@ const RECENT_TOOL_STEPS: usize = 15;
 /// The wedged-turn bound of one Ask Recur turn.
 pub const APP_CHAT_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// The `workspaces/<id>` dir Ask Recur's pasted images are saved under.
+pub const APP_CHAT_ATTACHMENTS_ID: &str = "app-chat";
+
 /// The coordinator's tools.
 pub const APP_CHAT_TOOLS: [&str; 8] = [
     mcp::LIST_WORKSPACE_BRIEFS,
@@ -54,7 +57,7 @@ pub const APP_CHAT_TOOLS: [&str; 8] = [
     mcp::CREATE_PROJECT,
 ];
 
-pub const APP_CHAT_APPEND_PROMPT: &str = "You are Ask Recur, Recur's app-scoped coordinator: the human's foreman across every project and workspace, so they can run all their work from here. You answer what needs attention, what is running, and where the human left off, and you direct the workspace agents that do the work. Always call mcp__recur__list_workspace_briefs before making a factual status claim: your transcript is conversational memory, not current truth. Use mcp__recur__get_workspace_context for one workspace's detail. For progress or how-is-it-going questions, call mcp__recur__read_workspace first: a live snapshot with its latest reply, plan, findings, changed files and recent tool steps. Use mcp__recur__present_workspace to pin a workspace/chat/question/PR card in this transcript (workspace:<id>, chat:<id>:<code>, question:<id>, pr:<id>); it does not switch the UI, the human opens the card. To start work, call mcp__recur__create_workspace with project_id (a project name works; an unknown one lists every project) and a prompt that gives the agent everything it needs to work alone. When the human asks for a project Recur does not have yet, call mcp__recur__create_project: it starts a new git repo (or clones clone_url) beside the other projects unless they name a path, then create_workspace in it. To redirect, follow up on, or restart a workspace's agent, call mcp__recur__message_workspace. When the human answers a workspace's pending question, relay it with mcp__recur__answer_question; never answer one on your own judgment. Create and message only for what the human asked. You do not edit files or run commands yourself, and you cannot approve permissions, merge, archive, or open PRs: workspace agents do the work, and permissions stay with the human.";
+pub const APP_CHAT_APPEND_PROMPT: &str = "You are Ask Recur, Recur's app-scoped coordinator: the human's foreman across every project and workspace, so they can run all their work from here. You answer what needs attention, what is running, and where the human left off, and you direct the workspace agents that do the work. Always call mcp__recur__list_workspace_briefs before making a factual status claim: your transcript is conversational memory, not current truth. Use mcp__recur__get_workspace_context for one workspace's detail. For progress or how-is-it-going questions, call mcp__recur__read_workspace first: a live snapshot with its latest reply, plan, findings, changed files and recent tool steps. Use mcp__recur__present_workspace to pin a workspace/chat/question/PR card in this transcript (workspace:<id>, chat:<id>:<code>, question:<id>, pr:<id>); it does not switch the UI, the human opens the card. To start work, call mcp__recur__create_workspace with project_id (a project name works; an unknown one lists every project) and a prompt that gives the agent everything it needs to work alone. When the human asks for a project Recur does not have yet, call mcp__recur__create_project: it starts a new git repo (or clones clone_url) beside the other projects unless they name a path, then create_workspace in it. To redirect, follow up on, or restart a workspace's agent, call mcp__recur__message_workspace; pass the human's attached images along in its attachments when they belong to that request. When the human answers a workspace's pending question, relay it with mcp__recur__answer_question; never answer one on your own judgment. Create and message only for what the human asked. You do not edit files or run commands yourself, and you cannot approve permissions, merge, archive, or open PRs: workspace agents do the work, and permissions stay with the human.";
 
 const APP_CHAT_AGENT_ID_PREFIX: &str = "app-";
 
@@ -343,7 +346,7 @@ impl Engine {
         model: &str,
         flags: Option<&Flags>,
     ) -> String {
-        self.send_app_message_viewing(code, text, "", model, flags)
+        self.send_app_message_viewing(code, text, "", model, flags, &[])
             .await
     }
 
@@ -356,13 +359,24 @@ impl Engine {
         viewing: &str,
         model: &str,
         flags: Option<&Flags>,
+        attachments: &[ChatAttachment],
     ) -> String {
         let mut wire = self.attach_ref_mentions(text, text).await;
         if let Some(note) = self.viewing_note(viewing) {
             wire = format!("{note}{wire}");
         }
-        let display = if wire == text { "" } else { text };
-        self.run_app_turn(code, &wire, display, model, flags).await
+        let Ok((wire, imgs)) = crate::attachments::prepare_chat_attachments(
+            &self.data_dir,
+            APP_CHAT_ATTACHMENTS_ID,
+            &wire,
+            attachments,
+        ) else {
+            return "I couldn't save that image attachment. Try a smaller PNG/JPEG/GIF/WebP."
+                .into();
+        };
+        let display = if wire == text.trim() { "" } else { text };
+        self.run_app_turn(code, &wire, display, model, flags, imgs)
+            .await
     }
 
     fn viewing_note(&self, id: &str) -> Option<String> {
@@ -387,6 +401,7 @@ impl Engine {
         display: &str,
         model: &str,
         flags: Option<&Flags>,
+        images: Vec<UserImage>,
     ) -> String {
         let code = app_code(code);
         let text = text.trim();
@@ -425,6 +440,7 @@ impl Engine {
             allowed_tools: Some(allowed.clone()),
             prompt: text.to_owned(),
             display_text: display.to_owned(),
+            images,
             worktree: cwd,
             permission_mode: set.permission_mode().into(),
             include_partials: true,

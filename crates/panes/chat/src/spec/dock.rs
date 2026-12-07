@@ -80,14 +80,19 @@ fn ask(cx: &mut TestAppContext, opts: Overrides, storage: LocalStorage) -> A<'_>
     let sent = calls();
     let held: Arc<Mutex<Vec<Release<Result<String>>>>> = Default::default();
     let (s2, h2) = (sent.clone(), held.clone());
-    let fake = Fake::fresh(
-        opts.send_app_message(move |_, (code, text, model, _, viewing)| {
-            s2.lock().push(vec![code, text, model, viewing]);
+    let fake = Fake::fresh(opts.send_app_message(
+        move |_, (code, text, model, _, viewing, atts)| {
+            let ids = atts
+                .iter()
+                .map(|a| a.id.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            s2.lock().push(vec![code, text, model, viewing, ids]);
             let (r, release) = hold();
             h2.lock().push(release);
             r
-        }),
-    );
+        },
+    ));
     let services = fake.services();
     let state = cx.update(|cx| AppState::install(services.clone(), storage, cx));
     let vcx = ViewContext {
@@ -165,6 +170,29 @@ async fn ask_sends_carry_the_workspace_open_in_the_inbox(cx: &mut TestAppContext
     let sent = a.sent.lock().clone();
     assert_eq!(sent[0][1], "What needs me?");
     assert_eq!(sent[0][3], "w1");
+}
+
+#[gpui::test]
+async fn ask_sends_carry_pasted_images(cx: &mut TestAppContext) {
+    let mut a = ask(cx, Overrides::default(), LocalStorage::in_memory());
+    let chat = a.app.read_with(a.cx, |app, _| app.chat().clone());
+    let shot = recur_engine::view::chat::ChatAttachmentDraft {
+        id: "shot".into(),
+        name: "shot.png".into(),
+        mime: "image/png".into(),
+        data_url: "data:image/png;base64,aGVsbG8=".into(),
+    };
+    a.cx.update(|window, cx| {
+        chat.update(cx, |c, cx| {
+            c.set_draft("Fix this".into(), vec![shot], cx);
+            c.send(false, window, cx);
+        })
+    });
+    a.settle();
+    let sent = a.sent.lock().clone();
+    assert_eq!(sent[0][1], "Fix this\n⟦attachment:shot⟧");
+    assert_eq!(sent[0][4], "shot");
+    assert!(chat.read_with(a.cx, |c, _| c.attachments().is_empty()));
 }
 
 #[gpui::test]

@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use recur_domain::{
-    BriefingSnapshot, ChatItem, WorkspaceChanges, WorkspaceChatTab, WorkspaceOverview,
+    BriefingSnapshot, ChatAttachment, ChatItem, WorkspaceChanges, WorkspaceChatTab,
+    WorkspaceOverview,
 };
 
 use super::AppChatSelection;
@@ -57,6 +58,7 @@ pub trait BriefingService: Send + Sync {
         model: &str,
         flags: &BTreeMap<String, String>,
         viewing: &str,
+        attachments: &[ChatAttachment],
     ) -> Result<String>;
 
     async fn set_app_chat_focus(&self, visible: bool, code: &str) -> Result<()>;

@@ -604,7 +604,13 @@ pub trait Host: Send + Sync {
         String::new()
     }
 
-    async fn message_workspace(&self, _agent: &str, _id: &str, _message: &str) -> String {
+    async fn message_workspace(
+        &self,
+        _agent: &str,
+        _id: &str,
+        _message: &str,
+        _attachments: &[String],
+    ) -> String {
         String::new()
     }
 

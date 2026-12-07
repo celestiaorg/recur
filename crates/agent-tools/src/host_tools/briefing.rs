@@ -269,8 +269,11 @@ App coordinator only."
     }
 }
 
-static MESSAGE_WORKSPACE_IN: Shape =
-    Shape::anon(&[field("workspace_id", Ty::Str), field("message", Ty::Str)]);
+static MESSAGE_WORKSPACE_IN: Shape = Shape::anon(&[
+    field("workspace_id", Ty::Str),
+    field("message", Ty::Str),
+    field("attachments", Ty::List(&Ty::Str)),
+]);
 
 pub struct MessageWorkspaceTool;
 
@@ -284,7 +287,8 @@ impl Tool for MessageWorkspaceTool {
         "Direct any workspace's agent. A running agent is steered mid-turn and continues; \
 an idle workspace starts a new Agent chat turn with the message. A top-level workspace then \
 reports back here in a new turn when it finishes. Refused while it waits on a question (use \
-answer_question) or is archived. App coordinator only."
+answer_question) or is archived. Pass the human's attached images on with attachments. \
+App coordinator only."
     }
 
     fn schema(&self) -> String {
@@ -292,7 +296,8 @@ answer_question) or is archived. App coordinator only."
   "type": "object",
   "properties": {
     "workspace_id": {"type": "string", "description": "Workspace id from list_workspace_briefs"},
-    "message": {"type": "string", "description": "Instruction for the workspace's agent, with the context it needs"}
+    "message": {"type": "string", "description": "Instruction for the workspace's agent, with the context it needs"},
+    "attachments": {"type": "array", "items": {"type": "string"}, "description": "Optional ids of images the human attached in this chat (⟦attachment:id⟧) to send along"}
   },
   "required": ["workspace_id", "message"]
 }"#
@@ -307,7 +312,11 @@ answer_question) or is archived. App coordinator only."
         if id.is_empty() || message.is_empty() {
             return Err("message_workspace: workspace_id and message are required".into());
         }
-        Ok(h.message_workspace(&c.agent_code, id, message).await)
+        let attachments = a.strs("attachments");
+        Ok(
+            h.message_workspace(&c.agent_code, id, message, &attachments)
+                .await,
+        )
     }
 }
 

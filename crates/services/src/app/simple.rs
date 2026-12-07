@@ -392,10 +392,11 @@ impl BriefingService for AppServices {
         model: &str,
         flags: &BTreeMap<String, String>,
         viewing: &str,
+        attachments: &[ChatAttachment],
     ) -> Result<String> {
-        rt!(self, code, text, model, flags, viewing => |s| {
+        rt!(self, code, text, model, flags, viewing, attachments => |s| {
             Ok(s.engine
-                .send_app_message_viewing(&code, &text, &viewing, &model, Some(&flags))
+                .send_app_message_viewing(&code, &text, &viewing, &model, Some(&flags), &attachments)
                 .await)
         })
     }

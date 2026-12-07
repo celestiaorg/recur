@@ -117,7 +117,7 @@ async fn every_method_answers() {
         &mut errs,
         "SendAppMessage",
         s.briefing
-            .send_app_message("PA", "x", "x", &BTreeMap::new(), "")
+            .send_app_message("PA", "x", "x", &BTreeMap::new(), "", &[])
             .await
             .err(),
     );

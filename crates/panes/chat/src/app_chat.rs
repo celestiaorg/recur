@@ -12,12 +12,14 @@ use gpui_kit::{
     WeakEntity, Window, div, px,
 };
 use recur_agent::context_usage::{self, ContextUsage};
-use recur_domain::WorkspaceChatTab;
+use recur_domain::{ChatAttachment, WorkspaceChatTab};
 use recur_engine::view::chat::{
-    AgentMsg, StreamKind, StreamOpts, add_tool_mut, append_stream_mut, apply_compact,
-    apply_fallback, apply_notice, apply_stream_mut, attach_tool_result_mut, drop_live_after_footer,
-    end_turn, map_chat_items, merge_persisted_with_live, note_thinking_tokens, patch_tool_input,
+    AgentMsg, ChatAttachmentDraft, ChatAttachmentView, StreamKind, StreamOpts, add_tool_mut,
+    append_stream_mut, apply_compact, apply_fallback, apply_notice, apply_stream_mut,
+    attach_tool_result_mut, drop_live_after_footer, end_turn, map_chat_items,
+    merge_persisted_with_live, note_thinking_tokens, patch_tool_input, to_send_attachments,
 };
+use recur_engine::view::mentions::{compose_marked_text, strip_attachment_markers};
 use recur_services::Services;
 use recur_ui::fonts::Family;
 use recur_ui::text::{LineHeight, TextStyled, text};
@@ -140,8 +142,9 @@ impl AppChat {
                 |this, chat, ev: &ChatEvent, _, cx| match ev {
                     ChatEvent::Send { .. } => {
                         let input = chat.read(cx).input().to_string();
+                        let drafts = chat.read(cx).attachments().to_vec();
                         chat.update(cx, |c, cx| c.set_draft(String::new(), Vec::new(), cx));
-                        this.send_text(&input, cx);
+                        this.send(&input, drafts, cx);
                     }
                     ChatEvent::Stop => this.stop(cx),
                     _ => {}
@@ -634,9 +637,15 @@ impl AppChat {
         cx.notify();
     }
 
-    /// `send()`: the optimistic bubble, the title stamp, then `SendAppMessage`.
     pub fn send_text(&mut self, input: &str, cx: &mut Context<Self>) {
-        let text = input.trim().to_string();
+        self.send(input, Vec::new(), cx);
+    }
+
+    /// `send()`: the optimistic bubble, the title stamp, then `SendAppMessage`.
+    fn send(&mut self, input: &str, drafts: Vec<ChatAttachmentDraft>, cx: &mut Context<Self>) {
+        let text = compose_marked_text(input, drafts.iter().map(|d| d.id.as_str()))
+            .trim()
+            .to_string();
         if text.is_empty() || self.sending(cx) {
             return;
         }
@@ -646,21 +655,40 @@ impl AppChat {
         self.messages.push(AgentMsg {
             me: true,
             body: text.clone(),
+            attachments: drafts
+                .iter()
+                .map(|d| ChatAttachmentView {
+                    id: d.id.clone(),
+                    name: d.name.clone(),
+                    mime: d.mime.clone(),
+                    data_url: d.data_url.clone(),
+                    ..Default::default()
+                })
+                .collect(),
             optimistic: true,
             ts: Some(now_ms()),
             ..Default::default()
         });
-        stamp_title(&mut self.tabs, &code, &text);
+        stamp_title(&mut self.tabs, &code, &strip_attachment_markers(&text));
         self.props_dirty = true;
         cx.notify();
         let services = self.services.clone();
         let model = self.model.clone();
         let flags: BTreeMap<String, String> = self.flags.clone().into_iter().collect();
         let viewing = self.viewing.clone().map(|(id, _)| id).unwrap_or_default();
+        let attachments: Vec<ChatAttachment> = to_send_attachments(&drafts)
+            .into_iter()
+            .map(|a| ChatAttachment {
+                id: a.id,
+                name: a.name,
+                mime: a.mime,
+                data: a.data,
+            })
+            .collect();
         cx.spawn(async move |this, cx| {
             let _ = services
                 .briefing
-                .send_app_message(&code, &text, &model, &flags, &viewing)
+                .send_app_message(&code, &text, &model, &flags, &viewing, &attachments)
                 .await;
             let _ = this.update(cx, |a, cx| {
                 a.sending_by.insert(code, false);

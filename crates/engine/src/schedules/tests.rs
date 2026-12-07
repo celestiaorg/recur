@@ -767,15 +767,29 @@ async fn ask_recur_creates_and_directs_workspaces() {
             }),
         "{tools:?}"
     );
-    eng.send_app_message_viewing(APP_AGENT_CODE, "How is this going?", &ws.id, "", None)
-        .await;
+    let shot = recur_domain::ChatAttachment {
+        id: "shot".into(),
+        name: "shot.png".into(),
+        mime: "image/png".into(),
+        data: "aGVsbG8=".into(),
+    };
+    eng.send_app_message_viewing(
+        APP_AGENT_CODE,
+        "How is this going?",
+        &ws.id,
+        "",
+        None,
+        &[shot],
+    )
+    .await;
     assert!(
         c.with_role(AgentRole::Maestro).iter().any(|s| {
             s.prompt.contains(&format!("workspace {} (", ws.id))
                 && s.prompt.contains("open in the Inbox")
-                && s.prompt.ends_with("How is this going?")
+                && s.prompt.ends_with("How is this going?\n⟦attachment:shot⟧")
+                && s.images.len() == 1
         }),
-        "the turn is told which workspace is open"
+        "the turn is told which workspace is open and gets the image"
     );
     let r = eng.read_workspace_from_app(&ws.id, false).await;
     for want in [
@@ -857,7 +871,11 @@ async fn ask_recur_creates_and_directs_workspaces() {
     let r = eng.read_workspace_from_app("nope", false).await;
     assert!(r.starts_with("read_workspace: no workspace"), "{r}");
     let r = eng
-        .message_workspace_from_app(APP_AGENT_CODE, &ws.id, "Also add a test.")
+        .message_workspace_from_app(APP_AGENT_CODE, &ws.id, "Also add a test.", &["nope".into()])
+        .await;
+    assert_eq!(r, "message_workspace: no attached image nope in this chat");
+    let r = eng
+        .message_workspace_from_app(APP_AGENT_CODE, &ws.id, "Also add a test.", &["shot".into()])
         .await;
     assert!(r.contains("started a new Agent chat turn"), "{r}");
     wait_for(Duration::from_secs(10), "second report", || {
@@ -868,7 +886,8 @@ async fn ask_recur_creates_and_directs_workspaces() {
     assert!(
         c.with_role(AgentRole::Coder)
             .iter()
-            .any(|s| s.prompt == "Also add a test.")
+            .any(|s| s.prompt == "Also add a test.\n⟦attachment:shot⟧" && s.images.len() == 1),
+        "the image goes along to the workspace agent"
     );
     eng.send_workspace_message(
         &ws.id,
@@ -917,7 +936,7 @@ async fn ask_recur_creates_and_directs_workspaces() {
     .await;
     wait_for(Duration::from_secs(10), "rearmed report settles", &settled).await;
     let r = eng
-        .message_workspace_from_app(APP_AGENT_CODE, "nope", "hi")
+        .message_workspace_from_app(APP_AGENT_CODE, "nope", "hi", &[])
         .await;
     assert!(r.starts_with("message_workspace: no open workspace"), "{r}");
     sx.te.close().await;

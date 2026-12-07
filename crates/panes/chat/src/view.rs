@@ -431,19 +431,32 @@ impl AgentChat {
         if let Some(menu) = &self.img_ctx {
             root = root.child(menu.clone());
         }
-        if self.props.readonly || self.app_surface() {
+        if self.props.readonly {
             return root;
         }
-        root.on_drag_move::<ExternalPaths>(cx.guarded_listener(
-            |c, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
-                let over = ev.bounds.contains(&ev.event.position);
-                if over != c.file_drop_over {
-                    c.file_drop_over = over;
-                    cx.notify();
-                }
-            },
-        ))
-        .on_drag_move::<WorkspaceFileDrag>(cx.guarded_listener(
+        let root = root
+            .on_drag_move::<ExternalPaths>(cx.guarded_listener(
+                |c, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    let over = ev.bounds.contains(&ev.event.position);
+                    if over != c.file_drop_over {
+                        c.file_drop_over = over;
+                        cx.notify();
+                    }
+                },
+            ))
+            .on_drop(cx.guarded_listener(|c, paths: &ExternalPaths, window, cx| {
+                c.file_drop_over = false;
+                let list: Vec<String> = paths
+                    .0
+                    .iter()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .collect();
+                c.apply_os_drop(list, window, cx);
+            }));
+        if self.app_surface() {
+            return root;
+        }
+        root.on_drag_move::<WorkspaceFileDrag>(cx.guarded_listener(
             |c, ev: &DragMoveEvent<WorkspaceFileDrag>, _, cx| {
                 let over = ev.bounds.contains(&ev.event.position);
                 if over != c.file_drop_over {
@@ -452,15 +465,6 @@ impl AgentChat {
                 }
             },
         ))
-        .on_drop(cx.guarded_listener(|c, paths: &ExternalPaths, window, cx| {
-            c.file_drop_over = false;
-            let list: Vec<String> = paths
-                .0
-                .iter()
-                .map(|p| p.to_string_lossy().to_string())
-                .collect();
-            c.apply_os_drop(list, window, cx);
-        }))
         .on_drag_move::<ArtifactDrag>(cx.guarded_listener(
             |c, ev: &DragMoveEvent<ArtifactDrag>, _, cx| {
                 let over = ev.bounds.contains(&ev.event.position);

@@ -232,8 +232,8 @@
     },
     {
       "name": "message_workspace",
-      "description": "Direct any workspace's agent. A running agent is steered mid-turn and continues; an idle workspace starts a new Agent chat turn with the message. A top-level workspace then reports back here in a new turn when it finishes. Refused while it waits on a question (use answer_question) or is archived. App coordinator only.",
-      "schema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"workspace_id\": {\"type\": \"string\", \"description\": \"Workspace id from list_workspace_briefs\"},\n    \"message\": {\"type\": \"string\", \"description\": \"Instruction for the workspace's agent, with the context it needs\"}\n  },\n  \"required\": [\"workspace_id\", \"message\"]\n}",
+      "description": "Direct any workspace's agent. A running agent is steered mid-turn and continues; an idle workspace starts a new Agent chat turn with the message. A top-level workspace then reports back here in a new turn when it finishes. Refused while it waits on a question (use answer_question) or is archived. Pass the human's attached images on with attachments. App coordinator only.",
+      "schema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"workspace_id\": {\"type\": \"string\", \"description\": \"Workspace id from list_workspace_briefs\"},\n    \"message\": {\"type\": \"string\", \"description\": \"Instruction for the workspace's agent, with the context it needs\"},\n    \"attachments\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}, \"description\": \"Optional ids of images the human attached in this chat (⟦attachment:id⟧) to send along\"}\n  },\n  \"required\": [\"workspace_id\", \"message\"]\n}",
       "halts": false
     },
     {

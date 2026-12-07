@@ -699,10 +699,23 @@ impl Host for EngineHost {
         }
     }
 
-    async fn message_workspace(&self, agent: &str, id: &str, message: &str) -> String {
+    async fn message_workspace(
+        &self,
+        agent: &str,
+        id: &str,
+        message: &str,
+        attachments: &[String],
+    ) -> String {
         match self.engine() {
-            Some(e) => e.message_workspace_from_app(agent, id, message).await,
-            None => NoopHost.message_workspace(agent, id, message).await,
+            Some(e) => {
+                e.message_workspace_from_app(agent, id, message, attachments)
+                    .await
+            }
+            None => {
+                NoopHost
+                    .message_workspace(agent, id, message, attachments)
+                    .await
+            }
         }
     }
 

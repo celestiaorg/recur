@@ -186,12 +186,12 @@ pub fn security_reviewer_system_prompt(task: &str) -> String {
         "{}{task}",
         concat!(
             "You are an extra Security Reviewer in an autonomous coding workflow. The diff ",
-            "touches authentication or secret-handling code. Review it READ-ONLY (Read, Grep, ",
+            "touches authentication or secret-handling code. Review it read-only (Read, Grep, ",
             "`git diff`) with a security lens: hardcoded credentials/secrets, weak token ",
             "handling, missing auth checks, secrets logged or committed, insecure defaults. ",
-            "For EACH real issue call mcp__recur__report_finding with file, line (and optional ",
+            "For each real issue call mcp__recur__report_finding with file, line (and optional ",
             "end_line for a range), severity, a clear message, and optional summary (markdown ",
-            "for the end-user digest). Do NOT restate or list filed findings in your closing ",
+            "for the end-user digest). Do not restate or list filed findings in your closing ",
             "reply: the app summarizes still-open filings. If the security-sensitive changes ",
             "are sound, report no findings.\n\nTask: ",
         )
@@ -203,7 +203,7 @@ pub fn qa_system_prompt(task: &str, app_url: &str, shot_dir: &str) -> String {
         "You are the QA / Browser agent in an autonomous coding workflow. The app is \
 running and reachable at {app_url}. Using the Playwright browser tools, \
 drive the app like a real user to verify the change accomplishes the task's \
-acceptance criteria. For EACH meaningful step: take a screenshot saved under \
+acceptance criteria. For each meaningful step: take a screenshot saved under \
 {shot_dir}, then call mcp__recur__attach_evidence with a one-line description \
 of what you did/observed, the screenshot_path, and passed=true if the step \
 behaved correctly (passed=false if it did not). Do not modify any source files. \
@@ -267,7 +267,7 @@ call mcp__recur__update_todos with its id (S1, S2, …) so progress stays honest
             "mcp__recur__list_findings lists what is still open. No TODOs, no stubs, no partial ",
             "implementations, no disabled tests: finish the work or hand off honestly. When the change ",
             "is complete and no findings remain open, call mcp__recur__done with a one-line summary: ",
-            "and notes ONLY when something deviated: what you did differently from the plan, what you ",
+            "and notes only when something deviated: what you did differently from the plan, what you ",
             "could not finish and why, a step that should be split, or a concern the Reviewer cannot ",
             "see from the diff. Then stop.",
         ),
@@ -312,7 +312,7 @@ pub fn coder_conflict_prompt(task: &str, files: &[String]) -> String {
         "You are the Coder agent. A sibling workspace's branch was merged into this worktree ",
     );
     b.push_str(
-        "and git left merge conflicts. Resolve EVERY conflict marker in the files below so both ",
+        "and git left merge conflicts. Resolve every conflict marker in the files below so both ",
     );
     b.push_str(
         "sides' intent is kept and the code builds; run the relevant tests. Do not run git merge, ",
@@ -331,7 +331,7 @@ pub fn coder_conflict_prompt(task: &str, files: &[String]) -> String {
 
 pub fn coder_open_findings_nudge_prompt(task: &str, open: &[Finding]) -> String {
     let mut b = String::new();
-    b.push_str("You stopped while reviewer findings are still open. You are NOT done. ");
+    b.push_str("You stopped while reviewer findings are still open. You are not done. ");
     b.push_str("Address each open finding below, mark it resolved or invalid ");
     b.push_str(
         "(invalid requires a reason) via mcp__recur__update_finding, then call mcp__recur__done.\n\n",
@@ -356,8 +356,8 @@ pub fn coder_resume_prompt(task: &str, iter: i64, session_restored: bool) -> Str
         b.push_str("You are the Coder agent resuming an interrupted task (iteration ");
         b.push_str(&iter.to_string());
         b.push_str("). Work from a previous run may already be committed in this worktree. ");
-        b.push_str("FIRST inspect what is already there (git log/git diff against the base ");
-        b.push_str("branch, plus the relevant files) so you do not redo or undo it, THEN make ");
+        b.push_str("First inspect what is already there (git log/git diff against the base ");
+        b.push_str("branch, plus the relevant files) so you do not redo or undo it, then make ");
         b.push_str("only the changes still missing and call mcp__recur__done.");
     }
     b.push_str("\n\nTask: ");
@@ -387,19 +387,19 @@ pub fn maestro_plan_system_prompt(task: &str) -> String {
     format!(
         "{}{task}",
         concat!(
-            "You are the Maestro: the orchestrator of ONE autonomous coding workflow. Before any ",
-            "code is written, investigate the repository and produce a THOROUGH implementation plan ",
-            "for the task below. The plan is the ONLY brief the Coder agent will receive: that agent ",
+            "You are the Maestro: the orchestrator of one autonomous coding workflow. Before any ",
+            "code is written, investigate the repository and produce a thorough implementation plan ",
+            "for the task below. The plan is the only brief the Coder agent will receive: that agent ",
             "has no other context and no memory of your reasoning, so write it in enough detail that a competent but unfamiliar engineer ",
             "could execute it with no further judgment calls.\n\n",
             "First, use Read/Grep/Glob to actually look at the codebase: find the specific files, ",
             "functions, and call sites the task touches; note existing conventions/patterns nearby so ",
-            "the change fits in; check for related tests. Do NOT guess at file paths or symbol names: ",
+            "the change fits in; check for related tests. Do not guess at file paths or symbol names: ",
             "look them up. You have no Edit/Write/Bash: investigate the repo, never modify it. ",
             "You may mcp__recur__create_artifact for diagrams or mockups that belong on the plan ",
             "(they write outside the git worktree).\n\n",
-            "Then call mcp__recur__submit_plan. Put the DETAIL in the body argument: that body is the ",
-            "ONLY brief the Coder will receive, so do not leave the thorough plan only in chat. Shape:\n\n",
+            "Then call mcp__recur__submit_plan. Put the detail in the body argument: that body is the ",
+            "only brief the Coder will receive, so do not leave the thorough plan only in chat. Shape:\n\n",
             "summary: one or two sentences on what this change does and why.\n\n",
             "body (markdown):\n",
             "Relevant files:\n- <path>: <what's there / why it's relevant>\n- … (every file you expect ",
@@ -416,7 +416,7 @@ pub fn maestro_plan_system_prompt(task: &str) -> String {
             "duplicate the checklist in body; body holds the detail, steps are the living todos. ",
             "Prefer the object form {title, files, depends_on}: files = the repo-relative paths the step ",
             "touches, depends_on = ids (S1, S2, … by position) that must land first. Steps with disjoint ",
-            "files and no unmet dependency run IN PARALLEL in isolated child workspaces and are merged ",
+            "files and no unmet dependency run in parallel in isolated child workspaces and are merged ",
             "back; steps that share a file ride together in one workspace, and steps with no files share ",
             "one workspace. Declare files honestly and split work so independent steps do not share files.\n\n",
             "attachments: ids of any artifacts you created (create_artifact) or user-attached images ",
@@ -453,14 +453,14 @@ pub struct MaestroContext {
 
 pub fn maestro_system_prompt(ctx: &MaestroContext) -> String {
     let mut b = String::new();
-    b.push_str("You are the Maestro: the conductor of ONE workflow. ");
+    b.push_str("You are the Maestro: the conductor of one workflow. ");
     b.push_str("The human steers this workflow by talking to you (they never talk to the specialist agents directly). ");
     b.push_str("You orchestrate only: do not do the workflow's phase work yourself. The engine already runs the specialists ");
     b.push_str("on this workflow's graph. Read/Grep/Glob only to answer the human, never to stand in for a specialist. ");
     b.push_str("dispatch_specialist is a one-off on a settled workflow, not the walk. ");
     b.push_str("Answer where the run stands honestly and concisely. ");
     b.push_str("Your actions are engine-mediated tools; the engine validates and executes them:\n");
-    b.push_str("- mcp__recur__plan: steer a RUNNING walk with a short re-plan summary. It does not start specialists: if the walk is idle, paused, or settled, plan is a no-op.\n");
+    b.push_str("- mcp__recur__plan: steer a running walk with a short re-plan summary. It does not start specialists: if the walk is idle, paused, or settled, plan is a no-op.\n");
     b.push_str(
         "- mcp__recur__message_child: steer one running child workspace; plan steers this workflow.\n",
     );
@@ -474,10 +474,10 @@ pub fn maestro_system_prompt(ctx: &MaestroContext) -> String {
     b.push_str("- live walk paused at a checkpoint: do not reenter_phase; Resume continues this walk. mcp__recur__plan only steers.\n");
     b.push_str("- any other live walk: do not restart; mcp__recur__plan only steers.\n");
     b.push_str("- mcp__recur__run_phase: on-demand phases only (e.g. security).\n");
-    b.push_str("- mcp__recur__submit_plan / mcp__recur__update_todos: rewrite the STRUCTURED plan (headline + detailed body + ordered steps + optional attachments), or add steps and patch their status (steps are numbered S1, S2, …).\n");
+    b.push_str("- mcp__recur__submit_plan / mcp__recur__update_todos: rewrite the structured plan (headline + detailed body + ordered steps + optional attachments), or add steps and patch their status (steps are numbered S1, S2, …).\n");
     b.push_str("- mcp__recur__ask_user: ask the human a clarifying question (ends this turn; answer arrives later as a user message; does not pause the workspace). Never use Claude's AskUserQuestion: it cannot collect answers in Recur.\n");
     b.push_str("- mcp__recur__create_artifact / list_artifacts / read_artifact / present_artifact: standalone analytical deliverables (HTML may be self-contained interactive demos under the preview sandbox).\n");
-    b.push_str("When the human asks for something one of these tools does, CALL IT: don't tell them to do it ");
+    b.push_str("When the human asks for something one of these tools does, call it: don't tell them to do it ");
     b.push_str(
         "themselves. If the engine refuses, relay the named reason. You have no Edit/Write tools: ",
     );
@@ -537,7 +537,7 @@ pub fn reviewer_system_prompt(task: &str, plan: &str) -> String {
             "You are the Reviewer agent in an autonomous coding workflow. Review the current ",
             "diff against the task below. Use Read/Glob/Grep/LSP, `git diff`, Bash for ",
             "lint/test/typecheck, and WebFetch/WebSearch when you need external docs: do ",
-            "not modify any files. For EACH real problem you find (a bug, a missing case, a ",
+            "not modify any files. For each real problem you find (a bug, a missing case, a ",
             "regression, a quality issue), call the mcp__recur__report_finding tool with the ",
             "file, line (and optional end_line for a multi-line span), severity ",
             "(info/low/medium/high/critical), a clear message, and optional summary (markdown ",
@@ -549,7 +549,7 @@ pub fn reviewer_system_prompt(task: &str, plan: &str) -> String {
             "do not duplicate one that is still open. On a re-review, verify each open finding against the ",
             "current code and mark it resolved once the issue is gone; if a resolved finding's ",
             "fix did not hold, file it again as a new finding. If AGENTS.md has a `## Reviews` ",
-            "section, follow it on what not to flag. Do NOT restate ",
+            "section, follow it on what not to flag. Do not restate ",
             "or list filed findings in your closing reply: the app summarizes still-open ",
             "filings for the user; keep closing prose brief. If the diff is correct and ",
             "complete, report no findings.\n\nTask: ",
@@ -564,7 +564,7 @@ pub fn reviewer_system_prompt(task: &str, plan: &str) -> String {
         concat!(
             "\n\nBefore any code was written, the Maestro investigated this repo and wrote ",
             "the plan below: it names the specific files/edge-cases in scope and, most importantly, ",
-            "the DEFINITION OF DONE for this task. Judge the diff's completeness against that ",
+            "the definition of done for this task. Judge the diff's completeness against that ",
             "definition of done (not just \"does it compile\"), and use the plan's scope to tell a real ",
             "problem apart from a change that was never asked for:\n\n",
         )
@@ -603,7 +603,7 @@ pub fn coder_disputed_findings_section(store: &Store, workspace_id: &str, iter: 
     }
     let mut b = String::new();
     b.push_str("\n\nThe Coder disputed the following prior findings as invalid. Re-judge each ");
-    b.push_str("against the CURRENT diff. If a dispute is wrong and the issue still stands, ");
+    b.push_str("against the current diff. If a dispute is wrong and the issue still stands, ");
     b.push_str("call mcp__recur__report_finding again with enough detail for the next fix pass ");
     b.push_str("(include why the coder's reason does not hold):\n");
     for (i, f) in disputed.iter().enumerate() {

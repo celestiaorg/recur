@@ -199,6 +199,9 @@ async fn loop_goal_display_is_user_bubble() {
     assert!(!review.display_text.contains("Full issue body"));
     assert!(review.display_text.contains(label));
     assert!(review.prompt.contains(wire));
+    for p in [&coder.prompt, &review.prompt] {
+        assert!(p.contains("\n\nRound 1 of "), "{p}");
+    }
     assert_eq!(t.store.agent(&id, "CO").expect("coder agent").task, label);
     assert_eq!(first_user_bubble(&t.engine, &id, "CO").await, label);
     t.close().await;

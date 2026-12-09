@@ -2,7 +2,7 @@
   "constants": {
     "childSubagent": "Cursor's built-in subagents are disabled by policy in Recur. Never spawn a Cursor subagent or background agent. Execute the assigned task here.",
     "steerCancelled": "Interrupted by a Maestro steer: this call was cancelled, not failed.",
-    "subagent": "Cursor's built-in subagents are disabled by policy in Recur. Never spawn a Cursor subagent or background agent. For anything beyond a very simple task, call mcp__recur__create_workspace: that is the Recur subagent; you are re-engaged with its report when it finishes. Redirect a running child, or resume a finished one, with mcp__recur__message_child.",
+    "subagent": "Cursor's built-in subagents are disabled by policy in Recur. Never spawn a Cursor subagent or background agent. To delegate, call mcp__recur__create_workspace: that is the Recur subagent; you are re-engaged with its report when it finishes. Redirect a running child, or resume a finished one, with mcp__recur__message_child.",
     "unreported": "No result reported. Cursor sends no terminal frame for a tool call that fails, so the reason is not available: the agent's own reply usually explains it."
   },
   "expand": [
@@ -1296,7 +1296,7 @@
       "standing": true,
       "systemPrompt": "",
       "turnAppendPrompt": "",
-      "wire": "\u003crole-instructions\u003e\nCursor's built-in subagents are disabled by policy in Recur. Never spawn a Cursor subagent or background agent. For anything beyond a very simple task, call mcp__recur__create_workspace: that is the Recur subagent; you are re-engaged with its report when it finishes. Redirect a running child, or resume a finished one, with mcp__recur__message_child.\n\u003c/role-instructions\u003e\n\nhi"
+      "wire": "\u003crole-instructions\u003e\nCursor's built-in subagents are disabled by policy in Recur. Never spawn a Cursor subagent or background agent. To delegate, call mcp__recur__create_workspace: that is the Recur subagent; you are re-engaged with its report when it finishes. Redirect a running child, or resume a finished one, with mcp__recur__message_child.\n\u003c/role-instructions\u003e\n\nhi"
     },
     {
       "allowedTools": [

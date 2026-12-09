@@ -74,6 +74,17 @@ pub fn converge_round_window(start_iter: i64, max_iter: i64) -> i64 {
     start_iter.max(1) + max_iter.max(1) - 1
 }
 
+/// The turn-message line that shows a specialist the round cap it works
+/// under and what the cap does.
+pub fn round_note(round: i64, cap: i64, on_max_rounds: &str) -> String {
+    let at_cap = match on_max_rounds {
+        "proceed" => "the workflow moves on with any findings still open",
+        "fail" => "the workflow fails if findings are still open",
+        _ => "the human decides whether to continue",
+    };
+    format!("Round {round} of {cap}. After the last round, {at_cap}.")
+}
+
 /// The convergence-bar color for a finding count.
 pub fn conv_color(findings: i64) -> &'static str {
     match findings {
@@ -138,6 +149,11 @@ impl Walk {
                 return Ok(WorkspaceState::Stopped);
             }
             extra_cap += self.h.take_granted_extension();
+            let note = round_note(
+                iter - start_iter + 1,
+                end_iter + extra_cap - start_iter + 1,
+                &self.cap_on_max_rounds(),
+            );
 
             // The board: the entry's first coding pass works a structured
             // plan; the review then judges the aggregate diff.
@@ -176,6 +192,7 @@ impl Walk {
                 self.reset_board_handoff();
                 self.set_state(WorkspaceState::Coding, &format!("iteration {iter}"));
                 self.set_iteration(iter);
+                self.round_note = note.clone();
                 self.run_coder(cancel, iter, prev_findings.clone()).await?;
                 // A non-empty handoff gives the Maestro one bounded turn to
                 // revise the plan before the Reviewer judges the diff.
@@ -193,6 +210,7 @@ impl Walk {
                 WorkspaceState::Reviewing,
                 &format!("reviewing iteration {iter}"),
             );
+            self.round_note = note;
             self.run_reviewer(cancel, iter).await?;
 
             // The bar is remaining opens, not this turn's filings.

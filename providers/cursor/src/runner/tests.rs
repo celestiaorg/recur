@@ -1677,10 +1677,7 @@ fn wire_prompt_subagent_overlay_only_with_create_workspace() {
     assert!(agent.contains(CURSOR_SUBAGENT_PROMPT) && agent.contains("<role-instructions>"));
     assert!(!agent.contains(CURSOR_CHILD_SUBAGENT_PROMPT));
     let child = r.wire_prompt(&req(&["Read"], true), true);
-    assert!(
-        child.contains(CURSOR_CHILD_SUBAGENT_PROMPT)
-            && !child.contains("beyond a very simple task")
-    );
+    assert!(child.contains(CURSOR_CHILD_SUBAGENT_PROMPT) && !child.contains("To delegate, call"));
     let readonly = r.wire_prompt(&req(&["Read"], false), true);
     assert!(
         !readonly.contains(CURSOR_SUBAGENT_PROMPT)

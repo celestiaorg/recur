@@ -109,6 +109,8 @@ pub struct Walk {
     pub(crate) pending_conflicts: Vec<String>,
     /// A failed `run` phase's report; the next coder turn fixes it.
     pub(crate) pending_rejection: String,
+    /// The converge round line for the next specialist turn message.
+    pub(crate) round_note: String,
     /// A child workspace working one plan step for its parent.
     pub(crate) parent_id: String,
     pub(crate) started_at: Option<Instant>,
@@ -315,6 +317,7 @@ impl Walk {
             board_handoff: handoff,
             pending_conflicts: Vec::new(),
             pending_rejection: String::new(),
+            round_note: String::new(),
             parent_id: l.parent_id.trim().to_owned(),
             started_at: Some(Instant::now()),
             board_max_rounds: board::BOARD_MAX_ROUNDS,

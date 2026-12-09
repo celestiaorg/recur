@@ -181,7 +181,7 @@ async fn the_dock_mode_shapes_the_turn() {
         "list_skills",
         "AGENT mode",
         "Do not ask the user to switch to Agent",
-        "beyond a very simple task",
+        "independent tasks that can run in parallel",
         "Prefer acting on reasonable defaults",
         "Never use Claude's AskUserQuestion",
         "remounts this turn immediately",

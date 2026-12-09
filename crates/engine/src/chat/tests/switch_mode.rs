@@ -592,15 +592,23 @@ fn every_shape_allows_artifacts_and_read_only_modes_say_so() {
 }
 
 #[test]
-fn the_agent_shape_prefers_child_workspaces_and_children_execute_locally() {
+fn the_agent_shape_offers_child_workspaces_and_children_execute_locally() {
     let set = Settings::default();
     let has = |tools: &[String], t: &str| tools.iter().any(|x| x == t);
     let shape = chat_mode_shape(CHAT_MODE_AGENT, &set, false);
-    assert!(shape.append_prompt.contains("beyond a very simple task"));
+    assert!(
+        shape
+            .append_prompt
+            .contains("independent tasks that can run in parallel")
+    );
     assert!(shape.append_prompt.contains(mcp::CREATE_WORKSPACE));
     assert!(shape.append_prompt.contains(mcp::MESSAGE_CHILD));
     let child = chat_mode_shape(CHAT_MODE_AGENT, &set, true);
-    assert!(!child.append_prompt.contains("beyond a very simple task"));
+    assert!(
+        !child
+            .append_prompt
+            .contains("independent tasks that can run in parallel")
+    );
     assert!(
         child
             .append_prompt
@@ -637,7 +645,11 @@ fn the_agent_shape_prefers_child_workspaces_and_children_execute_locally() {
     }
     for mode in [CHAT_MODE_ASK, CHAT_MODE_PLAN, CHAT_MODE_REVIEW] {
         let other = chat_mode_shape(mode, &set, false);
-        assert!(!other.append_prompt.contains("beyond a very simple task"));
+        assert!(
+            !other
+                .append_prompt
+                .contains("independent tasks that can run in parallel")
+        );
         assert!(!has(&other.tools, mcp::MESSAGE_CHILD));
         assert!(has(&other.tools, mcp::ASK_USER));
         let nested = chat_mode_shape(mode, &set, true);

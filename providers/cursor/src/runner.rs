@@ -54,7 +54,7 @@ pub(crate) const MCP_CREATE_WORKSPACE: &str = "mcp__recur__create_workspace";
 
 /// Blocks Cursor's native subagents (it has no per-run tool allowlist).
 /// Parent Agent chats are pointed at create_workspace.
-pub(crate) const CURSOR_SUBAGENT_PROMPT: &str = "Cursor's built-in subagents are disabled by policy in Recur. Never spawn a Cursor subagent or background agent. For anything beyond a very simple task, call mcp__recur__create_workspace: that is the Recur subagent; you are re-engaged with its report when it finishes. Redirect a running child, or resume a finished one, with mcp__recur__message_child.";
+pub(crate) const CURSOR_SUBAGENT_PROMPT: &str = "Cursor's built-in subagents are disabled by policy in Recur. Never spawn a Cursor subagent or background agent. To delegate, call mcp__recur__create_workspace: that is the Recur subagent; you are re-engaged with its report when it finishes. Redirect a running child, or resume a finished one, with mcp__recur__message_child.";
 
 /// Nested workspaces execute here.
 pub(crate) const CURSOR_CHILD_SUBAGENT_PROMPT: &str = "Cursor's built-in subagents are disabled by policy in Recur. Never spawn a Cursor subagent or background agent. Execute the assigned task here.";

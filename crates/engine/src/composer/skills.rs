@@ -35,7 +35,7 @@ pub const COMMENT_HYGIENE_NEEDLE: &str = "changelogs, reasoning, or internal dia
 
 /// Always on for write-capable turns: Recur does not replace the providers'
 /// system prompts, so this overlay is what reaches the models.
-pub const COMMENT_HYGIENE_APPEND_PROMPT: &str = "Code that explains itself needs no comments. Comment only when the code is genuinely complex or the intent would not be obvious to a future reader. Do not put notes, changelogs, reasoning, or internal dialogue in code comments: not line comments, block comments, or new docstrings. Restating the next line is not explaining intent. No \"changed\", \"updated to\", \"previously\", \"NOTE:\", \"I considered\", \"per the ticket\". If you added one of those in this edit, delete it before you finish. Keep comments that were already in the file unless the user asked to remove them.";
+pub const COMMENT_HYGIENE_APPEND_PROMPT: &str = "Match the comment density and style of the surrounding code. Do not put notes, changelogs, reasoning, or internal dialogue in code comments: not line comments, block comments, or new docstrings. Restating the next line is not explaining intent. No \"changed\", \"updated to\", \"previously\", \"NOTE:\", \"I considered\", \"per the ticket\". If you added one of those in this edit, delete it before you finish. Keep comments that were already in the file unless the user asked to remove them.";
 
 fn is_ws_byte(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r')

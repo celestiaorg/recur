@@ -540,6 +540,13 @@ impl Walk {
         if coder_display.is_empty() && prompt == goal {
             coder_display = goal_label;
         }
+        let round_note = std::mem::take(&mut self.round_note);
+        if !round_note.is_empty() {
+            if coder_display.is_empty() {
+                coder_display = prompt.clone();
+            }
+            prompt = format!("{prompt}\n\n{round_note}");
+        }
 
         // The agent's MCP token: findings and done are attributed to this
         // loop + agent; unregistering at turn end unblocks permission waits.
@@ -803,6 +810,11 @@ impl Walk {
             if !display.is_empty() {
                 review_display = display;
             }
+        }
+
+        let round_note = std::mem::take(&mut self.round_note);
+        if !round_note.is_empty() {
+            review_user = format!("{review_user}\n\n{round_note}");
         }
 
         let req = TurnRequest {

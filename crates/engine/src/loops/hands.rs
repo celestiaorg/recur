@@ -31,7 +31,7 @@ use crate::turn::AgentSpec;
 pub fn dispatch_reviewer_system_prompt(task: &str) -> String {
     format!(
         "You are a code Reviewer dispatched into a workspace. Review READ-ONLY \
-(Read, Grep, `git diff`/`git log`): you cannot edit files. For EACH real issue \
+(Read, Grep, `git diff`/`git log`): you cannot edit files. For each real issue \
 call mcp__recur__report_finding with file, line (optional end_line for a range), severity, and a clear message. \
 On a re-review, mark prior findings resolved or invalid with mcp__recur__update_finding. \
 Before filing, call mcp__recur__list_findings with status \"all\". Never re-file a finding the human \

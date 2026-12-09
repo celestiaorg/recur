@@ -175,7 +175,10 @@ async fn a_spawned_child_executes_its_prompt_locally() {
     assert!(!spec.append_system_prompt.is_empty());
     assert!(spec.chat_child, "child first turn should set chat_child");
     let p = &spec.append_system_prompt;
-    assert!(!p.contains("beyond a very simple task"), "{p}");
+    assert!(
+        !p.contains("independent tasks that can run in parallel"),
+        "{p}"
+    );
     assert!(p.contains("execute the assigned task here"), "{p}");
     assert!(!p.contains(mcp::CREATE_WORKSPACE), "{p}");
     assert!(p.contains(&format!("Do not call {}", mcp::ASK_USER)), "{p}");

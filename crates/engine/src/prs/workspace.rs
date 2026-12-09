@@ -25,7 +25,7 @@ use crate::prs::refresh::behind_base;
 use crate::prs::{is_forge_source, none_if_empty, touch_pr_updated};
 use crate::text::{hard_truncate_runes, html_escape, plural, truncate};
 use crate::turn::oneshot::{PR_DESCRIPTION_TIMEOUT, cap_github_pr_body};
-use crate::workspace::create::DEFAULT_WORKSPACE_TITLE;
+use crate::workspace::create::{DEFAULT_WORKSPACE_TITLE, normalize_pr_branch};
 
 const LAND_TIMEOUT: Duration = Duration::from_secs(60);
 const LAND_STATE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -660,7 +660,9 @@ impl Engine {
 
     /// Fetches the open forge PR's remote head and merges or rebases it into
     /// the worktree (Update-with-base prefs), for when the forge is ahead.
-    /// Conflicts leave markers (status conflict).
+    /// Conflicts leave markers (status conflict). A workspace whose request
+    /// is another place's (a sandbox's) has no row here: it pulls the
+    /// tracking ref of its branch, which that place has brought up to date.
     pub async fn pull_workspace_pr(&self, workspace_id: &str) -> Result<UpdateWorkspaceResult> {
         let ws = self
             .store
@@ -675,26 +677,38 @@ impl Engine {
         let pr = self
             .store
             .pr_by_workspace(workspace_id)
-            .filter(|p| p.state != "Merged" && p.group != "merged")
-            .ok_or_else(|| EngineError::new("no open pull request for this workspace"))?;
+            .filter(|p| p.state != "Merged" && p.group != "merged");
         let proj = self.store.project(&ws.project_id);
-        let Some(forge) = self.pr_forge(&pr) else {
-            let label = self
-                .forge_word(proj.as_ref().map_or("", |p| p.repo_path.as_str()))
-                .await;
-            return Err(EngineError(format!(
-                "this is a Local PR: there is no {label} head to pull"
-            )));
+        let repo = proj.as_ref().map_or("", |p| p.repo_path.as_str());
+        let (r, forge) = match &pr {
+            Some(pr) => {
+                let Some(forge) = self.pr_forge(pr) else {
+                    let label = self.forge_word(repo).await;
+                    return Err(EngineError(format!(
+                        "this is a Local PR: there is no {label} head to pull"
+                    )));
+                };
+                (pr_tracking_ref(pr, forge.as_ref()).0, Some(forge))
+            }
+            None => {
+                let r = format!("origin/{}", normalize_pr_branch(&ws.branch));
+                let mgr = recur_git::Manager::new(repo, &self.worktree_root);
+                if repo.is_empty() || !mgr.commit_exists(&r).await {
+                    return Err("no open pull request for this workspace".into());
+                }
+                (r, None)
+            }
         };
         let proj = proj.filter(|p| !p.repo_path.is_empty()).ok_or_else(|| {
             EngineError(format!("project for workspace {workspace_id:?} not found"))
         })?;
-        let (r, _, _) = pr_tracking_ref(&pr, forge.as_ref());
         if r.is_empty() {
             return Err("the open PR has no remote branch".into());
         }
         let method = effective_update_base_method(&proj, &self.settings());
-        let label = forge.label().to_owned();
+        let label = forge
+            .as_ref()
+            .map_or_else(|| r.clone(), |f| f.label().to_owned());
         let work = async {
             let mgr = recur_git::Manager::new(&proj.repo_path, &self.worktree_root);
             let result = |status: &str, ws: Workspace| UpdateWorkspaceResult {
@@ -706,7 +720,9 @@ impl Engine {
             if mgr.update_in_progress(&ws.worktree_path).await {
                 return Ok(result(UPDATE_WORKSPACE_CONFLICT, ws.clone()));
             }
-            fetch_pr_tracking_head(&mgr, &proj.repo_path, &pr, forge.as_ref()).await;
+            if let (Some(pr), Some(f)) = (&pr, &forge) {
+                fetch_pr_tracking_head(&mgr, &proj.repo_path, pr, f.as_ref()).await;
+            }
             let behind = mgr.commits_behind(&ws.worktree_path, &r).await.unwrap_or(0);
             if behind == 0 {
                 return Ok(result(UPDATE_WORKSPACE_NOOP, ws.clone()));
@@ -717,20 +733,22 @@ impl Engine {
             {
                 Ok(()) => {
                     self.sync_workspace_diff(workspace_id, true).await;
-                    let base = workspace_base(&ws, &proj);
-                    let _ = self
-                        .refresh_workspace_pr_snapshot(&ws, &pr, &mgr, &base)
-                        .await;
-                    self.publish_pr_updated(&pr.id);
+                    let note = match &pr {
+                        Some(pr) => {
+                            let base = workspace_base(&ws, &proj);
+                            let _ = self
+                                .refresh_workspace_pr_snapshot(&ws, pr, &mgr, &base)
+                                .await;
+                            self.publish_pr_updated(&pr.id);
+                            format!("Pulled updates from {label} PR <code>#{}</code>", pr.number)
+                        }
+                        None => format!("Pulled updates from <code>{}</code>", html_escape(&r)),
+                    };
                     self.emit_workspace_event(
                         workspace_id,
                         "AR",
                         "You",
-                        &format!(
-                            "Pulled updates from {label} PR <code>#{}</code> ({}).",
-                            pr.number,
-                            html_escape(method.label())
-                        ),
+                        &format!("{note} ({}).", html_escape(method.label())),
                     );
                     let ws = self.store.workspace(workspace_id).unwrap_or_default();
                     Ok(result(UPDATE_WORKSPACE_UPDATED, ws))
@@ -742,21 +760,38 @@ impl Engine {
                             "AR",
                             "You",
                             &format!(
-                                "Pull from {label} hit conflicts: resolve them in chat (/update)."
+                                "Pull from {} hit conflicts: resolve them in chat (/update).",
+                                html_escape(&label)
                             ),
                         );
                         return Ok(result(UPDATE_WORKSPACE_CONFLICT, ws.clone()));
                     }
-                    Err(EngineError(format!(
-                        "pull from {label} PR #{}: {e}",
-                        pr.number
-                    )))
+                    Err(EngineError(match &pr {
+                        Some(pr) => format!("pull from {label} PR #{}: {e}", pr.number),
+                        None => format!("pull from {label}: {e}"),
+                    }))
                 }
             }
         };
         tokio::time::timeout(LAND_TIMEOUT, work)
             .await
             .unwrap_or_else(|_| Err(deadline_err()))
+    }
+
+    /// A workspace whose pull request merged where its row is, at another
+    /// place (a sandbox's, which the Manager reads), is merged here too.
+    pub fn mark_workspace_merged(&self, workspace_id: &str) -> Result<Workspace> {
+        let ws = self
+            .store
+            .workspace(workspace_id)
+            .filter(|w| !w.is_main)
+            .ok_or_else(|| EngineError(format!("workspace {workspace_id:?} not found")))?;
+        if ws.state != WorkspaceState::Merged {
+            self.set_workspace_state(workspace_id, WorkspaceState::Merged, "merged");
+        }
+        self.store
+            .workspace(workspace_id)
+            .ok_or_else(|| EngineError(format!("workspace {workspace_id:?} not found")))
     }
 
     /// Opens a PR from a workspace the autopilot is not driving: the diff
@@ -812,6 +847,13 @@ impl Engine {
             .ok_or_else(|| {
                 EngineError(format!("project for workspace {workspace_id:?} not found"))
             })?;
+        let risk = recur_git::inspect_discard_risk(&ws.worktree_path).await;
+        if risk.dirty_count > 0 || risk.unmerged {
+            return Err(
+                "commit or discard uncommitted changes first: they would not be included in the PR"
+                    .into(),
+            );
+        }
         let base = workspace_base(&ws, &proj);
         tokio::time::timeout(
             LAND_TIMEOUT,
@@ -819,6 +861,74 @@ impl Engine {
         )
         .await
         .unwrap_or_else(|_| Err(deadline_err()))
+    }
+
+    /// [`Engine::open_workspace_pr`] for a workspace on a machine that holds no forge
+    /// credentials (a sandbox), from this machine's copy of its project, where its branch's
+    /// commit `tip` is already. The row is this machine's, for that workspace. What came from
+    /// there is untrusted: it is pushed and read as commits only, never checked out, and no
+    /// agent looks at it.
+    pub async fn open_branch_pr(
+        &self,
+        project_id: &str,
+        mut ws: Workspace,
+        tip: &str,
+        force: bool,
+    ) -> Result<String> {
+        let proj = self
+            .store
+            .project(project_id)
+            .filter(|p| !p.repo_path.is_empty())
+            .ok_or_else(|| EngineError(format!("project {project_id:?} not found")))?;
+        let base = workspace_base(&ws, &proj);
+        let branch = normalize_pr_branch(&ws.branch);
+        let bases = [&base, &proj.base_branch].map(|b| normalize_pr_branch(b));
+        if branch.is_empty() || bases.contains(&branch) {
+            return Err("its branch is the base: a pull request needs a branch of its own".into());
+        }
+        let dir = std::env::temp_dir().join(format!("recur-pr-{}", uuid::Uuid::now_v7().simple()));
+        let tree = dir.to_string_lossy().into_owned();
+        recur_git::command([
+            "worktree",
+            "add",
+            "--quiet",
+            "--no-checkout",
+            "--detach",
+            &tree,
+            tip,
+        ])
+        .current_dir(&proj.repo_path)
+        .run()
+        .await
+        .map_err(|e| EngineError(format!("its commit is not here: {e}")))?;
+        ws.worktree_path = tree.clone();
+        ws.project_id = proj.id.clone();
+        let opened = tokio::time::timeout(LAND_TIMEOUT, async {
+            let mgr = recur_git::Manager::new(&proj.repo_path, &self.worktree_root);
+            let diff = mgr.diff_pr(&tree, &base).await.unwrap_or_default();
+            let commits = mgr.log_commits(&tree, &base).await.unwrap_or_default();
+            // A body of its own keeps the description agent out of code nobody here checked.
+            let body = pr_fallback_markdown(
+                &pr_fallback_intro(&ws.goal, &ws.goal_display),
+                &commits,
+                diff.files.len() as i64,
+                diff.add,
+                diff.del,
+                &[],
+            );
+            let title = pr_title(ws.goal_label());
+            self.open_workspace_pr_body(ws, proj.clone(), base, &title, &body, false, force)
+                .await
+        })
+        .await
+        .unwrap_or_else(|_| Err(deadline_err()));
+        let removed = recur_git::command(["worktree", "remove", "--force", &tree])
+            .current_dir(&proj.repo_path)
+            .run();
+        if removed.await.is_err() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        opened.map(|(id, _)| id)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -834,13 +944,6 @@ impl Engine {
     ) -> Result<(String, String)> {
         let workspace_id = ws.id.clone();
         let mgr = recur_git::Manager::new(&proj.repo_path, &self.worktree_root);
-        let risk = recur_git::inspect_discard_risk(&ws.worktree_path).await;
-        if risk.dirty_count > 0 || risk.unmerged {
-            return Err(
-                "commit or discard uncommitted changes first: they would not be included in the PR"
-                    .into(),
-            );
-        }
         if let Some(existing) = self.store.open_pr_by_workspace(&workspace_id) {
             // Already open: retry the forge when only a Local fallback
             // exists, else push and refresh. A forge PR's title and body

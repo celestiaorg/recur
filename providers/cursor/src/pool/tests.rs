@@ -178,13 +178,11 @@ async fn key_change_tears_the_pool_down() {
     drop(r1);
     let rotated = Settings {
         cursor_api_key: "sk-new".into(),
-        cursor_strict_config: true,
         ..Default::default()
     };
     let r2 = ensure(&f, &rotated, wt.path()).await.unwrap();
     assert!(!b1.alive(), "the old key's bridge must be closed");
     assert!(!Arc::ptr_eq(&r2.runner.bridge, &b1));
-    assert!(r2.runner.strict_config.load(Ordering::SeqCst));
     drop(r2);
     f.pool.close().await;
 }

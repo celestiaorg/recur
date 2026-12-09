@@ -174,6 +174,7 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         if self.drag.is_some() {
+            self.suppress_click = false;
             return;
         }
         if group && self.renaming().is_some_and(|(r, _)| r == id) {

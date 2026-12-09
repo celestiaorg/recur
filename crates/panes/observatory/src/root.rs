@@ -1312,6 +1312,27 @@ impl Observatory {
                 }
                 self.schedule_live_refresh(cx);
             }
+            AppEvent::MachinesChanged(m) => {
+                let id = &self.props.workspace_id;
+                let moved = !id.is_empty() && m.workspace_id == *id;
+                if moved
+                    || m.missed && self.services.machines.place(id).as_ref() == Some(&m.machine)
+                {
+                    self.schedule_live_refresh(cx);
+                }
+                if moved && self.props.shell_active {
+                    // Unsaved text that was typed while it was held.
+                    let root = self.loaded_root.clone();
+                    self.persist_session_for_root(&root, Some(window), cx);
+                    // Its language servers ended with the move.
+                    self.detach_lsp(cx);
+                    crate::lsp::client::LspHub::global(cx).clear_workspace(&m.workspace_id, cx);
+                    let path = self.selected_path.clone();
+                    if !path.is_empty() {
+                        self.refresh_lsp(&path, window, cx);
+                    }
+                }
+            }
             AppEvent::WorkspaceFileIndex(f) if f.workspace_id == self.props.workspace_id => {
                 self.load_files_filter_index(cx);
             }

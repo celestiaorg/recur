@@ -13,6 +13,7 @@ use recur_app::{Shell, ShellOptions};
 use recur_domain::Workspace;
 use recur_services::api::{BundleSkipInfo, Snapshot};
 use recur_services::fake::{Fake, Overrides, Seed, hold};
+use recur_services::machines::MachineState;
 use recur_ui::widgets::ToastStore;
 use recur_view_core::{AppState, LocalStorage, ViewContext, ViewName, ViewRegistry};
 use serde::Serialize;
@@ -1491,4 +1492,287 @@ fn tab_reaches_the_focused_element_under_the_window_root(cx: &mut TestAppContext
     cx.run_until_parked();
     cx.simulate_keystrokes("tab shift-tab");
     assert_eq!(probe.read_with(cx, |p, _| p.tabs), 2);
+}
+
+fn with_machines() -> (Arc<Fake>, String, String) {
+    let b = bridge(json!({}), Overrides::default());
+    let mini = b.add_machine("Mini", MachineState::Connected, Seed::e2e());
+    let box_ = b.add_machine(
+        "Build box",
+        MachineState::Offline("build.lan did not answer in time".into()),
+        Seed::e2e(),
+    );
+    (b, mini, box_)
+}
+
+const STORE: &str = "github.com/acme/storefront";
+const MOVED: &str = "storefront.toasty-bagel_k7mq2xf9";
+
+/// storefront here, on Mini with a workspace that keeps its id, and on the Build box, which is
+/// out of reach; payments is not joined. Infra is only on Mini.
+fn joined() -> (Arc<Fake>, String, String) {
+    joined_with(Overrides::default())
+}
+
+fn joined_with(opts: Overrides) -> (Arc<Fake>, String, String) {
+    let b = bridge(json!({}), opts);
+    let keyed = |s: &mut Seed| {
+        let p = s.projects.iter_mut().find(|p| p.id == "storefront");
+        p.unwrap().join_key = STORE.into();
+    };
+    b.with_seed(keyed);
+    let there = |ids: &[&str]| {
+        let mut s = Seed::e2e();
+        keyed(&mut s);
+        s.projects.retain(|p| p.id == "storefront");
+        s.prs.clear();
+        s.inbox.clear();
+        let row = s.workspaces[0].clone();
+        s.workspaces = ids
+            .iter()
+            .map(|id| Workspace {
+                id: (*id).into(),
+                project_id: "storefront".into(),
+                parent_id: String::new(),
+                archived: false,
+                ..row.clone()
+            })
+            .collect();
+        s
+    };
+    let mut mini = there(&[MOVED]);
+    mini.projects.push(recur_domain::Project {
+        id: "infra".into(),
+        name: "infra".into(),
+        is_git: true,
+        open: true,
+        ..Default::default()
+    });
+    let mut main = mini.workspaces[0].clone();
+    main.id = "storefront.zesty-ramen_abcdefgh".into();
+    main.is_main = true;
+    mini.workspaces.push(main);
+    let mini = b.add_machine("Mini", MachineState::Connected, mini);
+    let box_ = b.add_machine(
+        "Build box",
+        MachineState::Offline("build.lan did not answer in time".into()),
+        there(&["old-one"]),
+    );
+    (b, mini, box_)
+}
+
+#[gpui_kit::test]
+fn one_list_of_projects_wherever_they_run(cx: &mut TestAppContext) {
+    let (b, mini, offline) = joined();
+    let mut h = boot(cx, b, LocalStorage::in_memory());
+    h.cx.simulate_resize(gpui_kit::size(px(1200.), px(2400.)));
+    h.settle();
+    assert!(h.has("ph:storefront"));
+    for key in [&mini, &offline] {
+        assert!(!h.has(&format!("ph:{key}~storefront")), "one row");
+        assert!(!h.has(&format!("gh:machine:{key}")), "no sections");
+    }
+    let infra = format!("ph:{mini}~infra");
+    assert!(h.has(&infra), "a project only elsewhere is like any");
+
+    // Its workspaces are in it, and say where they are when that is not here.
+    let top = h.bounds("ph:storefront").expect("project").top();
+    let end = h.bounds("ph:payments").expect("the next").top();
+    let old = format!("{offline}~old-one");
+    for id in [ACTIVE, MOVED, &old] {
+        let y = h.bounds(&format!("row:{id}")).expect("row").top();
+        assert!(top < y && y < end, "{id}");
+    }
+    assert!(h.has(&format!("place:{MOVED}:")));
+    eprintln!(
+        "C {} {:?}",
+        h.has(&format!("hit:{MOVED}")),
+        h.read(|s| (
+            s.view,
+            s.selected_workspace_id.clone(),
+            s.workspace(MOVED).is_some(),
+            s.place_mark(MOVED)
+        ))
+    );
+    assert!(h.has(&format!("place:{old}:offline")));
+    assert!(!h.has(&format!("place:{ACTIVE}:")));
+
+    // The working copy is this machine's; Mini's is in the menu.
+    assert!(!h.has("row:storefront.zesty-ramen_abcdefgh"));
+    h.right_click("ph:storefront");
+    assert!(h.has(&format!("rail-copy-{mini}")) && h.has(&format!("rail-copy-{offline}")));
+    h.keys("escape");
+
+    h.click(&format!("hit:{MOVED}"));
+    assert_eq!(h.read(|s| s.selected_workspace_id.clone()), MOVED);
+    let mark = h.read(|s| s.place_mark(MOVED).unwrap().title);
+    assert_eq!(mark, "On Mini");
+    assert!(h.has("crumb-place:Mini"));
+
+    // One here says so too, so moving it is one click away.
+    h.click(&format!("hit:{ACTIVE}"));
+    h.click("crumb-place:This machine");
+    h.read(|s| assert_eq!(s.overlays.move_to.as_ref().unwrap().workspace_id, ACTIVE));
+    h.keys("escape");
+
+    // Out of reach is the row's, and takes no changes there.
+    h.hover(&format!("row:{MOVED}"));
+    assert!(h.has(&format!("rm:{MOVED}")));
+    h.hover(&format!("row:{old}"));
+    assert!(!h.has(&format!("rm:{old}")), "no remove while offline");
+    h.hover("ph:storefront");
+    assert!(h.has("ph-new:storefront"), "the project is here too");
+    h.bridge
+        .set_machine_state(&mini, MachineState::Refused("revoked".into()));
+    h.settle();
+    h.hover("ph:storefront");
+    h.hover(&format!("row:{MOVED}"));
+    assert!(h.has(&format!("place:{MOVED}:offline")));
+    assert!(!h.has(&format!("rm:{MOVED}")));
+    h.hover(&infra);
+    assert!(!h.has(&format!("ph-new:{mini}~infra")), "only there");
+    assert!(h.has(&format!("row:{ACTIVE}")), "local rows as ever");
+
+    // Folding what is only elsewhere is this client's, and works without it.
+    h.click(&infra);
+    h.read(|s| {
+        let kept = s.storage().get("recur.sidebar.remoteFolds");
+        assert_eq!(kept, Some(&*format!("{mini}~infra")));
+    });
+}
+
+#[gpui_kit::test]
+fn with_one_machine_no_row_says_where_it_is(cx: &mut TestAppContext) {
+    let b = bridge(json!({}), Overrides::default());
+    b.with_seed(|s| s.workspaces[0].id = MOVED.into());
+    let mut h = boot(cx, b, LocalStorage::in_memory());
+    h.read(|s| {
+        for w in &s.workspaces {
+            assert_eq!(s.place_mark(&w.id), None, "{}", w.id);
+        }
+        assert!(s.offline_reason(MOVED).is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn open_in_needs_ssh_for_another_machines_workspace(cx: &mut TestAppContext) {
+    let (b, mini, _) = with_machines();
+    let mut h = boot(cx, b, LocalStorage::in_memory());
+    let row = format!("{mini}~{ACTIVE}");
+    h.click(&format!("hit:{row}"));
+    assert!(h.has("tb-open-in"), "its address is ssh://");
+    assert!(h.has("tb-copy-path"));
+    h.bridge
+        .machines()
+        .set_target(&mini, "ws://100.64.0.1:7391");
+    h.bridge.set_machine_state(&mini, MachineState::Connected);
+    h.settle();
+    assert!(!h.has("tb-open-in"), "no ssh name is known");
+    assert!(h.has("tb-copy-path"), "its path copies");
+    h.keys("secondary-o");
+    h.read(|s| assert!(!s.overlays.open_in));
+}
+
+#[gpui_kit::test]
+fn a_workspace_says_when_it_was_saved_and_where(cx: &mut TestAppContext) {
+    let status = Arc::new(parking_lot::Mutex::new(recur_services::api::SaveStatus {
+        why: "No backups are kept of Mini.".into(),
+        ..Default::default()
+    }));
+    let said = Arc::clone(&status);
+    let (b, mini, _) =
+        joined_with(Overrides::default().save_status(move |_, _| Ok(said.lock().clone())));
+    let mut h = boot(cx, b, LocalStorage::in_memory());
+    h.cx.simulate_resize(gpui_kit::size(px(1200.), px(2400.)));
+    h.settle();
+    h.click(&format!("hit:{MOVED}"));
+    h.settle();
+    let title = |h: &mut H<'_>| h.read(|s| s.place_mark(MOVED).unwrap().title);
+    assert_eq!(title(&mut h), "On Mini · Not backed up");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    *status.lock() = recur_services::api::SaveStatus {
+        saved_at: now.as_millis() as i64 - 125_000,
+        keeper: "Mac mini".into(),
+        ..Default::default()
+    };
+    h.bridge
+        .set_machine_state(&mini, MachineState::Offline("no route".into()));
+    h.settle();
+    assert_eq!(title(&mut h), "Mini is offline · Backed up 2 min ago");
+}
+
+#[gpui_kit::test]
+fn a_sandbox_says_what_it_does_and_is_deleted_when_asked_twice(cx: &mut TestAppContext) {
+    use recur_services::api::{Sandbox, SandboxAction, SandboxState};
+    let acted = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let log = Arc::clone(&acted);
+    let (b, mini, _) = joined_with(Overrides::default().sandbox_action(
+        move |_, (id, a): (String, SandboxAction)| {
+            assert_eq!(id, MOVED);
+            log.lock().push(a);
+            Ok(())
+        },
+    ));
+    let mut h = boot(cx, b, LocalStorage::in_memory());
+    h.cx.simulate_resize(gpui_kit::size(px(1400.), px(2400.)));
+    h.settle();
+    let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap();
+    let now = now.as_millis() as i64;
+    let show = |h: &mut H<'_>, state: SandboxState, since: i64| {
+        h.bridge.machines().sandboxes.lock().boxes = vec![Sandbox {
+            workspace_id: MOVED.into(),
+            machine: mini.clone(),
+            profile_name: "Small".into(),
+            provider_name: "Docker".into(),
+            state,
+            since,
+            as_of: now,
+            ends: if since == 0 { 0 } else { now + 3_600_000 },
+            ran: 60_000,
+            ..Sandbox::default()
+        }];
+        let up = match since {
+            0 => MachineState::Offline("asleep".into()),
+            _ => MachineState::Connected,
+        };
+        h.bridge.set_machine_state(&mini, up);
+        let changed = recur_services::events::MachinesChanged {
+            sandboxes: true,
+            rows: true,
+            ..Default::default()
+        };
+        h.bridge
+            .dispatch(recur_services::AppEvent::MachinesChanged(changed));
+        h.settle();
+    };
+    // Asleep is not out of reach; lost is.
+    show(&mut h, SandboxState::Finished, 0);
+    assert!(h.has(&format!("place:{MOVED}:")));
+    show(&mut h, SandboxState::Lost, 0);
+    assert!(h.has(&format!("place:{MOVED}:offline")));
+    show(&mut h, SandboxState::Running, now);
+    h.read(|s| {
+        let title = s.place_mark(MOVED).unwrap().title;
+        assert_eq!(title, "Small on Docker · Running");
+    });
+
+    h.click(&format!("hit:{MOVED}"));
+    h.settle();
+    assert!(!h.has("sandbox-panel:Running"));
+    h.click("crumb-place:Small on Docker");
+    assert!(h.has("sandbox-panel:Running") && h.has("sandbox-keep"));
+    assert!(!h.has("sandbox-delete"), "deleting is in the menu");
+    h.click("sandbox-more");
+    h.click("sandbox-delete");
+    assert!(acted.lock().is_empty(), "it asks once more");
+    assert!(h.has("sandbox-panel:Running") && !h.has("sandbox-menu"));
+    h.click("sandbox-delete-cancel");
+    assert!(!h.has("sandbox-delete-save"));
+    h.click("sandbox-more");
+    h.click("sandbox-delete");
+    h.click("sandbox-delete-save");
+    assert_eq!(*acted.lock(), [SandboxAction::Delete]);
+    assert!(!h.has("sandbox-panel:Running"));
 }

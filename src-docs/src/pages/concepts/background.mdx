@@ -25,7 +25,7 @@ To **stop** a process, select its tab and click **Stop** in the terminal dock. T
 
 ### When they stop
 
-Background processes stop when you quit Recur and when you archive or delete the workspace. They do not come back after a restart. On its next turn, the chat that started them is told which ones the quit stopped, so the agent can start them again if they are still needed.
+Background processes stop when Recur quits on the machine they run on, when the workspace moves, and when you archive or delete the workspace. They do not come back after a restart. On its next turn, the chat that started them is told which ones the quit stopped, so the agent can start them again if they are still needed.
 
 Each process also writes its output to a log file, `workspaces/<workspace id>/procs/<terminal id>.log` in Recur's data folder. A log keeps the newest output, up to 20 MB, and is deleted with the workspace's data when you archive or delete the workspace.
 
@@ -43,7 +43,7 @@ The request shows in the chat as a **Check back in 10 min** row. While it is pen
 
 - **One at a time.** A chat has at most one pending check-back. A new one replaces it.
 - **Once.** Each check-back fires once. To keep checking, the agent asks again from that turn.
-- **Late rather than lost.** Check-backs fire while Recur is open. If Recur was closed when one came due, it fires the next time you open Recur.
+- **Late rather than lost.** Check-backs fire while Recur is open. If Recur was closed when one came due, it fires the next time you open Recur. In a workspace on [another machine](/concepts/machines), it is the Recur there that has to run.
 - **Cancelled when** you close the chat, or archive or delete the workspace.
 
 Each check-back is a full agent turn. For work that should repeat whether or not this chat is still around, use a [schedule](/concepts/schedules).

@@ -27,7 +27,7 @@ For a local server such as Ollama, use Custom with your own provider slug such a
 
 ## Where work runs
 
-Repositories, worktrees, file edits, and tool processes run on your machine. Cloud providers receive the prompts and code context sent to them. A local inference server can keep model requests local too. Recur does not require a hosted checkout.
+Repositories, worktrees, file edits, and tool processes run on your machine, unless you pick [another machine](/concepts/machines) or a [sandbox](/concepts/sandboxes) for a workspace. Cloud providers receive the prompts and code context sent to them. A local inference server can keep model requests local too. Recur does not require a hosted checkout.
 
 ## Where credentials are stored
 
@@ -36,7 +36,7 @@ API keys and other secrets you enter in Settings are kept in your system's crede
 - **macOS**: the Keychain, under the service name **Recur**.
 - **Linux**: the Secret Service keyring, through `secret-tool`.
 
-If that store is missing or fails, for example on Linux without `secret-tool`, Recur keeps them in a `secrets.json` file in its data folder that only your user can read. The next time saving to the credential store works, the secrets move there and the file is removed.
+If that store is missing or fails, for example on Linux without `secret-tool`, Recur keeps them in a `secrets.json` file in its data folder that only your user can read. The next time saving to the credential store works, the secrets move there and the file is removed. A [`recur-host`](/concepts/machines#sign-in-to-the-agents-there) always uses that file.
 
 This covers the Cursor, Codex and Linear keys, compatible endpoint API keys and headers, MCP server headers and environment, and the values bundles store under **Settings → Integrations**. Keys saved by versions before 0.7.0 were moved out of the database. `recur config` cannot read or set credentials.
 

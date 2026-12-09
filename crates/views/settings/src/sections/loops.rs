@@ -98,6 +98,11 @@ impl SettingsView {
             cx,
         )
         .detach();
+        // The legacy autonomy is this machine's policy.
+        if self.scope.is_some() {
+            cx.notify();
+            return;
+        }
         let a = autonomy_from_policy_id(&p);
         let state = self.vcx.state.clone();
         let Some(mut policy) = state.read(cx).policy.clone() else {

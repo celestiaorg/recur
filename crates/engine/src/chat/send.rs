@@ -18,7 +18,7 @@ use recur_domain::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::modes::chat_mode_shape;
+use super::modes::{chat_mode_shape, sandbox_append_prompt};
 use super::surface::{ChatSurface, peel_chat_surface};
 use crate::Engine;
 use crate::chatlife::ChatTurn;
@@ -120,6 +120,14 @@ impl Drop for TurnCleanup<'_> {
 }
 
 impl Engine {
+    /// Why a chat takes no message: the workspace moved, or is gone.
+    pub(crate) fn chat_refused(&self, workspace_id: &str) -> String {
+        match self.refusal(workspace_id) {
+            Some(r) => r.to_string(),
+            None => WORKSPACE_GONE.into(),
+        }
+    }
+
     /// One turn of a workspace coding-agent tab (PA, PA2, …; empty = PA)
     /// in the worktree. The provider keeps its own system prompt; the tab's
     /// mode shapes tools (agent = read + edit; ask/plan/review read-only).
@@ -264,8 +272,11 @@ impl Engine {
         let retry = is_chat_retry_display(display_text);
         let continuation = is_mode_switch_continue_display(display_text);
         let Some(mut ws) = self.store.workspace(workspace_id) else {
-            return WORKSPACE_GONE.into();
+            return self.chat_refused(workspace_id);
         };
+        if !continuation && let Err(e) = self.check_owner(workspace_id) {
+            return e.0;
+        }
         let mut mode = self.resolve_chat_mode(workspace_id, code, mode);
         if ws.is_pr_chat_host() && (mode == CHAT_MODE_AGENT || mode == CHAT_MODE_LOOP) {
             return "Create a workspace from this pull request to edit files in Agent or Autopilot. Ask, Plan, and Review still work from the project checkout.".into();
@@ -290,7 +301,7 @@ impl Engine {
             if continuation {
                 self.uncount_mode_remount(workspace_id, code);
             }
-            return WORKSPACE_GONE.into();
+            return self.chat_refused(workspace_id);
         }
         let mut cleanup = TurnCleanup {
             eng: self,
@@ -483,7 +494,7 @@ impl Engine {
                     &shape.append_prompt,
                     &self.simplify_chat_append(workspace_id, code, &mode),
                 ),
-                &nudge,
+                &join_append_prompt(&nudge, sandbox_append_prompt()),
             ),
             turn_append_prompt: match parse_model_ref(&model).to_string() {
                 m if !m.is_empty() && shape.tools.iter().any(|t| t == mcp::CREATE_WORKSPACE) => {
@@ -524,7 +535,7 @@ impl Engine {
         life = relocked;
         if !held {
             slot.finish(slot.lock());
-            return WORKSPACE_GONE.into();
+            return self.chat_refused(workspace_id);
         }
         // An agent-to-agent notice (hidden display: a subagent report) never
         // steers: injected mid-reasoning it gets skimmed. It runs as its own
@@ -548,7 +559,7 @@ impl Engine {
             life = relocked;
             if !held {
                 slot.finish(slot.lock());
-                return WORKSPACE_GONE.into();
+                return self.chat_refused(workspace_id);
             }
         }
         {
@@ -572,7 +583,7 @@ impl Engine {
                 life = relocked;
                 if !held {
                     slot.finish(slot.lock());
-                    return WORKSPACE_GONE.into();
+                    return self.chat_refused(workspace_id);
                 }
                 let held = slot.lock();
                 if slot.stop_gen() != stop_gen {
@@ -606,7 +617,7 @@ impl Engine {
                     None => {
                         slot.finish(held);
                         if self.workspace_remove_blocks_chat(workspace_id) {
-                            return WORKSPACE_GONE.into();
+                            return self.chat_refused(workspace_id);
                         }
                         return String::new();
                     }
@@ -616,7 +627,7 @@ impl Engine {
                     Some(t) => t,
                     None => {
                         slot.finish(held);
-                        return WORKSPACE_GONE.into();
+                        return self.chat_refused(workspace_id);
                     }
                 }
             };

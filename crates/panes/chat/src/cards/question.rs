@@ -198,6 +198,10 @@ impl QuestionCard {
     }
 
     fn submit(&mut self, choice: &str, text: String, cx: &mut Context<Self>) {
+        let place = self.question.id.clone();
+        if self.state.update(cx, |s, cx| s.refuse_offline(&place, cx)) {
+            return;
+        }
         let sent = option_choice_text(choice);
         if self.host_answers {
             cx.emit(QuestionAnswered { choice: sent, text });

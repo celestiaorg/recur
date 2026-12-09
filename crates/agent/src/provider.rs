@@ -2,8 +2,9 @@
 //! Every behavior that depends on the provider is a capability or a
 //! method here, so the engine never compares provider ids.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use recur_domain::{CompatibleProvider, Settings};
 
@@ -11,6 +12,7 @@ use crate::catalog::ModelChoice;
 use crate::display::ToolDisplay;
 use crate::error::ProviderError;
 use crate::event::TurnResult;
+use crate::login::ModelLogin;
 use crate::quota::UsageProbe;
 use crate::turn::{TurnContext, TurnRequest};
 
@@ -78,6 +80,20 @@ pub trait Provider: Send + Sync + 'static {
         false
     }
 
+    /// The login a sandbox signs its model requests with. Every provider runs where its
+    /// workspace is, in a sandbox too: the box is signed in with stand-ins, and its model
+    /// requests go through the Manager, which signs them with this login.
+    fn login(&self) -> Option<Arc<dyn ModelLogin>> {
+        None
+    }
+
+    /// A CLI's own files of session `handle`: the folder it keeps sessions in, and those
+    /// files below it (none for an empty handle). A sandbox's saves carry them, so that the
+    /// session resumes in a box made again from one.
+    fn session_files(&self, _handle: &str) -> Option<(PathBuf, Vec<PathBuf>)> {
+        None
+    }
+
     /// Whether a stored resume handle belongs to this provider and can still
     /// resume. False makes the engine drop the handle and fork-inject the
     /// transcript instead.
@@ -116,6 +132,10 @@ pub trait Provider: Send + Sync + 'static {
     async fn shutdown(&self) {}
 }
 
+/// [`ProviderCaps::mcp_call_hold`] of a CLI on the MCP SDK's 60 second request
+/// timeout, or whose limit is unknown.
+pub const SHORT_CALL_HOLD: Duration = Duration::from_secs(45);
+
 /// What a provider supports. The engine reads these instead of provider ids.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderCaps {
@@ -141,6 +161,9 @@ pub struct ProviderCaps {
     pub partials: bool,
     /// User MCP server transports it can wire.
     pub user_mcp: McpTransports,
+    /// How long it safely holds a Recur MCP call open; `None` when that has no
+    /// limit that matters (or tools run in process).
+    pub mcp_call_hold: Option<Duration>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,7 +223,8 @@ pub enum Availability {
 /// The Settings → Providers card: the union of the per-provider status
 /// payloads (`ClaudeStatus`, `CodexStatus`, `CursorStatus`,
 /// `CompatibleTestResult`). Each provider fills the fields it has.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ProviderStatus {
     /// The CLI binary or bridge was found (Claude path set, Codex
     /// `binInstalled`, Cursor `bridgeInstalled`).

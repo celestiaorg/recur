@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, HashMap};
 
 use recur_domain::{Project, ProjectGroup, Workspace};
 use recur_view_core::AppState;
-use recur_view_core::modes::parked_needs_you_by_workspace;
 pub use recur_view_core::workspace_nav::Status;
 use recur_view_core::workspace_nav::{
     is_nested_child, main_scan_id, nest_workspaces, split_scheduled, status_sections, unique_refs,
@@ -169,9 +168,9 @@ impl Tree {
         let show_hidden = s.show_hidden_projects();
         let shown = |p: &Project| !p.hidden || show_hidden;
         let groups = unique_refs(&s.project_groups);
+        let listed = s.listed_workspaces();
         let projects = unique_refs(&s.projects);
-        let parked =
-            parked_needs_you_by_workspace(&s.workspaces, &s.user_questions, &s.permission_requests);
+        let parked = s.parked_needs_you();
         let parked_of = |id: &str| parked.get(id).copied().unwrap_or(0);
         let visible: Vec<&Workspace> = unique_refs(&s.workspaces)
             .into_iter()
@@ -180,7 +179,7 @@ impl Tree {
         if s.sidebar_by_status() {
             let shown: Vec<&Project> = projects.iter().copied().filter(|p| shown(p)).collect();
             let collapsed = |status: Status| collapse.status(status);
-            let mut statuses: Vec<StatusNode> = status_sections(&s.workspaces, &shown, &s.prs)
+            let mut statuses: Vec<StatusNode> = status_sections(&listed, &shown, &s.prs)
                 .into_iter()
                 .map(|(status, mine)| StatusNode {
                     status,
@@ -199,7 +198,7 @@ impl Tree {
                     copies: Vec::new(),
                 })
                 .collect();
-            let copies = working_copies(&s.workspaces, &shown, &s.project_groups);
+            let copies = working_copies(&listed, &shown, &s.project_groups);
             if !copies.is_empty() {
                 let mains = || copies.iter().filter_map(|(_, m)| *m);
                 statuses.push(StatusNode {
@@ -220,7 +219,7 @@ impl Tree {
             };
         }
         let mut main_by_project: BTreeMap<&str, &Workspace> = BTreeMap::new();
-        for w in &s.workspaces {
+        for w in listed {
             if w.is_main {
                 main_by_project.insert(&w.project_id, w);
             }
@@ -254,36 +253,34 @@ impl Tree {
                 sched_parked,
             }
         };
+        let section = |group: &ProjectGroup| {
+            let members: Vec<ProjectNode> = projects
+                .iter()
+                .filter(|p| shown(p) && p.group_id == group.id)
+                .map(|p| node(p, true))
+                .collect();
+            let member_ids: Vec<&str> = members.iter().map(|m| m.project.id.as_str()).collect();
+            let unseen = member_ids.iter().map(|id| s.attention.project(id)).sum();
+            let parked = s
+                .workspaces
+                .iter()
+                .filter(|w| {
+                    !w.archived
+                        && w.host_pr_id.trim().is_empty()
+                        && member_ids.contains(&w.project_id.as_str())
+                })
+                .map(|w| parked_of(&w.id))
+                .sum();
+            GroupNode {
+                group: group.clone(),
+                collapsed: collapse.groups.get(&group.id).copied().unwrap_or(false),
+                members,
+                unseen,
+                parked,
+            }
+        };
         let group_ids: Vec<&str> = groups.iter().map(|g| g.id.as_str()).collect();
-        let tree_groups = groups
-            .iter()
-            .map(|g| {
-                let members: Vec<ProjectNode> = projects
-                    .iter()
-                    .filter(|p| shown(p) && p.group_id == g.id)
-                    .map(|p| node(p, true))
-                    .collect();
-                let member_ids: Vec<&str> = members.iter().map(|m| m.project.id.as_str()).collect();
-                let unseen = member_ids.iter().map(|id| s.attention.project(id)).sum();
-                let parked = s
-                    .workspaces
-                    .iter()
-                    .filter(|w| {
-                        !w.archived
-                            && w.host_pr_id.trim().is_empty()
-                            && member_ids.contains(&w.project_id.as_str())
-                    })
-                    .map(|w| parked_of(&w.id))
-                    .sum();
-                GroupNode {
-                    group: (*g).clone(),
-                    collapsed: collapse.groups.get(&g.id).copied().unwrap_or(false),
-                    members,
-                    unseen,
-                    parked,
-                }
-            })
-            .collect();
+        let tree_groups = groups.iter().map(|g| section(g)).collect();
         let ungrouped = projects
             .iter()
             .filter(|p| {
@@ -379,6 +376,26 @@ impl Layout {
             }
             p.height()
         };
+        let place_section = |g: &GroupNode, top: f32, l: &mut Layout| -> f32 {
+            let mut y = top + GROUP_H;
+            if !g.collapsed {
+                if g.members.is_empty() {
+                    y += empty_h();
+                }
+                for p in &g.members {
+                    y += place(p, y, l);
+                }
+            }
+            y += GROUP_PB;
+            l.groups.push((
+                g.group.id.clone(),
+                Span {
+                    top,
+                    height: y - top,
+                },
+            ));
+            y
+        };
         for g in &tree.groups {
             if let Some(h) = is_hole(true, &g.group.id) {
                 l.hole = Some(Span {
@@ -388,25 +405,7 @@ impl Layout {
                 y += h.height;
                 continue;
             }
-            let start = y;
-            if g.collapsed {
-                y += GROUP_H;
-            } else if g.members.is_empty() {
-                y += GROUP_H + empty_h();
-            } else {
-                y += GROUP_H;
-                for p in &g.members {
-                    y += place(p, y, &mut l);
-                }
-            }
-            y += GROUP_PB;
-            l.groups.push((
-                g.group.id.clone(),
-                Span {
-                    top: start,
-                    height: y - start,
-                },
-            ));
+            y = place_section(g, y, &mut l);
         }
         for p in &tree.ungrouped {
             y += place(p, y, &mut l);

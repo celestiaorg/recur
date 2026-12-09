@@ -268,7 +268,7 @@ impl WorkspaceView {
             .and_then(|snap| snap.left_open)
             .unwrap_or(true);
 
-        let catalog_models = state.read(cx).peek_model_catalog().to_vec();
+        let catalog_models = state.read(cx).peek_model_catalog_on(&ws_id).to_vec();
         let (catalog_loops, catalog_policies) = pickers::LoopCatalog::get(cx);
         let feed = cx.new(|_| SessionFeed::new(services.clone()));
         let chat = cx.new(|cx| AgentChat::new(vcx, ChatProps::default(), window, cx));
@@ -305,7 +305,7 @@ impl WorkspaceView {
             let w = s.workspace(&ws_id);
             (
                 w.map(|w| w.project_id.clone()).unwrap_or_default(),
-                recur_view_core::modes::ws_main_blocked(w),
+                recur_view_core::modes::ws_main_blocked(w) || s.moving(&ws_id).is_some(),
             )
         };
         let obs_props = ObservatoryProps {
@@ -621,8 +621,7 @@ impl WorkspaceView {
         if !t.is_empty() {
             return t;
         }
-        let s = self.state.read(cx);
-        recur_engine::view::loops::workspace_loop_id(self.ws(cx), s.settings.as_ref())
+        recur_engine::view::loops::workspace_loop_id(self.ws(cx), self.settings(cx))
     }
 
     pub(crate) fn dock_policy_id(&self, cx: &App) -> String {
@@ -633,8 +632,7 @@ impl WorkspaceView {
         if !t.is_empty() {
             return t;
         }
-        let s = self.state.read(cx);
-        recur_engine::view::loops::workspace_policy_id(self.ws(cx), s.settings.as_ref())
+        recur_engine::view::loops::workspace_policy_id(self.ws(cx), self.settings(cx))
     }
 
     pub(crate) fn chat_key_busy(&self, key: &str, cx: &App) -> bool {

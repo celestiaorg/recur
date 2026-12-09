@@ -18,6 +18,9 @@ pub struct McpServer {
     pub http_headers: BTreeMap<String, String>,
 }
 
+/// The longest tool call Recur's own server may make (24 days).
+const TOOL_TIMEOUT_SECS: u32 = 2_147_483;
+
 /// The overrides for `servers`, then the automation defaults. The runner
 /// appends the real `approval_policy` after these, so the `never` here is
 /// only the failsafe.
@@ -32,6 +35,8 @@ pub fn config_overrides(servers: &[McpServer]) -> Vec<String> {
         out.push(format!("{prefix}.enabled=true"));
         if s.required {
             out.push(format!("{prefix}.required=true"));
+            // A Recur tool may wait on a human; the default is 5 minutes.
+            out.push(format!("{prefix}.tool_timeout_sec={TOOL_TIMEOUT_SECS}"));
         }
         // Auto-approve MCP tools so automation does not stall on
         // elicitations (still answered as a failsafe).

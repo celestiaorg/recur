@@ -2,8 +2,8 @@
   "coding": [
     {
       "name": "Read",
-      "description": "Read a file from the worktree. Returns cat -n format. Optional offset (1-based) and limit (default 2000 lines).",
-      "schema": "{\"type\":\"object\",\"properties\":{\"file_path\":{\"type\":\"string\"},\"offset\":{\"type\":\"integer\"},\"limit\":{\"type\":\"integer\"}},\"required\":[\"file_path\"]}",
+      "description": "Read a file from the worktree. Returns cat -n format. Optional offset (1-based) and limit (default 2000 lines). Shows PNG, JPEG, GIF, WebP and PDF; pages (\"3\" or \"1-5\", at most 20) is required for PDFs over 10 pages.",
+      "schema": "{\"type\":\"object\",\"properties\":{\"file_path\":{\"type\":\"string\"},\"offset\":{\"type\":\"integer\"},\"limit\":{\"type\":\"integer\"},\"pages\":{\"type\":\"string\"}},\"required\":[\"file_path\"]}",
       "halts": false
     },
     {

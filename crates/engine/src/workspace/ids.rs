@@ -1,6 +1,7 @@
-//! Cozy-kitchen workspace ids: `{project}.{adj}-{dish}`, with `-N` on the
-//! kitchen pair on collision (recur.toasty-bagel, demo.simmered-ramen-2). The
-//! word lists are a contract (ids and branches already on disk use them).
+//! Cozy-kitchen workspace names: `{adj}-{dish}`, with `-N` on collision
+//! (toasty-bagel, simmered-ramen-2), made ids by [`recur_domain::new_workspace_id`]. The word
+//! lists are a contract (ids and branches already on disk use them, and the recognizer of
+//! permanent ids knows their form).
 
 use std::collections::HashSet;
 
@@ -112,19 +113,6 @@ pub fn alloc_kitchen_id(
     }
 }
 
-/// `{project}.{kitchen}`; an empty project returns the kitchen id.
-pub fn compose_workspace_id(project_id: &str, kitchen_slug: &str) -> String {
-    let project_id = project_id.trim();
-    let kitchen_slug = kitchen_slug.trim();
-    if project_id.is_empty() {
-        return kitchen_slug.to_owned();
-    }
-    if kitchen_slug.is_empty() {
-        return project_id.to_owned();
-    }
-    format!("{project_id}.{kitchen_slug}")
-}
-
 /// A project RepoPath canonicalized for same-repo slug claims: `~`
 /// expanded, cleaned, absolute, symlinks resolved when the path exists
 /// (macOS /tmp → /private/tmp).
@@ -186,8 +174,8 @@ impl Engine {
         )
     }
 
-    /// A free `{project}.{kitchen}` id (serialized so two creates cannot
-    /// claim the same pair before either is stored). With `mgr`, local
+    /// A new id whose kitchen name is free (serialized so two creates cannot
+    /// claim the same name before either is stored). With `mgr`, local
     /// branches under the prefix count as taken too.
     pub async fn new_workspace_id(
         &self,
@@ -209,7 +197,7 @@ impl Engine {
             .project(project_id)
             .map(|p| repo_key(&p.repo_path))
             .unwrap_or_default();
-        let mut taken_branch: HashSet<String> = HashSet::new();
+        let mut taken: HashSet<String> = HashSet::new();
         let mut prefix = self.branch_name_prefix();
         if let Some(mgr) = mgr {
             prefix = mgr.prefix();
@@ -227,9 +215,9 @@ impl Engine {
                     };
                     for name in names {
                         if cut.is_empty() {
-                            taken_branch.insert(name);
+                            taken.insert(name);
                         } else if let Some(slug) = name.strip_prefix(&cut) {
-                            taken_branch.insert(slug.to_owned());
+                            taken.insert(slug.to_owned());
                         }
                     }
                 }
@@ -241,15 +229,17 @@ impl Engine {
                 ),
             }
         }
-        self.mark_same_repo_kitchen_taken(&repo_path, &prefix, &mut taken_branch);
+        self.mark_same_repo_kitchen_taken(&repo_path, &prefix, &mut taken);
         let (adjectives, dishes) = self.kitchen_words();
-        let kitchen = alloc_kitchen_id(&adjectives, &dishes, |slug| {
-            let id = compose_workspace_id(project_id, slug);
-            self.store.workspace(&id).is_some()
-                || self.is_deleting(&id)
-                || taken_branch.contains(slug)
-        });
-        compose_workspace_id(project_id, &kitchen)
+        let mine = |id: &str| {
+            let (project, slug) = recur_git::split_workspace_id(id)?;
+            (project == project_id).then_some(slug)
+        };
+        taken.extend(self.store.workspaces().iter().filter_map(|w| mine(&w.id)));
+        taken.extend(self.deleting.lock().iter().filter_map(|id| mine(id)));
+        let kitchen = alloc_kitchen_id(&adjectives, &dishes, |slug| taken.contains(slug));
+        recur_domain::new_workspace_id(project_id, &kitchen)
+            .unwrap_or_else(|e| panic!("no randomness for a workspace id: {e}"))
     }
 
     /// Slugs already claimed by a worktree workspace on the same checkout

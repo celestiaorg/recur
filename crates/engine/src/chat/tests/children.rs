@@ -605,6 +605,8 @@ async fn a_child_is_not_settled_while_ask_user_is_pending() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn removing_a_parent_removes_its_children() {
     let fx = Fx::new(Some(child_runner("Done.").provider()));
+    // A report would be a turn of the parent.
+    fx.eng().set_fan_out_poll(Duration::from_secs(3600));
     let caller = parent(&fx).await;
     let child = spawn_child(&fx, &caller, "Orphan check").await;
     fx.eng().remove_workspace(&caller.id).await.unwrap();
@@ -762,6 +764,8 @@ async fn removing_a_child_stamps_closed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn deleting_a_parent_removes_its_children() {
     let fx = Fx::new(Some(child_runner("Done.").provider()));
+    // A report would be a turn of the parent.
+    fx.eng().set_fan_out_poll(Duration::from_secs(3600));
     let caller = parent(&fx).await;
     let child = spawn_child(&fx, &caller, "Orphan delete").await;
     fx.eng().delete_workspace(&caller.id).await.unwrap();

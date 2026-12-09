@@ -7,7 +7,8 @@ use recur_domain::{
     Workspace,
 };
 
-use super::rt::rt;
+use super::project_install::{branch_ref, is_oid};
+use super::rt::{own_pr, rt};
 use super::{AppServices, err};
 use crate::api::PrsService;
 use crate::{Error, Result};
@@ -97,7 +98,7 @@ impl PrsService for AppServices {
         start_line: i64,
         finding_id: &str,
     ) -> Result<PrComment> {
-        rt!(self, pr_id, file, line, body, start_line, finding_id => |s| {
+        own_pr!(self[pr_id], pr_id, file, line, body, start_line, finding_id => |s| {
             if s.conversation_locked(&pr_id) && !body.trim().is_empty() {
                 return Err(Error::new("this pull request is closed"));
             }
@@ -113,7 +114,7 @@ impl PrsService for AppServices {
     }
 
     async fn close_pr(&self, pr_id: &str) -> Result<Pr> {
-        rt!(self, pr_id => |s| {
+        own_pr!(self[pr_id], pr_id => |s| {
             let (p, ok) = s.engine.close_pr(&pr_id).await;
             if !ok {
                 if p.id.is_empty() {
@@ -130,7 +131,7 @@ impl PrsService for AppServices {
     }
 
     async fn delete_pr_comment(&self, pr_id: &str, comment_id: &str) -> Result<Pr> {
-        rt!(self, pr_id, comment_id => |s| {
+        own_pr!(self[pr_id], pr_id, comment_id => |s| {
             let (p, ok) = s.engine.delete_pr_comment(&pr_id, &comment_id).await;
             if !ok {
                 return Err(s.pr_failed(&pr_id, "could not delete the comment"));
@@ -177,7 +178,7 @@ impl PrsService for AppServices {
     }
 
     async fn merge_pr(&self, pr_id: &str, method: &str) -> Result<Pr> {
-        rt!(self, pr_id, method => |s| {
+        own_pr!(self[pr_id], pr_id, method => |s| {
             if s.store().pr(&pr_id).is_none() {
                 return Err(pr_not_found(&pr_id));
             }
@@ -185,6 +186,22 @@ impl PrsService for AppServices {
                 .merge_pr(&pr_id, &MergeMethod::from(method))
                 .await
                 .map_err(|note| Error::new(note_text(&note)))
+        })
+    }
+
+    async fn open_branch_pr(
+        &self,
+        project_id: &str,
+        workspace: &Workspace,
+        tip: &str,
+        force: bool,
+    ) -> Result<String> {
+        branch_ref(&workspace.branch)?;
+        if !is_oid(tip) {
+            return Err(Error::new("not a commit"));
+        }
+        rt!(self, project_id, workspace, tip, force => |s| {
+            s.engine.open_branch_pr(&project_id, workspace, &tip, force).await.map_err(err)
         })
     }
 
@@ -198,7 +215,7 @@ impl PrsService for AppServices {
         comment_id: &str,
         body: &str,
     ) -> Result<PrComment> {
-        rt!(self, pr_id, comment_id, body => |s| {
+        own_pr!(self[pr_id], pr_id, comment_id, body => |s| {
             if s.conversation_locked(&pr_id) {
                 return Err(Error::new("this pull request is closed"));
             }
@@ -219,7 +236,7 @@ impl PrsService for AppServices {
     }
 
     async fn send_back_to_loop(&self, pr_id: &str, comments: &[String]) -> Result<Pr> {
-        rt!(self, pr_id, comments => |s| {
+        own_pr!(self[pr_id], pr_id, comments => |s| {
             let (p, ok) = s.engine.send_back_to_loop(&pr_id, &comments).await;
             if !ok {
                 return Err(Error::new(
@@ -231,7 +248,7 @@ impl PrsService for AppServices {
     }
 
     async fn set_pr_draft(&self, pr_id: &str, draft: bool) -> Result<Pr> {
-        rt!(self, pr_id, draft => |s| {
+        own_pr!(self[pr_id], pr_id, draft => |s| {
             let (p, ok) = s.engine.set_pr_draft(&pr_id, draft).await;
             if !ok {
                 if p.id.is_empty() {
@@ -253,7 +270,7 @@ impl PrsService for AppServices {
         thread_id: &str,
         resolved: bool,
     ) -> Result<Pr> {
-        rt!(self, pr_id, thread_id, resolved => |s| {
+        own_pr!(self[pr_id], pr_id, thread_id, resolved => |s| {
             let (p, ok) = s.engine.set_pr_thread_resolved(&pr_id, &thread_id, resolved).await;
             if !ok {
                 return Err(s.pr_failed(&pr_id, "could not update the conversation"));
@@ -263,7 +280,7 @@ impl PrsService for AppServices {
     }
 
     async fn submit_review(&self, pr_id: &str, kind: &str, body: &str) -> Result<Pr> {
-        rt!(self, pr_id, kind, body => |s| {
+        own_pr!(self[pr_id], pr_id, kind, body => |s| {
             if s.conversation_locked(&pr_id) {
                 return Err(Error::new("this pull request is closed"));
             }
@@ -285,7 +302,7 @@ impl PrsService for AppServices {
         comment_id: &str,
         content: &str,
     ) -> Result<Pr> {
-        rt!(self, pr_id, comment_id, content => |s| {
+        own_pr!(self[pr_id], pr_id, comment_id, content => |s| {
             let (p, ok) = s
                 .engine
                 .toggle_pr_comment_reaction(&pr_id, &comment_id, &content)
@@ -303,7 +320,7 @@ impl PrsService for AppServices {
         comment_id: &str,
         body: &str,
     ) -> Result<PrComment> {
-        rt!(self, pr_id, comment_id, body => |s| {
+        own_pr!(self[pr_id], pr_id, comment_id, body => |s| {
             let (c, ok) = s.engine.update_pr_comment(&pr_id, &comment_id, &body).await;
             if !ok {
                 return Err(s.pr_failed(&pr_id, "could not update the comment"));
@@ -313,7 +330,7 @@ impl PrsService for AppServices {
     }
 
     async fn update_pr_details(&self, pr_id: &str, title: &str, body: &str) -> Result<Pr> {
-        rt!(self, pr_id, title, body => |s| {
+        own_pr!(self[pr_id], pr_id, title, body => |s| {
             let (p, ok) = s.engine.update_pr_details(&pr_id, &title, &body).await;
             if !ok {
                 return Err(s.pr_failed(&pr_id, "could not update the pull request"));
@@ -323,7 +340,7 @@ impl PrsService for AppServices {
     }
 
     async fn update_with_base(&self, pr_id: &str, method: &str) -> Result<UpdateWorkspaceResult> {
-        rt!(self, pr_id, method => |s| s.engine.update_pr_with_base(&pr_id, &method).await.map_err(err))
+        own_pr!(self[pr_id], pr_id, method => |s| s.engine.update_pr_with_base(&pr_id, &method).await.map_err(err))
     }
 }
 

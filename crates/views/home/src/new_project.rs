@@ -1,15 +1,17 @@
 //! The quick-create project modal (`newProjectOpen`). Picks a repository
 //! (typed or through the folder dialog), names it after the folder until the user renames
 //! it, suggests and lists its branches, and adds it; reopens New workspace afterwards when it
-//! was opened from there.
+//! was opened from there. On another machine the folder is picked there, or cloned there from a
+//! URL.
 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, PathPromptOptions, Render,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, PathPromptOptions, Render, ScrollHandle,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
-use recur_domain::{BranchChoice, Project};
+use recur_domain::{BranchChoice, MACHINE_SEP, Project, machine_of};
+use recur_services::api::DirListing;
 use recur_ui::field::{Field, FieldEvent, FieldOpts};
 use recur_ui::fonts::weight;
 use recur_ui::guard::Guarded;
@@ -31,8 +33,13 @@ use crate::dialog::{cycle, window_keys};
 /// A Tab stop of the dialog, in DOM order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stop {
+    Machine,
+    Source,
+    Url,
     Path,
     Browse,
+    Dirs,
+    Hidden,
     Name,
     Branch,
     Group,
@@ -48,12 +55,31 @@ pub fn base_name(path: &str) -> String {
         .to_string()
 }
 
+#[derive(Default)]
+struct Dirs {
+    list: DirListing,
+    /// The row arrow keys are on; 0 is the parent folder.
+    at: usize,
+    loading: bool,
+    error: String,
+}
+
 pub struct NewProjectModal {
     vcx: ViewContext,
     focus: FocusHandle,
     open: bool,
     path: Field,
     name: Field,
+    /// The other machine it is on, "" for this one.
+    machine: String,
+    /// Clone `url` into the folder at `path` instead of adding that folder.
+    clone: bool,
+    url: Field,
+    /// The folders shown to pick one of, while they are.
+    dirs: Option<Dirs>,
+    dirs_load: Option<Task<()>>,
+    hidden: bool,
+    error: String,
     base_branch: String,
     group_id: String,
     suggested_for: String,
@@ -63,6 +89,11 @@ pub struct NewProjectModal {
     auto_name: String,
     branch: Entity<Select>,
     group: Entity<Select>,
+    on: Entity<Select>,
+    source_focus: FocusHandle,
+    dirs_focus: FocusHandle,
+    dirs_scroll: ScrollHandle,
+    hidden_focus: FocusHandle,
     browse_focus: FocusHandle,
     go_focus: FocusHandle,
     /// The control Tab last moved to (`.kb-focus`), cleared by a pointer press.
@@ -94,8 +125,22 @@ impl NewProjectModal {
                 .label("Project group")
                 .trigger_icon(IconName::Folder)
         });
+        let on = cx.new(|cx| {
+            Select::new(Vec::new(), window, cx)
+                .label("Machine")
+                .trigger_icon(IconName::Monitor)
+        });
         let subs = vec![
             window_keys(cx, Self::on_key),
+            cx.guarded_subscribe_in(&on, window, |this, _, ev: &SelectEvent, window, cx| {
+                if let SelectEvent::Change(v) = ev {
+                    let keep = v.to_string();
+                    this.reset(window, cx);
+                    this.machine = keep;
+                    this.effects(cx);
+                    cx.notify();
+                }
+            }),
             cx.observe_state_in(&vcx.state, Topics::ALL, window, |this, _, window, cx| {
                 this.sync(window, cx)
             }),
@@ -126,7 +171,26 @@ impl NewProjectModal {
             window,
             cx,
         );
+        let url = Field::new(
+            "url".into(),
+            FieldOpts::default(),
+            Self::field_event,
+            window,
+            cx,
+        );
         NewProjectModal {
+            machine: String::new(),
+            clone: false,
+            url,
+            dirs: None,
+            dirs_load: None,
+            hidden: false,
+            error: String::new(),
+            on,
+            source_focus: cx.focus_handle().tab_stop(true),
+            dirs_focus: cx.focus_handle().tab_stop(true),
+            dirs_scroll: ScrollHandle::new(),
+            hidden_focus: cx.focus_handle().tab_stop(true),
             vcx: vcx.clone(),
             focus: cx.focus_handle(),
             open: false,
@@ -180,6 +244,12 @@ impl NewProjectModal {
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.path.set("", window, cx);
         self.name.set("", window, cx);
+        self.url.set("", window, cx);
+        self.machine.clear();
+        self.clone = false;
+        self.dirs = None;
+        self.dirs_load = None;
+        self.error.clear();
         self.base_branch.clear();
         self.group_id.clear();
         self.suggested_for.clear();
@@ -206,7 +276,101 @@ impl NewProjectModal {
     }
 
     pub fn can_save(&self, cx: &App) -> bool {
-        !self.path.value(cx).trim().is_empty() && !self.saving
+        !self.path.value(cx).trim().is_empty()
+            && !self.saving
+            && !(self.clone && self.url.value(cx).trim().is_empty())
+            && self.offline(cx).is_none()
+    }
+
+    /// An id of the chosen machine, which names only it.
+    fn place(&self) -> String {
+        match self.machine.as_str() {
+            "" => String::new(),
+            key => format!("{key}{MACHINE_SEP}"),
+        }
+    }
+
+    fn offline(&self, cx: &App) -> Option<String> {
+        self.vcx.state.read(cx).offline_reason(&self.place())
+    }
+
+    // ---- the folder picker ----
+
+    /// Shows the folders of `path` on the chosen machine ("" is the home folder there) and
+    /// takes it as the folder.
+    fn open_dir(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let services = match self.vcx.services.on(&self.place()) {
+            Ok(s) => s,
+            Err(e) => {
+                self.error = e.message;
+                cx.notify();
+                return;
+            }
+        };
+        self.dirs.get_or_insert_default().loading = true;
+        let hidden = self.hidden;
+        self.dirs_load = Some(cx.spawn_in(window, async move |this, cx| {
+            let r = services.projects.list_directories(&path, hidden).await;
+            let _ = this.update_in(cx, |m, window, cx| {
+                let Some(d) = m.dirs.as_mut() else { return };
+                d.loading = false;
+                d.error.clear();
+                match r {
+                    Ok(list) => {
+                        d.at = usize::from(list.parent.is_empty());
+                        let at = list.path.clone();
+                        d.list = list;
+                        m.dirs_scroll.set_offset(Default::default());
+                        m.apply_repo_path(&at, window, cx);
+                        m.effects(cx);
+                    }
+                    Err(e) => d.error = e.message,
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The folder row `at` opens: the parent first.
+    fn dir_at(&self, at: usize) -> Option<String> {
+        let d = self.dirs.as_ref()?;
+        match at {
+            0 => Some(d.list.parent.clone()).filter(|p| !p.is_empty()),
+            i => d.list.dirs.get(i - 1).map(|e| e.path.clone()),
+        }
+    }
+
+    fn dirs_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(d) = self.dirs.as_mut() else {
+            return false;
+        };
+        match key {
+            "down" => d.at = (d.at + 1).min(d.list.dirs.len()),
+            "up" => {
+                d.at =
+                    d.at.saturating_sub(1)
+                        .max(usize::from(d.list.parent.is_empty()))
+            }
+            "enter" | "right" => {
+                let at = d.at;
+                if let Some(p) = self.dir_at(at) {
+                    self.open_dir(p, window, cx);
+                }
+                return true;
+            }
+            "left" | "backspace" => {
+                if let Some(p) = self.dir_at(0) {
+                    self.open_dir(p, window, cx);
+                }
+                return true;
+            }
+            _ => return false,
+        }
+        let row = d.at - usize::from(d.list.parent.is_empty()).min(d.at);
+        self.dirs_scroll.scroll_to_item(row);
+        cx.notify();
+        true
     }
 
     fn field_event(
@@ -220,6 +384,7 @@ impl NewProjectModal {
             cx.notify();
             return;
         }
+        self.error.clear();
         if key == "path" {
             let v = self.path.value(cx);
             self.apply_repo_path(&v, window, cx);
@@ -234,6 +399,9 @@ impl NewProjectModal {
             self.path.set(path, window, cx);
         }
         self.suggested_for.clear();
+        if self.clone {
+            return;
+        }
         let base = base_name(path);
         let name = self.name.value(cx);
         if name.trim().is_empty() || name == self.auto_name {
@@ -248,8 +416,13 @@ impl NewProjectModal {
         if !self.open {
             return;
         }
-        let path = self.path.value(cx).trim().to_string();
-        let services = self.vcx.services.clone();
+        let path = match self.clone {
+            true => String::new(),
+            false => self.path.value(cx).trim().to_string(),
+        };
+        let Ok(services) = self.vcx.services.on(&self.place()) else {
+            return;
+        };
         let want = (!path.is_empty() && path != self.suggested_for).then(|| path.clone());
         if want != self.suggest_key {
             self.suggest_key = want.clone();
@@ -311,6 +484,18 @@ impl NewProjectModal {
         if self.picking {
             return;
         }
+        if !self.machine.is_empty() {
+            match self.dirs.take() {
+                Some(_) => cx.notify(),
+                None => {
+                    let path = self.path.value(cx).trim().to_string();
+                    self.open_dir(path, window, cx);
+                    let h = self.dirs_focus.clone();
+                    window.defer(cx, move |window, cx| window.focus(&h, cx));
+                }
+            }
+            return;
+        }
         self.picking = true;
         cx.notify();
         let rx = cx.prompt_for_paths(PathPromptOptions {
@@ -344,13 +529,19 @@ impl NewProjectModal {
         self.saving = true;
         cx.notify();
         let path = self.path.value(cx).trim().to_string();
+        let url = self.url.value(cx).trim().to_string();
         let name = self.name.value(cx).trim().to_string();
-        let label = if name.is_empty() {
-            base_name(&path)
-        } else {
-            name
+        let label = match (name.is_empty(), self.clone) {
+            (false, _) => name,
+            (true, false) => base_name(&path),
+            (true, true) => base_name(url.trim_end_matches(".git")),
         };
-        let project = Project {
+        self.error.clear();
+        let host = self.vcx.services.on(&self.place());
+        let clone = self.clone.then(|| (url, path.clone()));
+        let mut project = Project {
+            // Names the machine it is added to.
+            id: self.place(),
             name: label.clone(),
             repo_path: path,
             base_branch: self.base_branch.trim().to_string(),
@@ -361,6 +552,22 @@ impl NewProjectModal {
         let services = self.vcx.services.clone();
         let state = self.vcx.state.clone();
         cx.spawn(async move |this, cx| {
+            let cloned = async {
+                if let Some((url, parent)) = &clone {
+                    let at = host?.projects.clone_repository(url, parent).await?;
+                    project.repo_path = at;
+                }
+                Ok::<_, recur_services::Error>(())
+            }
+            .await;
+            if let Err(e) = cloned {
+                let _ = this.update(cx, |m, cx| {
+                    m.error = e.message;
+                    m.saving = false;
+                    cx.notify();
+                });
+                return;
+            }
             let saved = call(
                 cx,
                 services.projects.add_project(&project),
@@ -388,11 +595,25 @@ impl NewProjectModal {
     }
 
     fn stops(&self, cx: &App) -> Vec<Stop> {
-        let mut v = vec![Stop::Path, Stop::Browse, Stop::Name];
+        let mut v = Vec::new();
+        if !self.vcx.state.read(cx).machines.is_empty() {
+            v.push(Stop::Machine);
+        }
+        if !self.machine.is_empty() {
+            v.push(Stop::Source);
+        }
+        if self.clone {
+            v.push(Stop::Url);
+        }
+        v.extend([Stop::Path, Stop::Browse]);
+        if self.dirs.is_some() {
+            v.extend([Stop::Dirs, Stop::Hidden]);
+        }
+        v.push(Stop::Name);
         if !self.choices.is_empty() {
             v.push(Stop::Branch);
         }
-        if !self.vcx.state.read(cx).project_groups.is_empty() {
+        if self.has_groups(cx) {
             v.push(Stop::Group);
         }
         if self.can_save(cx) {
@@ -401,8 +622,19 @@ impl NewProjectModal {
         v
     }
 
+    /// This machine's groups; another's are not shown.
+    fn has_groups(&self, cx: &App) -> bool {
+        let groups = &self.vcx.state.read(cx).project_groups;
+        self.machine.is_empty() && groups.iter().any(|g| machine_of(&g.id).is_none())
+    }
+
     fn handle(&self, s: Stop, cx: &App) -> FocusHandle {
         match s {
+            Stop::Machine => self.on.focus_handle(cx),
+            Stop::Source => self.source_focus.clone(),
+            Stop::Url => gpui_kit::Focusable::focus_handle(self.url.input.read(cx), cx),
+            Stop::Dirs => self.dirs_focus.clone(),
+            Stop::Hidden => self.hidden_focus.clone(),
             Stop::Path => gpui_kit::Focusable::focus_handle(self.path.input.read(cx), cx),
             Stop::Name => gpui_kit::Focusable::focus_handle(self.name.input.read(cx), cx),
             Stop::Browse => self.browse_focus.clone(),
@@ -429,11 +661,30 @@ impl NewProjectModal {
             if let Some(i) = cycle(stops.len(), at, m.shift) {
                 let s = stops[i];
                 // `.kb-focus` rings only pickers and the submit button.
-                self.kb = matches!(s, Stop::Branch | Stop::Group | Stop::Go).then_some(s);
+                self.kb = matches!(
+                    s,
+                    Stop::Machine
+                        | Stop::Source
+                        | Stop::Dirs
+                        | Stop::Hidden
+                        | Stop::Branch
+                        | Stop::Group
+                        | Stop::Go
+                )
+                .then_some(s);
                 let h = self.handle(s, cx);
                 window.focus(&h, cx);
                 cx.notify();
             }
+            return;
+        }
+        if self.dirs_focus.is_focused(window) && !m.modified() && self.dirs_key(key, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.source_focus.is_focused(window) && matches!(key, "left" | "right") {
+            cx.stop_propagation();
+            self.set_clone(key == "right", cx);
             return;
         }
         if key == "enter" && (m.platform || m.control) {
@@ -442,16 +693,171 @@ impl NewProjectModal {
             return;
         }
         if key == "escape" {
-            if self.branch.read(cx).is_open() || self.group.read(cx).is_open() {
+            let menus = [&self.on, &self.branch, &self.group];
+            if menus.iter().any(|s| s.read(cx).is_open()) {
                 return;
             }
             cx.stop_propagation();
+            if self.dirs.take().is_some() {
+                window.focus(&self.browse_focus, cx);
+                cx.notify();
+                return;
+            }
             self.close(cx);
         }
     }
 }
 
 impl NewProjectModal {
+    fn set_clone(&mut self, clone: bool, cx: &mut Context<Self>) {
+        if self.clone != clone && !self.saving {
+            self.clone = clone;
+            self.error.clear();
+            self.suggested_for.clear();
+            self.effects(cx);
+            cx.notify();
+        }
+    }
+
+    /// Existing folder or Clone.
+    fn source_row(&self, ring: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = Theme::of(cx).tokens;
+        let mut row = recur_ui::set::seg(cx)
+            .id("np-source")
+            .relative()
+            .track_focus(&self.source_focus)
+            .role(gpui_kit::accesskit::Role::RadioGroup)
+            .aria_label("Where the project comes from")
+            .when(ring, |d| d.child(outline(2., 2., 6., 0., t.amber)));
+        for (clone, label) in [(false, "Existing folder"), (true, "Clone from a URL")] {
+            let on = self.clone == clone;
+            row = row.child(
+                recur_ui::set::seg_btn(label, label, on, false, 11., cx)
+                    .debug_selector(move || {
+                        format!("np-source:{label}{}", if on { ":on" } else { "" })
+                    })
+                    .on_click(
+                        cx.guarded_listener(move |m: &mut Self, _, _, cx| m.set_clone(clone, cx)),
+                    ),
+            );
+        }
+        div().flex().child(row).into_any_element()
+    }
+
+    /// The folders of the chosen machine, under the path field.
+    fn dirs_list(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let d = self.dirs.as_ref()?;
+        let t = Theme::of(cx).tokens;
+        let row = |i: usize, name: String, glyph: IconName, cx: &mut Context<Self>| {
+            let on = d.at == i;
+            let sel = format!("np-dir:{name}");
+            div()
+                .id(("np-dir", i))
+                .debug_selector(move || sel.clone())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .h(px(26.))
+                .px(px(10.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(gpui_kit::Hsla::from(t.pane_2)))
+                .hover(move |s| s.bg(gpui_kit::Hsla::from(t.pane_2)))
+                .on_click(cx.guarded_listener(move |m: &mut Self, _, window, cx| {
+                    if let Some(p) = m.dir_at(i) {
+                        m.open_dir(p, window, cx);
+                    }
+                }))
+                .child(icon(glyph).size(px(13.)).color(t.faint))
+                .child(text(name).size(12.5).leading(1.3).color(t.text).truncate())
+                .into_any_element()
+        };
+        let mut rows = Vec::new();
+        if !d.list.parent.is_empty() {
+            rows.push(row(0, "..".into(), IconName::Folder, cx));
+        }
+        for (i, e) in d.list.dirs.iter().enumerate() {
+            let glyph = if e.repo {
+                IconName::GitBranch
+            } else {
+                IconName::Folder
+            };
+            rows.push(row(i + 1, e.name.clone(), glyph, cx));
+        }
+        let note = if !d.error.is_empty() {
+            Some((d.error.clone(), t.coral))
+        } else if d.loading {
+            Some(("Loading…".to_owned(), t.faint))
+        } else if d.list.dirs.is_empty() {
+            Some(("No folders here".to_owned(), t.faint))
+        } else if d.list.truncated {
+            Some(("There are more: type the path instead".to_owned(), t.faint))
+        } else {
+            None
+        };
+        let (dirs_ring, hidden_ring) = (
+            self.kb == Some(Stop::Dirs) && self.dirs_focus.is_focused(window),
+            self.kb == Some(Stop::Hidden) && self.hidden_focus.is_focused(window),
+        );
+        let hidden = self.hidden;
+        Some(
+            recur_ui::style::card(t.pane, t.line, 6.)
+                .relative()
+                .flex()
+                .flex_col()
+                .debug_selector(|| "np-dirs".into())
+                .child(
+                    div()
+                        .id("np-dirs")
+                        .track_focus(&self.dirs_focus)
+                        .role(gpui_kit::accesskit::Role::ListBox)
+                        .aria_label("Folders")
+                        .max_h(px(190.))
+                        .flex()
+                        .flex_col()
+                        .py(px(4.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.dirs_scroll)
+                        .children(rows),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .border_t(px(1.))
+                        .border_color(gpui_kit::Hsla::from(t.line_soft))
+                        .child(div().flex_1().min_w_0().when_some(note, |d, (note, c)| {
+                            d.child(text(note).size(11.5).leading(1.35).color(c))
+                        }))
+                        .child(text("Hidden folders").size(11.5).color(t.muted).nowrap())
+                        .child(
+                            recur_ui::set::tog(
+                                "np-hidden",
+                                "Show hidden folders",
+                                hidden,
+                                false,
+                                cx,
+                            )
+                            .track_focus(&self.hidden_focus)
+                            .when(hidden_ring, |d| d.child(outline(2., 2., 12., 1., t.amber)))
+                            .on_click(cx.guarded_listener(
+                                |m: &mut Self, _, window, cx| {
+                                    m.hidden = !m.hidden;
+                                    let at = m.dirs.as_ref().map(|d| d.list.path.clone());
+                                    m.open_dir(at.unwrap_or_default(), window, cx);
+                                },
+                            )),
+                        ),
+                )
+                .when(dirs_ring, |d| d.child(outline(2., 2., 6., 0., t.amber)))
+                .into_any_element(),
+        )
+    }
+
     fn render_view(
         &mut self,
         window: &mut Window,
@@ -465,6 +871,36 @@ impl NewProjectModal {
         self.name.flush(window, cx);
         recur_ui::style::style_text_input(&self.path.input, cx);
         recur_ui::style::style_text_input(&self.name.input, cx);
+        self.url.flush(window, cx);
+        recur_ui::style::style_text_input(&self.url.input, cx);
+        let state = self.vcx.state.read(cx);
+        let has_machines = !state.machines.is_empty();
+        let mut on_opts = vec![SelectOption::new("", "This machine")];
+        on_opts.extend(state.machines.iter().map(|m| {
+            let o = SelectOption::new(m.key.clone(), m.name.clone());
+            if m.connected() { o } else { o.hint("offline") }
+        }));
+        if !state.machines.iter().any(|m| m.key == self.machine) {
+            self.machine.clear();
+        }
+        let remote = !self.machine.is_empty();
+        let key = self.machine.clone();
+        self.on.update(cx, |s, cx| {
+            s.set_options(on_opts, cx);
+            if s.value() != &key {
+                s.set_value(key, cx);
+            }
+            let mut ts = s.trigger().clone();
+            ts.no_outline = true;
+            if s.trigger() != &ts {
+                s.set_trigger_style(ts, cx);
+            }
+        });
+        let ring = |this: &Self, s: Stop, cx: &App| {
+            this.kb == Some(s) && this.handle(s, cx).is_focused(window)
+        };
+        let on_ring = ring(self, Stop::Machine, cx);
+        let source_ring = ring(self, Stop::Source, cx);
         let options: Vec<SelectOption> = self
             .choices
             .iter()
@@ -492,11 +928,12 @@ impl NewProjectModal {
             s.set_options(options.clone(), cx);
         });
         let groups = &self.vcx.state.read(cx).project_groups;
-        let has_groups = !groups.is_empty();
+        let has_groups = self.has_groups(cx);
         let mut group_opts = vec![SelectOption::new("", "Ungrouped")];
         group_opts.extend(
             groups
                 .iter()
+                .filter(|g| machine_of(&g.id).is_none())
                 .map(|g| SelectOption::new(g.id.clone(), g.name.clone())),
         );
         if !groups.iter().any(|g| g.id == self.group_id) {
@@ -529,7 +966,11 @@ impl NewProjectModal {
             .h_auto()
             .track_focus(&self.browse_focus)
             .debug_selector(|| "np-browse".into())
-            .aria_label("Browse for repository")
+            .aria_label(if remote {
+                "Browse folders on that machine"
+            } else {
+                "Browse for repository"
+            })
             .when(!picking, |d| {
                 d.on_click(cx.guarded_listener(|m, _, window, cx| m.pick_repo(window, cx)))
             })
@@ -544,7 +985,11 @@ impl NewProjectModal {
             .flex_col()
             .gap(px(6.))
             .min_w_0()
-            .child(lbl("Repository"))
+            .child(lbl(if self.clone {
+                "Into folder"
+            } else {
+                "Repository"
+            }))
             .child(
                 div()
                     .flex()
@@ -566,7 +1011,8 @@ impl NewProjectModal {
                             )),
                     )
                     .child(browse),
-            );
+            )
+            .children(self.dirs_list(window, cx));
         let name_row = div()
             .flex()
             .flex_col()
@@ -592,6 +1038,45 @@ impl NewProjectModal {
             .pt(px(10.))
             .px(px(16.))
             .pb(px(4.))
+            .when(has_machines, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .child(lbl("Machine"))
+                        .child(
+                            div()
+                                .relative()
+                                .child(self.on.clone())
+                                .when(on_ring, |d| d.child(outline(2., 2., 6., 0., t.amber))),
+                        ),
+                )
+            })
+            .when(remote, |d| d.child(self.source_row(source_ring, cx)))
+            .when(self.clone, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .child(lbl("Repository URL"))
+                        .child(
+                            div()
+                                .flex()
+                                .debug_selector(|| "inp:Repository URL".into())
+                                .child(inp(
+                                    &self.url.input,
+                                    &"https://github.com/me/my-app".into(),
+                                    InpStyle::BASE,
+                                    window,
+                                    cx,
+                                )),
+                        ),
+                )
+            })
             .child(path_row)
             .child(name_row);
         if !options.is_empty() {
@@ -634,7 +1119,15 @@ impl NewProjectModal {
             .relative()
             .track_focus(&self.go_focus);
         go = if saving {
-            go.child(button_label("Creating…", 13., weight::SEMIBOLD))
+            go.child(button_label(
+                if self.clone {
+                    "Cloning…"
+                } else {
+                    "Creating…"
+                },
+                13.,
+                weight::SEMIBOLD,
+            ))
         } else {
             go.child(button_label("Create project", 13., weight::SEMIBOLD))
                 .child(recur_ui::kbd::kbd("⌘↵").size(12.).opacity(0.55))
@@ -690,6 +1183,26 @@ impl NewProjectModal {
             .debug_selector(|| "np-modal".into())
             .child(head)
             .child(body)
+            .when_some(
+                self.offline(cx)
+                    .or_else(|| Some(self.error.clone()).filter(|e| !e.is_empty())),
+                |d, why| {
+                    let sel = format!("np-error:{why}");
+                    d.child(
+                        div()
+                            .debug_selector(move || sel.clone())
+                            .px(px(16.))
+                            .pt(px(10.))
+                            .child(
+                                text(why)
+                                    .id("np-error")
+                                    .size(12.)
+                                    .leading(1.4)
+                                    .color(t.coral),
+                            ),
+                    )
+                },
+            )
             .child(foot);
         let width = 440f32.min(f32::from(window.viewport_size().width) - 32.);
         let panel = with_shadow(panel, &MODAL_SHADOW, 16.)

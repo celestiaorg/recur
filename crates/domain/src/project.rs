@@ -134,6 +134,14 @@ pub struct Project {
     pub enabled_mcp: Vec<String>,
     /// True when `repo_path` is inside a git work tree. Computed on read.
     pub is_git: bool,
+    /// Joins this project to another machine's that has the same one, whatever their remotes
+    /// are. Machine-local.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub link: String,
+    /// Projects of several machines with the same key are one project: `link`, else the
+    /// repository's remote without what differs per machine. Computed on read.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub join_key: String,
 }
 
 /// The settings-page scan of files matching CopyFiles globs. Files is

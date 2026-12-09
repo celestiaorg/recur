@@ -344,6 +344,11 @@ impl PermissionCard {
             }
             card = card.child(box_);
         }
+        let offline = self
+            .state
+            .read(cx)
+            .offline_reason(&self.request.workspace_id);
+        let off = offline.is_some();
         let btn = |key: &str, s: &'static str, kind: u8, cx: &mut Context<Self>| {
             // kind: 0 deny, 1 once, 2 go.
             let (fg, border, bg) = match kind {
@@ -375,11 +380,19 @@ impl PermissionCard {
                 .border_1()
                 .border_color(hsla(border))
                 .bg(hsla(bg))
-                .cursor_pointer()
+                .when(off, |d| d.opacity(0.45).cursor_not_allowed())
+                .when(!off, |d| d.cursor_pointer())
+                .debug_selector({
+                    let key = key.to_string();
+                    move || format!("perm-btn:{key}:{}", if off { "off" } else { "on" })
+                })
                 .child(
                     recur_ui::style::button_label(s, 11.5, if kind == 2 { 600. } else { 400. })
                         .color(fg),
                 );
+            if off {
+                return el;
+            }
             let el = match kind {
                 0 => el.hover(move |s| {
                     s.bg(hsla(t.coral))
@@ -403,6 +416,14 @@ impl PermissionCard {
             btn("once", "Allow once", 1, cx),
             btn("go", "Allow for this turn", 2, cx),
         );
+        if let Some(why) = offline {
+            card = card.child(
+                div()
+                    .mt(px(8.))
+                    .when(!compact, |d| d.px(px(16.)))
+                    .child(text(why).size(11.5).color(t.muted)),
+            );
+        }
         let acts = if compact {
             div()
                 .flex()

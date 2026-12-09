@@ -160,7 +160,10 @@ impl Engine {
         }
         if let Some(proj) = self.store.project(&l.project_id) {
             self.prune_checkpoints(&proj.repo_path, &l.id).await;
+            let saves = format!("{}{}/", recur_git::SAVE_REF_PREFIX, l.id);
+            let _ = recur_git::delete_checkpoints(&proj.repo_path, &saves).await;
         }
+        let _ = std::fs::remove_dir_all(self.outgoing_dir(&l.id));
         let _ = std::fs::remove_dir_all(self.data_dir.join("workspaces").join(&l.id));
     }
 
@@ -168,6 +171,7 @@ impl Engine {
     /// row is archived and the call returns before disk teardown, which runs
     /// in the background (inline once Shutdown began).
     pub async fn remove_workspace(&self, id: &str) -> Result<Workspace> {
+        self.check_owner(id)?;
         let mut l = self
             .store
             .workspace(id)
@@ -226,7 +230,7 @@ impl Engine {
             return Err(EngineError(format!("loop {id:?} not found")));
         };
         // Stop painting the worktree before files start vanishing.
-        self.unwatch_workspace(id);
+        self.unwatch_everywhere(id);
         self.publish_loop_updated(id, updated.state.clone(), &updated.phase, updated.iteration);
         // Archived rows drop out of AttentionCounts: push a fresh rollup.
         self.publish_attention(id, "", false);
@@ -479,6 +483,7 @@ impl Engine {
     /// and `workspace.deleted` fires before disk teardown runs in the
     /// background.
     pub async fn delete_workspace(&self, id: &str) -> Result<()> {
+        self.check_owner(id)?;
         let mut l = self
             .store
             .workspace(id)
@@ -509,7 +514,7 @@ impl Engine {
         }
         self.mcp.drop_workspace(id);
         // After the store delete so a failed delete keeps its watch.
-        self.unwatch_workspace(id);
+        self.unwatch_everywhere(id);
         self.bus
             .publish(EngineEvent::WorkspaceDeleted(WorkspaceRef::new(id)));
         self.publish_inbox_updated();
@@ -565,6 +570,11 @@ impl Engine {
 
     /// Stops the project's loops, then cascades the delete in the store.
     pub async fn delete_project(&self, id: &str) -> Result<()> {
+        for l in self.store.workspaces() {
+            if l.project_id == id && l.released.is_none() {
+                self.check_owner(&l.id)?;
+            }
+        }
         for l in self.store.workspaces() {
             if l.project_id == id {
                 self.stop(&l.id).await;

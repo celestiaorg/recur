@@ -118,7 +118,7 @@ fn friendly_codex_slug(id: &str) -> String {
     if s.is_empty() {
         return s;
     }
-    if s.len() >= 4 && s[..4].eq_ignore_ascii_case("gpt-") {
+    if s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("gpt-")) {
         s = format!("GPT-{}", &s[4..]);
     }
     if let Some(dash) = s.rfind('-')
@@ -203,6 +203,12 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn any_model_ref_has_a_label() {
+        assert_eq!(short_model_label("codex/gpt-9-max"), "GPT-9 Max");
+        assert_eq!(short_model_label("codex/ab\u{20ac}d"), "ab\u{20ac}d");
     }
 
     #[test]

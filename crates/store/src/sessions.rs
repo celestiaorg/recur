@@ -159,7 +159,7 @@ fn insert_session_tx(c: &Connection, s: &Session) -> Result<()> {
 /// Messages only this session still joins (message_content and
 /// session_message rows cascade), then the session (leftover join rows for
 /// forks and session_context cascade).
-fn delete_session_tx(c: &Connection, session_id: &str) -> Result<()> {
+pub(crate) fn delete_session_tx(c: &Connection, session_id: &str) -> Result<()> {
     c.execute(
         "
 		DELETE FROM message

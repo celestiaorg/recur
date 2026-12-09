@@ -5,13 +5,17 @@
 //!  1. Coalesce. A PTY hands back whatever the kernel has, which under `cat bigfile` is thousands
 //!     of small reads a second. Output is buffered and flushed on a ~8ms tick (or early once a
 //!     chunk is worth sending), so consumers see ~120 large chunks a second at worst.
-//!  2. Flow control. The client acks bytes once its emulator has parsed them; a session with too
-//!     many unacked bytes in flight stops reading its PTY, which back-pressures the shell. Blocking
-//!     the producer is what a real terminal does, and it keeps memory flat.
+//!  2. Flow control. Each viewer acks bytes once its emulator has parsed them; a session whose
+//!     slowest viewer has too many unacked bytes in flight stops reading its PTY, which
+//!     back-pressures the shell. Blocking the producer is what a real terminal does, and it keeps
+//!     memory flat. A viewer that stops acking for [`STALL_LIMIT`] while it blocks the session is
+//!     detached ([`Event::Detached`]); attaching again repaints from the replay.
 //!  3. Detach is not kill. Closing the dock or switching workspaces only detaches the client. The
 //!     shell keeps running, output lands in a bounded replay ring, and re-attaching repaints from
 //!     that ring. Sessions die when the user closes them or the app exits; the service layer
-//!     snapshots tab list, cwd and replay so the next launch can restore them.
+//!     snapshots tab list, cwd and replay so the next launch can restore them. With a PTY owner
+//!     ([`Manager::use_owner`], `recur-host`) they outlive this process instead, and the next
+//!     one takes them over.
 //!
 //! Background sessions ([`OpenOptions::background`]) run one command for an agent. They tee
 //! output to a log file, are never snapshotted or restored, and closing their tab only hides it.
@@ -20,8 +24,9 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::fd::{AsFd, AsRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
@@ -33,11 +38,12 @@ use filedescriptor::{FileDescriptor, Pipe};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::Signal;
 use parking_lot::{Condvar, Mutex};
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 
 use crate::cwd::process_cwd;
 use crate::osc7::Osc7Parser;
+use crate::owner;
 use crate::plain::tail_plain;
 use crate::process::{is_shell_foreground, kill_after_grace, signal_group, tree_groups};
 use crate::queries::QueryFilter;
@@ -51,8 +57,10 @@ const FLUSH_INTERVAL: Duration = Duration::from_millis(8);
 const MAX_PENDING: usize = 64 << 10;
 /// Ceiling on unacked bytes (queued + in flight) before a session stops reading its PTY.
 pub(crate) const HIGH_WATER: usize = 256 << 10;
+/// How long a viewer may hold the PTY over [`HIGH_WATER`] without acking before it is detached.
+pub const STALL_LIMIT: Duration = Duration::from_secs(5);
 /// Per-session replay ring: enough that a restart restore has useful scrollback.
-const REPLAY_CAP: usize = 1 << 20;
+pub(crate) const REPLAY_CAP: usize = 1 << 20;
 const MAX_EXITED_TOMBSTONES: usize = 4;
 const CWD_REFRESH_MIN: Duration = Duration::from_secs(2);
 const IDLE_POLL: Duration = Duration::from_millis(25);
@@ -69,11 +77,23 @@ const LOG_CAP: u64 = 20 << 20;
 pub const RESTORE_TRAILER: &[u8] =
     b"\x1b[?1049l\x1b[?1000;1002;1003;1004;1005;1006;1015;2004;1l\x1b>\x1b[0m\x1b[?25h\r\n";
 
+/// A client attached to a session. One viewer holds one attachment per session.
+pub type ViewerId = u64;
+
 /// Session lifecycle and output, published to the services layer (the former `term.*` events).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// `term.data`: one coalesced chunk of raw VT output for an attached client.
-    Data { id: String, data: Vec<u8> },
+    /// `term.data`: one coalesced chunk of raw VT output for one attached viewer.
+    Data {
+        id: String,
+        viewer: ViewerId,
+        /// Whether this viewer's emulator answers the chunk's terminal queries (the
+        /// longest-attached viewer does, so the shell gets one reply).
+        answer: bool,
+        data: Vec<u8>,
+    },
+    /// `term.detached`: the viewer stopped acking and was dropped; it may attach again.
+    Detached { id: String, viewer: ViewerId },
     /// `term.exit`: the shell died; the session stays listed as an exited tombstone.
     Exit {
         id: String,
@@ -93,6 +113,7 @@ impl Event {
     pub fn name(&self) -> &'static str {
         match self {
             Event::Data { .. } => "term.data",
+            Event::Detached { .. } => "term.detached",
             Event::Exit { .. } => "term.exit",
             Event::Busy { .. } => "term.busy",
             Event::Idle { .. } => "term.idle",
@@ -103,6 +124,7 @@ impl Event {
     pub fn session_id(&self) -> &str {
         match self {
             Event::Data { id, .. }
+            | Event::Detached { id, .. }
             | Event::Exit { id, .. }
             | Event::Busy { id, .. }
             | Event::Idle { id, .. }
@@ -213,6 +235,9 @@ struct Shared {
     emit: Emitter,
     on_dirty: Mutex<Option<DirtyHook>>,
     on_exit: Mutex<Option<ExitHook>>,
+    stall_limit: Mutex<Duration>,
+    owner: Mutex<Option<owner::Client>>,
+    memory: Mutex<crate::memory::Limits>,
 }
 
 #[derive(Default)]
@@ -231,7 +256,70 @@ impl Manager {
             emit: Arc::new(emit),
             on_dirty: Mutex::new(None),
             on_exit: Mutex::new(None),
+            stall_limit: Mutex::new(STALL_LIMIT),
+            owner: Mutex::new(None),
+            memory: Mutex::default(),
         }))
+    }
+
+    /// Spawns sessions through the PTY owner of `dir` ([`crate::owner`]), so they outlive this
+    /// process, and takes over the sessions it already has. `exe` is started as the owner
+    /// (`exe --pty-owner dir`) when none runs. On Linux each new session gets a scope with
+    /// `memory` as its limits, when set. Returns how many sessions were taken over.
+    pub fn use_owner(
+        &self,
+        dir: &Path,
+        exe: Option<PathBuf>,
+        memory: crate::memory::Limits,
+    ) -> usize {
+        let client = owner::Client::new(dir, exe);
+        *self.0.owner.lock() = Some(client.clone());
+        *self.0.memory.lock() = memory;
+        let listed = client.list().unwrap_or_else(|e| {
+            tracing::warn!("terminal: list the pty owner's terminals: {e}");
+            Vec::new()
+        });
+        let mut n = 0;
+        for l in listed {
+            if self.0.reg.lock().sessions.contains_key(&l.id) {
+                continue;
+            }
+            let Ok(meta) = serde_json::from_value::<Meta>(l.meta) else {
+                continue;
+            };
+            match client
+                .attach(&l.id)
+                .and_then(|a| self.adopt(l.id.clone(), meta, a))
+            {
+                Ok(()) => n += 1,
+                Err(e) => tracing::warn!("terminal: take over {}: {e}", l.id),
+            }
+        }
+        n
+    }
+
+    fn adopt(&self, id: String, meta: Meta, a: owner::Attached) -> std::io::Result<()> {
+        // Probes in the earlier output were answered then; a replay must not answer them again.
+        let (seen, _) = QueryFilter::new().process(&a.replay, false);
+        let mut replay = Ring::new(REPLAY_CAP);
+        replay.write(&seen);
+        let log = meta
+            .log_dir
+            .as_ref()
+            .and_then(|d| Log::append(&d.join(format!("{id}.log")), LOG_CAP).ok());
+        let cwd = meta.cwd.clone();
+        let pty = Pty {
+            pid: a.pid,
+            master: a.master,
+            source: Source::Owned(a.stream),
+        };
+        self.launch(id, meta, log, &cwd, replay, pty)?;
+        Ok(())
+    }
+
+    /// Replaces [`STALL_LIMIT`] for sessions opened from now on (tests).
+    pub fn set_stall_limit(&self, d: Duration) {
+        *self.0.stall_limit.lock() = d;
     }
 
     /// Registers a hook fired after `term.exit` with the session's final info and whether a
@@ -289,42 +377,15 @@ impl Manager {
             shell: shell.clone(),
             reason,
         };
-
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| start_err(e.to_string()))?;
         // A login shell (-l) is what Terminal.app and iTerm give you, so PATH, version managers
         // and shell functions are present instead of the GUI app's stunted launchd environment.
-        let mut cmd = CommandBuilder::new(&shell);
+        let mut argv = vec![shell.clone()];
         if opts.command.is_empty() {
-            cmd.arg("-l");
+            argv.push("-l".into());
         } else {
-            cmd.args(["-lc", &opts.command]);
+            argv.extend(["-lc".into(), opts.command.clone()]);
         }
-        cmd.cwd(cwd);
-        cmd.env_clear();
-        for kv in merge_env(pty_env(), extra_env) {
-            let (k, v) = split_env(&kv);
-            cmd.env(k, v);
-        }
-        let child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| start_err(e.to_string()))?;
-        drop(pair.slave);
-        let master = pair.master;
-        let raw = master
-            .as_raw_fd()
-            .ok_or_else(|| start_err("pty has no master fd".into()))?;
-        let reader = FileDescriptor::dup(&Raw(raw)).map_err(|e| start_err(e.to_string()))?;
-        let writer = FileDescriptor::dup(&Raw(raw)).map_err(|e| start_err(e.to_string()))?;
-        let stop = Pipe::new().map_err(|e| start_err(e.to_string()))?;
-
+        let env = merge_env(pty_env(), extra_env);
         let title = match (opts.title.trim(), opts.command.trim()) {
             ("", "") => basename(&shell),
             ("", c) => c.to_string(),
@@ -335,29 +396,125 @@ impl Manager {
             replay.write(&opts.replay);
             replay.write(RESTORE_TRAILER);
         }
+        let id = uuid::Uuid::now_v7().to_string();
+        let meta = Meta {
+            workspace_id: workspace_id.to_string(),
+            cwd: cwd.to_string(),
+            shell: shell.clone(),
+            title,
+            background: opts.background,
+            started_by: opts.started_by,
+            created_at: Utc::now().timestamp_nanos_opt().unwrap_or_default(),
+            log_dir: opts.log_dir,
+        };
+        let size = PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        let pty = match self.spawn_owned(&id, &argv, cwd, &env, size, &meta, &replay) {
+            Some(pty) => pty,
+            None => spawn_local(&argv, cwd, &env, size).map_err(start_err)?,
+        };
+        let log = meta
+            .log_dir
+            .as_ref()
+            .and_then(|d| Log::create(&d.join(format!("{id}.log")), LOG_CAP).ok());
+        self.launch(id, meta, log, cwd, replay, pty)
+            .map_err(|e| start_err(e.to_string()))
+    }
+
+    /// Spawns through the PTY owner when there is one; `None` spawns here instead.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_owned(
+        &self,
+        id: &str,
+        argv: &[String],
+        cwd: &str,
+        env: &[OsString],
+        size: PtySize,
+        meta: &Meta,
+        replay: &Ring,
+    ) -> Option<Pty> {
+        let client = self.0.owner.lock().clone()?;
+        let req = owner::Request {
+            id: id.to_string(),
+            argv: argv.to_vec(),
+            cwd: cwd.to_string(),
+            env: env
+                .iter()
+                .map(|kv| kv.to_string_lossy().into_owned())
+                .collect(),
+            cols: size.cols,
+            rows: size.rows,
+            meta: serde_json::to_value(meta).ok()?,
+            memory: *self.0.memory.lock(),
+            ..owner::Request::default()
+        };
+        match client.spawn(req, &replay.snapshot()) {
+            Ok(a) => Some({
+                static TOLD: std::sync::Once = std::sync::Once::new();
+                if !a.note.is_empty() {
+                    TOLD.call_once(|| {
+                        tracing::warn!("terminal: no memory cap per terminal: {}", a.note);
+                    });
+                }
+                Pty {
+                    pid: a.pid,
+                    master: a.master,
+                    source: Source::Owned(a.stream),
+                }
+            }),
+            Err(e) => {
+                tracing::warn!("terminal: pty owner: {e}; this terminal ends with recur-host");
+                None
+            }
+        }
+    }
+
+    fn launch(
+        &self,
+        id: String,
+        meta: Meta,
+        log: Option<Log>,
+        cwd: &str,
+        replay: Ring,
+        pty: Pty,
+    ) -> std::io::Result<Info> {
+        let writer = pty
+            .master
+            .as_ref()
+            .map(|m| m.try_clone())
+            .transpose()
+            .map_err(std::io::Error::other)?;
+        let conn = match &pty.source {
+            Source::Owned(s) => Some(s.try_clone()?),
+            Source::Local { .. } => None,
+        };
+        let stop = Pipe::new().map_err(std::io::Error::other)?;
         let (wake, wake_rx) = sync_channel(1);
         let (idle_kick, idle_rx) = sync_channel(1);
         let weak = Arc::downgrade(&self.0);
-        let ws = workspace_id.to_string();
-        let id = uuid::Uuid::now_v7().to_string();
-        let log = opts
-            .log_dir
-            .and_then(|d| Log::create(&d.join(format!("{id}.log")), LOG_CAP).ok());
+        let ws = meta.workspace_id.clone();
+        let created_at = DateTime::from_timestamp_nanos(meta.created_at);
         let session = Arc::new(Session {
             id,
-            workspace_id: workspace_id.to_string(),
-            shell: shell.clone(),
-            background: opts.background,
-            started_by: opts.started_by,
+            workspace_id: meta.workspace_id,
+            shell: meta.shell,
+            background: meta.background,
+            started_by: meta.started_by,
             log: Mutex::new(log),
-            created_at: Utc::now(),
-            pid: child.process_id().map_or(0, |p| p as i32),
-            master: Mutex::new(Some(master)),
-            writer: Mutex::new(Some(writer)),
+            created_at,
+            pid: pty.pid,
+            master: Mutex::new(pty.master),
+            writer: Mutex::new(writer),
+            conn: Mutex::new(conn),
             emit: self.0.emit.clone(),
             emit_mu: Mutex::new(()),
-            st: Mutex::new(State::new(cwd, title, replay)),
+            st: Mutex::new(State::new(cwd, meta.title, replay)),
             cond: Condvar::new(),
+            stall_limit: *self.0.stall_limit.lock(),
             wake,
             idle_kick,
             stop: Mutex::new(Some(stop.write)),
@@ -372,7 +529,7 @@ impl Manager {
         {
             let mut reg = self.0.reg.lock();
             reg.sessions.insert(session.id.clone(), session.clone());
-            let order = reg.order.entry(workspace_id.to_string()).or_default();
+            let order = reg.order.entry(session.workspace_id.clone()).or_default();
             if !order.contains(&session.id) {
                 order.push(session.id.clone());
             }
@@ -390,19 +547,19 @@ impl Manager {
             .ok();
         let s = session.clone();
         let shared = Arc::downgrade(&self.0);
+        let source = pty.source;
         std::thread::Builder::new()
             .name("term-read".into())
             .spawn(move || {
-                s.read_loop(reader, stop.read);
-                s.reap(child, &shared);
-            })
-            .map_err(|e| start_err(e.to_string()))?;
+                let (code, child) = s.read_loop(source, stop.read);
+                s.reap(child, code, &shared);
+            })?;
 
-        self.0.dirty(workspace_id);
+        self.0.dirty(&session.workspace_id);
         if session.background {
             (self.0.emit)(Event::Open {
                 id: session.id.clone(),
-                workspace_id: workspace_id.to_string(),
+                workspace_id: session.workspace_id.clone(),
             });
         }
         Ok(session.info())
@@ -412,6 +569,17 @@ impl Manager {
     /// sessions missing from the saved order follow by creation time.
     pub fn list(&self, workspace_id: &str) -> Vec<Info> {
         self.0.reg.lock().list(workspace_id)
+    }
+
+    /// The ports that programs of the workspace's sessions listen on. Blocks for as long as it
+    /// takes to look at the processes.
+    pub fn listeners(&self, workspace_id: &str) -> Vec<crate::ports::Listener> {
+        let live = self.list(workspace_id).into_iter().filter(|i| !i.exited);
+        let shells: Vec<(String, i32)> = live
+            .filter_map(|i| Some((self.get(&i.id).ok()?.pid, i.id)))
+            .map(|(pid, id)| (id, pid))
+            .collect();
+        crate::ports::listeners(&shells)
     }
 
     /// Persists a new tab-strip order. `ids` must be a permutation of the workspace's current
@@ -465,54 +633,57 @@ impl Manager {
             .ok_or_else(|| Error::NotFound(id.to_string()))
     }
 
-    /// Marks a client live (re-showing a hidden tab) and returns the raw VT replay to repaint from.
-    pub fn attach(&self, id: &str) -> Result<Vec<u8>, Error> {
+    /// Adds a viewer (re-showing a hidden tab) and returns the raw VT replay to repaint from.
+    /// Attaching again restarts the viewer's accounting: its screen is empty and owes nothing.
+    pub fn attach(&self, viewer: ViewerId, id: &str) -> Result<Vec<u8>, Error> {
         let s = self.get(id)?;
+        // Bytes pending for the other viewers are in this viewer's replay already.
+        let _guard = s.emit_mu.lock();
+        s.flush_locked(Some(viewer));
         let snap = {
             let mut st = s.st.lock();
-            st.attached = true;
+            st.viewers.retain(|v| v.id != viewer);
+            st.viewers.push(Viewer::new(viewer));
             st.hidden = false;
-            // A new client has an empty screen and owes nothing for what the last one saw.
-            st.outstanding = 0;
-            st.pending.clear();
             st.replay.snapshot()
         };
         s.cond.notify_all();
         Ok(snap)
     }
 
-    /// Stops streaming without touching the shell. Output continues into the replay ring and the
-    /// read loop is released from flow control: a detached session must never hold its PTY
-    /// blocked waiting for acks that aren't coming.
-    pub fn detach(&self, id: &str) -> Result<(), Error> {
+    /// Stops streaming to `viewer` without touching the shell. With nobody attached, output
+    /// continues into the replay ring and the read loop is released from flow control: a detached
+    /// session must never hold its PTY blocked waiting for acks that aren't coming.
+    pub fn detach(&self, viewer: ViewerId, id: &str) -> Result<(), Error> {
+        self.get(id)?.drop_viewers(|v| v == viewer);
+        Ok(())
+    }
+
+    /// Detaches `viewer` from every session.
+    pub fn detach_viewer(&self, viewer: ViewerId) {
+        let all: Vec<Arc<Session>> = self.0.reg.lock().sessions.values().cloned().collect();
+        for s in all {
+            s.drop_viewers(|v| v == viewer);
+        }
+    }
+
+    /// Reports that `viewer` parsed `n` more bytes, releasing flow control.
+    pub fn ack(&self, viewer: ViewerId, id: &str, n: usize) -> Result<(), Error> {
         let s = self.get(id)?;
-        {
-            let mut st = s.st.lock();
-            st.attached = false;
-            st.outstanding = 0;
-            st.pending.clear();
+        if let Some(v) = s.st.lock().viewers.iter_mut().find(|v| v.id == viewer) {
+            v.outstanding = v.outstanding.saturating_sub(n);
+            v.owing_since = Instant::now();
         }
         s.cond.notify_all();
         Ok(())
     }
 
-    /// Reports that the client parsed `n` more bytes, releasing flow control.
-    pub fn ack(&self, id: &str, n: usize) -> Result<(), Error> {
-        let s = self.get(id)?;
-        {
-            let mut st = s.st.lock();
-            st.outstanding = st.outstanding.saturating_sub(n);
-        }
-        s.cond.notify_all();
-        Ok(())
-    }
-
-    /// Detaches and hides a tab without touching its process. The dock uses it for background
+    /// Detaches every viewer and hides a tab without touching its process. The dock uses it for background
     /// sessions, which keep running until stopped.
     pub fn hide(&self, id: &str) -> Result<(), Error> {
         let s = self.get(id)?;
         s.st.lock().hidden = true;
-        self.detach(id)?;
+        s.drop_viewers(|_| true);
         self.0.reg.lock().remove_active(&s.workspace_id, id);
         self.0.dirty(&s.workspace_id);
         Ok(())
@@ -534,14 +705,16 @@ impl Manager {
         let master = master
             .as_ref()
             .ok_or_else(|| Error::Resize("pty is closed".into()))?;
-        master
-            .resize(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| Error::Resize(e.to_string()))
+        rustix::termios::tcsetwinsize(
+            master,
+            rustix::termios::Winsize {
+                ws_row: rows,
+                ws_col: cols,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )
+        .map_err(|e| Error::Resize(e.to_string()))
     }
 
     /// Records the live OSC / dock tab label so `@terminal` chips and `list_terminals` name a
@@ -659,6 +832,7 @@ impl Manager {
 
     /// Tears down every session. Called on app shutdown so quitting doesn't strand orphaned
     /// shells (and whatever they were running) behind it. Blocks for the kill grace period.
+    /// Sessions of the PTY owner are let go instead, running, for the next process to take over.
     pub fn close_all(&self) {
         let all: Vec<Arc<Session>> = {
             let mut reg = self.0.reg.lock();
@@ -666,7 +840,11 @@ impl Manager {
             reg.order.clear();
             reg.sessions.drain().map(|(_, s)| s).collect()
         };
-        let groups: Vec<i32> = all.iter().flat_map(|s| s.terminate()).collect();
+        let groups: Vec<i32> = all
+            .iter()
+            .filter(|s| !s.release())
+            .flat_map(|s| s.terminate())
+            .collect();
         kill_after_grace(&groups);
     }
 
@@ -788,6 +966,73 @@ fn permutation(live: &[Info], ids: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
+/// What the PTY owner keeps for a session, to take it over after a restart.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Meta {
+    workspace_id: String,
+    cwd: String,
+    shell: String,
+    title: String,
+    background: bool,
+    started_by: String,
+    /// Nanoseconds since the epoch.
+    created_at: i64,
+    log_dir: Option<PathBuf>,
+}
+
+/// A started PTY: the shell's pid, the master (`None` once it is gone) and where output comes from.
+struct Pty {
+    pid: i32,
+    master: Option<FileDescriptor>,
+    source: Source,
+}
+
+enum Source {
+    /// A PTY of this process.
+    Local {
+        reader: FileDescriptor,
+        child: Box<dyn Child + Send + Sync>,
+    },
+    /// The PTY owner's frames.
+    Owned(UnixStream),
+}
+
+impl Source {
+    fn fd(&self) -> BorrowedFd<'_> {
+        match self {
+            Source::Local { reader, .. } => reader.as_fd(),
+            Source::Owned(s) => s.as_fd(),
+        }
+    }
+}
+
+fn spawn_local(argv: &[String], cwd: &str, env: &[OsString], size: PtySize) -> Result<Pty, String> {
+    let pair = native_pty_system()
+        .openpty(size)
+        .map_err(|e| e.to_string())?;
+    let mut cmd = CommandBuilder::from_argv(argv.iter().map(OsString::from).collect());
+    cmd.cwd(cwd);
+    cmd.env_clear();
+    for kv in env {
+        let (k, v) = split_env(kv);
+        cmd.env(k, v);
+    }
+    let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+    drop(pair.slave);
+    let raw = pair
+        .master
+        .as_raw_fd()
+        .ok_or_else(|| "pty has no master fd".to_string())?;
+    let master = FileDescriptor::dup(&Raw(raw)).map_err(|e| e.to_string())?;
+    let reader = FileDescriptor::dup(&Raw(raw)).map_err(|e| e.to_string())?;
+    Ok(Pty {
+        pid: child.process_id().map_or(0, |p| p as i32),
+        master: Some(master),
+        source: Source::Local { reader, child },
+    })
+}
+
 /// One live PTY and the shell running inside it.
 struct Session {
     id: String,
@@ -798,16 +1043,19 @@ struct Session {
     log: Mutex<Option<Log>>,
     created_at: DateTime<Utc>,
     pid: i32,
-    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+    master: Mutex<Option<FileDescriptor>>,
     writer: Mutex<Option<FileDescriptor>>,
+    /// The PTY owner's connection, when the owner holds the PTY.
+    conn: Mutex<Option<UnixStream>>,
     emit: Emitter,
     /// Serialises "take the pending chunk, then publish it" so two concurrent flushes cannot
     /// deliver VT bytes out of order. Separate from `st` so an in-flight publish never blocks
     /// an ack.
     emit_mu: Mutex<()>,
     st: Mutex<State>,
-    /// Signalled when `outstanding` drops, or on detach/close.
+    /// Signalled on ack, attach, detach and close.
     cond: Condvar,
+    stall_limit: Duration,
     /// Nudges the flusher when pending is worth sending.
     wake: SyncSender<()>,
     /// Resets the idle watcher's backoff after a write or interrupt.
@@ -818,6 +1066,25 @@ struct Session {
     on_dirty: Box<dyn Fn() + Send + Sync>,
 }
 
+struct Viewer {
+    id: ViewerId,
+    /// Bytes read from the PTY that the viewer has not acked, counted at ingest rather than at
+    /// flush so the pending buffer is inside the budget.
+    outstanding: usize,
+    /// The last ack, or when the viewer began owing bytes.
+    owing_since: Instant,
+}
+
+impl Viewer {
+    fn new(id: ViewerId) -> Self {
+        Self {
+            id,
+            outstanding: 0,
+            owing_since: Instant::now(),
+        }
+    }
+}
+
 struct State {
     cwd: String,
     /// OSC 7 reported the cwd; skip lsof while this holds.
@@ -825,15 +1092,16 @@ struct State {
     cwd_checked_at: Option<Instant>,
     /// OSC / dock tab label; empty means basename(shell).
     title: String,
-    attached: bool,
-    /// Bytes read from the PTY that the client has not acked, counted at ingest rather than at
-    /// flush so the pending buffer is inside the budget.
-    outstanding: usize,
+    /// Attached viewers, longest first.
+    viewers: Vec<Viewer>,
+    /// Output every viewer is still owed a flush of.
     pending: Vec<u8>,
     replay: Ring,
     closed: bool,
     /// `terminate` ended the session (Stop, removal, quit), not the process itself.
     stopped: bool,
+    /// Let go to the PTY owner, still running: no exit to report.
+    released: bool,
     hidden: bool,
     exited: bool,
     exited_at: Option<Instant>,
@@ -847,12 +1115,12 @@ impl State {
             cwd_from_osc: false,
             cwd_checked_at: None,
             title,
-            attached: false,
-            outstanding: 0,
+            viewers: Vec::new(),
             pending: Vec::new(),
             replay,
             closed: false,
             stopped: false,
+            released: false,
             hidden: false,
             exited: false,
             exited_at: None,
@@ -913,7 +1181,10 @@ impl Session {
         }
         // Holding the lock pins the fd against a concurrent release in reap/terminate.
         let master = self.master.lock();
-        master.as_ref()?.process_group_leader().filter(|&p| p > 1)
+        rustix::termios::tcgetpgrp(master.as_ref()?)
+            .ok()
+            .map(|p| p.as_raw_nonzero().get())
+            .filter(|&p| p > 1)
     }
 
     fn is_closed(&self) -> bool {
@@ -932,48 +1203,87 @@ impl Session {
         let _ = self.idle_kick.try_send(());
     }
 
-    fn read_loop(&self, mut reader: FileDescriptor, stop: FileDescriptor) {
+    /// Reads output until the PTY closes. Returns the exit status when the PTY owner reported it.
+    fn read_loop(
+        &self,
+        mut src: Source,
+        stop: FileDescriptor,
+    ) -> (Option<i32>, Option<Box<dyn Child + Send + Sync>>) {
         let mut queries = QueryFilter::new();
         let mut osc7 = Osc7Parser::default();
         let mut buf = vec![0u8; READ_CHUNK];
+        // The owner was asked to close and its exit report is still to come.
+        let mut closing = false;
+        let mut code = None;
         loop {
-            let mut fds = [
-                PollFd::new(reader.as_fd(), PollFlags::POLLIN),
-                PollFd::new(stop.as_fd(), PollFlags::POLLIN),
-            ];
-            match poll(&mut fds, PollTimeout::NONE) {
-                Ok(_) => {}
-                Err(nix::errno::Errno::EINTR) => continue,
-                Err(_) => break,
+            let (ready, stopped) = {
+                let mut fds = [
+                    PollFd::new(src.fd(), PollFlags::POLLIN),
+                    PollFd::new(stop.as_fd(), PollFlags::POLLIN),
+                ];
+                let n = if closing { 1 } else { 2 };
+                match poll(&mut fds[..n], PollTimeout::NONE) {
+                    Ok(_) => {}
+                    Err(nix::errno::Errno::EINTR) => continue,
+                    Err(_) => break,
+                }
+                let hit = |f: &PollFd<'_>| f.revents().is_some_and(|r| !r.is_empty());
+                (hit(&fds[0]), !closing && hit(&fds[1]))
+            };
+            if stopped {
+                match &mut src {
+                    Source::Owned(s) if (&*s).write_all(&[owner::CLOSE]).is_ok() => {
+                        closing = true;
+                        continue;
+                    }
+                    _ => break,
+                }
             }
-            if fds[1].revents().is_some_and(|r| !r.is_empty()) {
-                break;
-            }
-            if fds[0].revents().is_none_or(|r| r.is_empty()) {
+            if !ready {
                 continue;
             }
-            match reader.read(&mut buf) {
-                // EOF / EIO on a closed PTY is the normal "shell exited" path.
-                Ok(0) => break,
-                Ok(n) => self.ingest(&buf[..n], &mut queries, &mut osc7),
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
-                Err(_) => break,
-            }
+            let n = match &mut src {
+                Source::Local { reader, .. } => match reader.read(&mut buf) {
+                    // EOF / EIO on a closed PTY is the normal "shell exited" path.
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                    Err(_) => break,
+                },
+                Source::Owned(s) => match owner::read_frame(&*s, &mut buf) {
+                    Ok((owner::DATA, n)) => n,
+                    Ok((owner::EXIT, 4)) => {
+                        code = Some(i32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]));
+                        break;
+                    }
+                    Ok(_) => continue,
+                    Err(_) => break,
+                },
+            };
+            self.ingest(&buf[..n], &mut queries, &mut osc7);
             self.await_credit();
         }
         // Release every master fd so the slave side hangs up, as closing the PTY master does.
-        drop(reader);
+        let child = match src {
+            Source::Local { reader, child } => {
+                drop(reader);
+                Some(child)
+            }
+            Source::Owned(_) => None,
+        };
         self.master.lock().take();
         self.writer.lock().take();
+        self.conn.lock().take();
         self.done.store(true, Ordering::SeqCst);
         let _ = self.wake.try_send(());
+        (code, child)
     }
 
     /// Records output for replay and, when a client is attached, queues it for the next flush.
     /// Colour/CPR probes are answered synchronously on the PTY and stripped first.
     fn ingest(&self, p: &[u8], queries: &mut QueryFilter, osc7: &mut Osc7Parser) {
-        let attached = self.st.lock().attached;
+        let attached = !self.st.lock().viewers.is_empty();
         let (forward, replies) = queries.process(p, attached);
         if !replies.is_empty() {
             // Best-effort: a failed write means the PTY is already gone.
@@ -996,26 +1306,79 @@ impl Session {
                 st.cwd_from_osc = true;
             }
             st.replay.write(&forward);
-            if st.attached {
-                st.pending.extend_from_slice(&forward);
-                st.outstanding += forward.len();
-                Some(st.pending.len() >= MAX_PENDING)
-            } else {
-                None
+            for v in &mut st.viewers {
+                if v.outstanding == 0 {
+                    v.owing_since = Instant::now();
+                }
+                v.outstanding += forward.len();
             }
+            if !st.viewers.is_empty() {
+                st.pending.extend_from_slice(&forward);
+            }
+            st.pending.len() >= MAX_PENDING
         };
         (self.on_dirty)();
-        if big == Some(true) {
+        if big {
             let _ = self.wake.try_send(());
         }
     }
 
-    /// Blocks the read loop while the client is too far behind, which back-pressures the PTY.
+    /// Blocks the read loop while any viewer is too far behind, which back-pressures the PTY.
+    /// Viewers that stop acking meanwhile are detached.
     fn await_credit(&self) {
         let mut st = self.st.lock();
-        while st.attached && !st.closed && st.outstanding > HIGH_WATER {
-            self.cond.wait(&mut st);
+        while !st.closed {
+            let Some(oldest) = st
+                .viewers
+                .iter()
+                .filter(|v| v.outstanding > HIGH_WATER)
+                .map(|v| v.owing_since)
+                .min()
+            else {
+                return;
+            };
+            let deadline = oldest + self.stall_limit;
+            if Instant::now() < deadline {
+                self.cond.wait_until(&mut st, deadline);
+                continue;
+            }
+            let stalled: Vec<ViewerId> = st
+                .viewers
+                .iter()
+                .filter(|v| v.outstanding > HIGH_WATER && v.owing_since == oldest)
+                .map(|v| v.id)
+                .collect();
+            drop(st);
+            {
+                let _guard = self.emit_mu.lock();
+                self.drop_viewers_locked(|v| stalled.contains(&v));
+                for viewer in stalled {
+                    (self.emit)(Event::Detached {
+                        id: self.id.clone(),
+                        viewer,
+                    });
+                }
+            }
+            st = self.st.lock();
         }
+    }
+
+    /// Nothing is published to the dropped viewers once this returns.
+    fn drop_viewers(&self, gone: impl Fn(ViewerId) -> bool) {
+        let _guard = self.emit_mu.lock();
+        self.drop_viewers_locked(gone);
+    }
+
+    /// `drop_viewers` under `emit_mu`.
+    fn drop_viewers_locked(&self, gone: impl Fn(ViewerId) -> bool) {
+        {
+            let mut st = self.st.lock();
+            st.viewers.retain(|v| !gone(v.id));
+            if st.viewers.is_empty() {
+                st.pending.clear();
+            }
+        }
+        self.cond.notify_all();
     }
 
     fn flush_loop(&self, wake: Receiver<()>) {
@@ -1036,30 +1399,53 @@ impl Session {
         }
     }
 
-    /// Publishes one coalesced chunk. Bytes were charged against the budget at ingest and are
-    /// only forgiven when the client acks.
+    /// Publishes one coalesced chunk to each viewer. Bytes were charged against the budget at
+    /// ingest and are only forgiven when the viewer acks.
     fn flush(&self) {
         let _guard = self.emit_mu.lock();
-        let chunk = {
+        self.flush_locked(None);
+    }
+
+    /// `flush` under `emit_mu`, leaving out `skip`.
+    fn flush_locked(&self, skip: Option<ViewerId>) {
+        let (chunk, viewers) = {
             let mut st = self.st.lock();
-            if !st.attached || st.pending.is_empty() {
+            if st.pending.is_empty() {
                 return;
             }
-            std::mem::take(&mut st.pending)
+            let viewers: Vec<ViewerId> = st.viewers.iter().map(|v| v.id).collect();
+            (std::mem::take(&mut st.pending), viewers)
         };
-        (self.emit)(Event::Data {
-            id: self.id.clone(),
-            data: chunk,
-        });
+        for (i, &viewer) in viewers.iter().enumerate() {
+            if Some(viewer) != skip {
+                (self.emit)(Event::Data {
+                    id: self.id.clone(),
+                    viewer,
+                    answer: i == 0,
+                    data: chunk.clone(),
+                });
+            }
+        }
     }
 
     /// Runs once the PTY has closed: flushes what the shell wrote on its way out and reports the
     /// exit status. The session stays registered as an exited tombstone until closed.
-    fn reap(&self, mut child: Box<dyn Child + Send + Sync>, shared: &Weak<Shared>) {
+    fn reap(
+        &self,
+        child: Option<Box<dyn Child + Send + Sync>>,
+        reported: Option<i32>,
+        shared: &Weak<Shared>,
+    ) {
+        if self.st.lock().released {
+            return;
+        }
         self.flush();
-        let code = match child.wait() {
-            Ok(status) if status.signal().is_none() => status.exit_code() as i32,
-            _ => -1,
+        let code = match child {
+            Some(mut child) => match child.wait() {
+                Ok(status) if status.signal().is_none() => status.exit_code() as i32,
+                _ => -1,
+            },
+            None => reported.unwrap_or(-1),
         };
         {
             let mut st = self.st.lock();
@@ -1089,6 +1475,23 @@ impl Session {
         }
     }
 
+    /// Lets the PTY owner keep the session running: this process stops reading it and reports
+    /// no exit. False for a session this process holds itself.
+    fn release(&self) -> bool {
+        let conn = self.conn.lock();
+        let Some(conn) = conn.as_ref() else {
+            return false;
+        };
+        {
+            let mut st = self.st.lock();
+            st.closed = true;
+            st.released = true;
+        }
+        self.cond.notify_all();
+        let _ = conn.shutdown(std::net::Shutdown::Both);
+        true
+    }
+
     /// SIGHUPs the shell's group and the foreground job's tree, then closes the PTY, returning the
     /// groups the caller must SIGKILL after the grace period. SIGHUP first is what a closing
     /// terminal window sends; SIGKILL is the backstop for anything that ignores it. Background
@@ -1103,7 +1506,7 @@ impl Session {
             st.closed = true;
             st.stopped = true;
         }
-        // Release a read loop parked in await_credit.
+        // Release a read loop waiting in await_credit.
         self.cond.notify_all();
         let mut groups = Vec::new();
         if self.pid > 0 {
@@ -1235,6 +1638,18 @@ impl Log {
         Ok(Self { file, len: 0, cap })
     }
 
+    /// Goes on with the log a session taken over from the PTY owner already has.
+    fn append(path: &Path, cap: u64) -> std::io::Result<Self> {
+        let mut file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        let len = file.seek(SeekFrom::End(0))?;
+        Ok(Self { file, len, cap })
+    }
+
     /// simplify: past `cap` the file is rewritten with its newest half, which costs one
     /// cap/2 copy per cap/2 of output and drops the oldest lines. Rotate to numbered files if
     /// older output turns out to matter.
@@ -1261,7 +1676,7 @@ impl Log {
     }
 }
 
-struct Raw(RawFd);
+pub(crate) struct Raw(pub(crate) RawFd);
 
 impl AsRawFd for Raw {
     fn as_raw_fd(&self) -> RawFd {

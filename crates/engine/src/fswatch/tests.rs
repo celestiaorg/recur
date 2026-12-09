@@ -36,8 +36,8 @@ async fn watch_fires_on_disk_change() {
         .create_workspace("proj", "watched", "")
         .await
         .unwrap();
-    t.engine.watch_workspace(&ws.id);
-    assert_eq!(t.engine.watched_workspace(), ws.id);
+    t.engine.watch_workspace(ClientId::IN_PROCESS, &ws.id);
+    assert_eq!(t.engine.watched_workspace(ClientId::IN_PROCESS), ws.id);
     assert!(t.events.has("workspace.watched"));
     tokio::time::sleep(Duration::from_millis(450)).await;
     assert!(
@@ -51,8 +51,8 @@ async fn watch_fires_on_disk_change() {
         || t.events.has("workspace.fs_changed"),
     )
     .await;
-    t.engine.watch_workspace("");
-    assert_eq!(t.engine.watched_workspace(), "");
+    t.engine.watch_workspace(ClientId::IN_PROCESS, "");
+    assert_eq!(t.engine.watched_workspace(ClientId::IN_PROCESS), "");
     t.close().await;
 }
 
@@ -63,12 +63,12 @@ async fn stale_unwatch_keeps_the_next_watch() {
     add_project(&t.store, &repo.path);
     let a = t.engine.create_workspace("proj", "a", "").await.unwrap();
     let b = t.engine.create_workspace("proj", "b", "").await.unwrap();
-    t.engine.watch_workspace(&a.id);
-    t.engine.watch_workspace(&b.id);
-    t.engine.unwatch_workspace(&a.id);
-    assert_eq!(t.engine.watched_workspace(), b.id);
-    t.engine.unwatch_workspace(&b.id);
-    assert_eq!(t.engine.watched_workspace(), "");
+    t.engine.watch_workspace(ClientId::IN_PROCESS, &a.id);
+    t.engine.watch_workspace(ClientId::IN_PROCESS, &b.id);
+    t.engine.unwatch_workspace(ClientId::IN_PROCESS, &a.id);
+    assert_eq!(t.engine.watched_workspace(ClientId::IN_PROCESS), b.id);
+    t.engine.unwatch_workspace(ClientId::IN_PROCESS, &b.id);
+    assert_eq!(t.engine.watched_workspace(ClientId::IN_PROCESS), "");
     t.close().await;
 }
 
@@ -82,7 +82,7 @@ async fn watch_fires_on_non_git_working_copy() {
     add_project(&t.store, &dir.path().to_string_lossy());
     let ws = t.engine.open_main_workspace("proj").await.unwrap();
     assert_eq!(ws.worktree_path, dir.path().to_string_lossy());
-    t.engine.watch_workspace(&ws.id);
+    t.engine.watch_workspace(ClientId::IN_PROCESS, &ws.id);
     // Survive several polls: the old watcher died on the first git failure.
     // FSEvents may still deliver the readme's creation, so count from here.
     tokio::time::sleep(Duration::from_millis(450)).await;
@@ -94,7 +94,7 @@ async fn watch_fires_on_non_git_working_copy() {
         || t.events.count("workspace.fs_changed") > before,
     )
     .await;
-    t.engine.watch_workspace("");
+    t.engine.watch_workspace(ClientId::IN_PROCESS, "");
     t.close().await;
 }
 
@@ -114,7 +114,7 @@ async fn stream_beats_backstop() {
         .create_workspace("proj", "watched", "")
         .await
         .unwrap();
-    t.engine.watch_workspace(&ws.id);
+    t.engine.watch_workspace(ClientId::IN_PROCESS, &ws.id);
     tokio::time::sleep(Duration::from_millis(120)).await;
     let before = t.events.count("workspace.fs_changed");
     std::fs::write(Path::new(&ws.worktree_path).join("external.txt"), "hi").unwrap();
@@ -136,7 +136,7 @@ async fn stream_beats_backstop() {
         .flatten()
         .collect();
     assert!(paths.iter().any(|p| p == "external.txt"), "{paths:?}");
-    t.engine.watch_workspace("");
+    t.engine.watch_workspace(ClientId::IN_PROCESS, "");
     t.close().await;
 }
 
@@ -155,7 +155,7 @@ async fn idle_create_is_near_instant_at_production_latency() {
         .create_workspace("proj", "watched", "")
         .await
         .unwrap();
-    t.engine.watch_workspace(&ws.id);
+    t.engine.watch_workspace(ClientId::IN_PROCESS, &ws.id);
     tokio::time::sleep(Duration::from_millis(500)).await;
     let before = t.events.count("workspace.fs_changed");
     std::fs::write(Path::new(&ws.worktree_path).join("external.txt"), "hi").unwrap();
@@ -163,7 +163,7 @@ async fn idle_create_is_near_instant_at_production_latency() {
         t.events.count("workspace.fs_changed") > before
     })
     .await;
-    t.engine.watch_workspace("");
+    t.engine.watch_workspace(ClientId::IN_PROCESS, "");
     t.close().await;
 }
 
@@ -343,4 +343,38 @@ async fn fingerprint_ok_without_upstream_and_soft_fails_outside_git() {
             .await
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn two_watchers_share_a_workspace_and_one_leaves() {
+    let t = TestEngine::new(None);
+    t.engine
+        .set_fs_timing(Duration::from_millis(20), Duration::from_millis(150));
+    let repo = init_repo();
+    add_project(&t.store, &repo.path);
+    let a = t.engine.create_workspace("proj", "a", "").await.unwrap();
+    let b = t.engine.create_workspace("proj", "b", "").await.unwrap();
+    let phone = t.engine.connect_client();
+    t.engine.watch_workspace(ClientId::IN_PROCESS, &a.id);
+    t.engine.watch_workspace(phone, &a.id);
+    assert_eq!(t.engine.watched_workspaces(), std::slice::from_ref(&a.id));
+    t.engine.watch_workspace(phone, &b.id);
+    let mut both = vec![a.id.clone(), b.id.clone()];
+    both.sort();
+    assert_eq!(t.engine.watched_workspaces(), both);
+    t.engine.watch_workspace(phone, &a.id);
+    t.engine.watch_workspace(ClientId::IN_PROCESS, "");
+    assert_eq!(t.engine.watched_workspaces(), std::slice::from_ref(&a.id));
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    std::fs::write(Path::new(&a.worktree_path).join("external.txt"), "hi").unwrap();
+    wait_for(
+        Duration::from_secs(3),
+        "the remaining watcher still gets fs_changed",
+        || t.events.has("workspace.fs_changed"),
+    )
+    .await;
+    t.engine.drop_client(phone);
+    t.engine.watch_workspace(phone, &a.id);
+    assert!(t.engine.watched_workspaces().is_empty());
+    t.close().await;
 }

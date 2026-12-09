@@ -16,7 +16,7 @@ use recur_engine::bus::{EngineEvent, WorkspaceEvent};
 use recur_engine::text::html_escape;
 use tokio_util::sync::CancellationToken;
 
-use super::rt::{blocking, rt, rt_ctx};
+use super::rt::{blocking, own, own_ctx, rt, rt_ctx};
 use super::{AppServices, err};
 use crate::api::CodeService;
 use crate::{Error, Result};
@@ -789,7 +789,7 @@ impl CodeService for AppServices {
         workspace_id: &str,
         message: &str,
     ) -> Result<WorktreeCommitResult> {
-        rt_ctx!(self, project_id, workspace_id, message => |s, _c| {
+        own_ctx!(self[workspace_id], project_id, workspace_id, message => |s, _c| {
             s.commit_at(&project_id, &workspace_id, &message, false).await
         })
     }
@@ -811,19 +811,19 @@ impl CodeService for AppServices {
         workspace_id: &str,
         message: &str,
     ) -> Result<WorktreeCommitResult> {
-        rt_ctx!(self, project_id, workspace_id, message => |s, _c| {
+        own_ctx!(self[workspace_id], project_id, workspace_id, message => |s, _c| {
             s.commit_at(&project_id, &workspace_id, &message, true).await
         })
     }
 
     async fn copy(&self, project_id: &str, workspace_id: &str, from: &str, to: &str) -> Result<()> {
-        rt!(self, project_id, workspace_id, from, to => |s| {
+        own!(self[workspace_id], project_id, workspace_id, from, to => |s| {
             s.move_at(&project_id, &workspace_id, &from, &to, true).await
         })
     }
 
     async fn create_file(&self, project_id: &str, workspace_id: &str, path: &str) -> Result<()> {
-        rt!(self, project_id, workspace_id, path => |s| {
+        own!(self[workspace_id], project_id, workspace_id, path => |s| {
             let rel = path.clone();
             s.mutate_worktree(&project_id, &workspace_id, &path, "Created", move |root| {
                 recur_code::create_file(root, &rel)
@@ -833,7 +833,7 @@ impl CodeService for AppServices {
     }
 
     async fn delete(&self, project_id: &str, workspace_id: &str, path: &str) -> Result<()> {
-        rt!(self, project_id, workspace_id, path => |s| {
+        own!(self[workspace_id], project_id, workspace_id, path => |s| {
             let rel = path.clone();
             s.mutate_worktree(&project_id, &workspace_id, &path, "Deleted", move |root| {
                 recur_code::remove(root, &rel)
@@ -865,13 +865,13 @@ impl CodeService for AppServices {
     }
 
     async fn discard_all(&self, project_id: &str, workspace_id: &str) -> Result<()> {
-        rt_ctx!(self, project_id, workspace_id => |s, _c| {
+        own_ctx!(self[workspace_id], project_id, workspace_id => |s, _c| {
             s.discard_at(&project_id, &workspace_id, None).await
         })
     }
 
     async fn discard_file(&self, project_id: &str, workspace_id: &str, path: &str) -> Result<()> {
-        rt_ctx!(self, project_id, workspace_id, path => |s, _c| {
+        own_ctx!(self[workspace_id], project_id, workspace_id, path => |s, _c| {
             s.discard_at(&project_id, &workspace_id, Some(&path)).await
         })
     }
@@ -940,7 +940,7 @@ impl CodeService for AppServices {
         project_id: &str,
         workspace_id: &str,
     ) -> Result<String> {
-        rt_ctx!(self, project_id, workspace_id => |s, c| {
+        own_ctx!(self[workspace_id], project_id, workspace_id => |s, c| {
             s.generate_commit_message_at(&c, &project_id, &workspace_id).await
         })
     }
@@ -1010,7 +1010,7 @@ impl CodeService for AppServices {
     }
 
     async fn mkdir(&self, project_id: &str, workspace_id: &str, path: &str) -> Result<()> {
-        rt!(self, project_id, workspace_id, path => |s| {
+        own!(self[workspace_id], project_id, workspace_id, path => |s| {
             let rel = path.clone();
             s.mutate_worktree(&project_id, &workspace_id, &path, "Created folder", move |root| {
                 recur_code::mkdir(root, &rel)
@@ -1072,7 +1072,7 @@ impl CodeService for AppServices {
         from: &str,
         to: &str,
     ) -> Result<()> {
-        rt!(self, project_id, workspace_id, from, to => |s| {
+        own!(self[workspace_id], project_id, workspace_id, from, to => |s| {
             s.move_at(&project_id, &workspace_id, &from, &to, false).await
         })
     }
@@ -1085,7 +1085,7 @@ impl CodeService for AppServices {
         replacement: &str,
         opts: &SearchOpts,
     ) -> Result<ReplaceResult> {
-        rt_ctx!(self, project_id, workspace_id, query, replacement, opts => |s, c| {
+        own_ctx!(self[workspace_id], project_id, workspace_id, query, replacement, opts => |s, c| {
             s.replace_at(c, &project_id, &workspace_id, query, replacement, opts).await
         })
     }
@@ -1153,7 +1153,7 @@ impl CodeService for AppServices {
     }
 
     async fn stage(&self, project_id: &str, workspace_id: &str, paths: &[String]) -> Result<()> {
-        rt_ctx!(self, project_id, workspace_id, paths => |s, _c| {
+        own_ctx!(self[workspace_id], project_id, workspace_id, paths => |s, _c| {
             s.stage_at(&project_id, &workspace_id, &paths, true).await
         })
     }
@@ -1171,7 +1171,7 @@ impl CodeService for AppServices {
     }
 
     async fn unstage(&self, project_id: &str, workspace_id: &str, paths: &[String]) -> Result<()> {
-        rt_ctx!(self, project_id, workspace_id, paths => |s, _c| {
+        own_ctx!(self[workspace_id], project_id, workspace_id, paths => |s, _c| {
             s.stage_at(&project_id, &workspace_id, &paths, false).await
         })
     }
@@ -1193,7 +1193,7 @@ impl CodeService for AppServices {
         path: &str,
         content: &str,
     ) -> Result<()> {
-        rt!(self, project_id, workspace_id, path, content => |s| {
+        own!(self[workspace_id], project_id, workspace_id, path, content => |s| {
             s.write_file_at(&project_id, &workspace_id, &path, content).await
         })
     }

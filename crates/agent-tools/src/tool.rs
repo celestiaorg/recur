@@ -6,7 +6,7 @@ use std::sync::Arc;
 use parking_lot::RwLock;
 use tokio_util::sync::CancellationToken;
 
-use crate::host::{Host, HostError, PermissionVerdict};
+use crate::host::{Host, HostError, PermissionAsk, PermissionVerdict};
 use crate::names::{ASK_USER, RECUR_MCP_PREFIX, SWITCH_MODE};
 
 /// A failed tool call. Its text is the tool-level error the model reads.
@@ -45,6 +45,17 @@ pub trait Tool: Send + Sync {
         false
     }
     async fn execute(&self, call: Call) -> Result<String, ToolError>;
+    /// The result as blocks, which may carry images. MCP serves this one.
+    async fn execute_blocks(&self, call: Call) -> Result<Vec<Block>, ToolError> {
+        self.execute(call).await.map(|t| vec![Block::Text(t)])
+    }
+}
+
+/// One block of a tool result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Block {
+    Text(String),
+    Image { mime: String, base64: String },
 }
 
 /// Asks the human whether a mutating coding tool may run.
@@ -58,6 +69,34 @@ pub trait Permitter: Send + Sync {
         tool: &str,
         input: &str,
     ) -> Result<PermissionVerdict, HostError>;
+}
+
+/// Bash prompts go to the host's permission broker; without a host they are denied.
+pub struct HostPermitter(pub Option<Arc<dyn Host>>);
+
+#[async_trait::async_trait]
+impl Permitter for HostPermitter {
+    async fn request_permission(
+        &self,
+        cancel: &CancellationToken,
+        ws: &str,
+        agent: &str,
+        tool: &str,
+        input: &str,
+    ) -> Result<PermissionVerdict, HostError> {
+        let Some(host) = &self.0 else {
+            return Ok(PermissionVerdict {
+                allow: false,
+                reason: "no permission broker".into(),
+            });
+        };
+        let ask = PermissionAsk {
+            tool: tool.to_owned(),
+            input: input.to_owned(),
+            tool_use_id: String::new(),
+        };
+        host.request_permission(cancel, ws, agent, ask).await
+    }
 }
 
 /// One tool invocation.

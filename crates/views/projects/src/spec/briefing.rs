@@ -3,8 +3,9 @@
 use gpui::TestAppContext;
 use recur_domain::ChatItem;
 use recur_services::AppEvent;
-use recur_services::events::AgentUpdated;
+use recur_services::events::{AgentUpdated, MachinesChanged};
 use recur_services::fake::Overrides;
+use recur_services::machines::MachineState;
 use recur_view_briefing::briefing::BriefingView;
 use recur_view_core::{LocalStorage, ViewName};
 use serde_json::json;
@@ -1082,6 +1083,68 @@ fn a_narrow_window_opens_the_overview_only_on_a_click(cx: &mut TestAppContext) {
     assert!(s.has("briefing-overview"));
     s.keys("escape");
     assert!(!s.has("briefing-overview"));
+}
+
+#[gpui::test]
+fn rows_of_another_machine_name_it(cx: &mut TestAppContext) {
+    let mut s = plain(cx);
+    let titles: Vec<String> = s.state.read_with(s.cx, |st, _| {
+        let briefs = st.briefing.workspaces.iter().flatten();
+        briefs.map(|b| b.title.clone()).collect()
+    });
+    assert!(!s.has(&format!("wbrief-machine:{}=Mini", titles[0])));
+    let key = s.fake.add_machine(
+        "Mini",
+        MachineState::Connected,
+        recur_services::fake::Seed::e2e(),
+    );
+    s.fake.dispatch(AppEvent::MachinesChanged(MachinesChanged {
+        machine: key.clone(),
+        rows: true,
+        ..Default::default()
+    }));
+    s.settle();
+    s.state.read_with(s.cx, |st, _| {
+        let briefs: Vec<_> = st.briefing.workspaces.iter().flatten().collect();
+        assert_eq!(briefs.len(), 2 * titles.len());
+        assert!(st.inbox.iter().any(|i| i.id.starts_with(&key)));
+    });
+    assert!(
+        titles
+            .iter()
+            .all(|t| s.has(&format!("wbrief-machine:{t}=Mini")))
+    );
+
+    // Out of reach, what its rows last said is not "Working" or "Needs you".
+    s.fake
+        .set_machine_state(&key, MachineState::Offline("gone".into()));
+    s.settle();
+    assert!(s.has("briefing-offline"));
+    assert!(
+        titles
+            .iter()
+            .all(|t| !s.has(&format!("wbrief-machine:{t}=Mini"))),
+        "collapsed"
+    );
+    s.click(&format!("briefing-more=Show {}", titles.len()));
+    assert!(
+        titles
+            .iter()
+            .all(|t| s.has(&format!("wbrief-machine:{t}=Mini")))
+    );
+    s.fake.set_machine_state(&key, MachineState::Connected);
+    s.settle();
+    assert!(!s.has("briefing-offline"));
+
+    // Its notification opens its own workspace.
+    s.state.update(s.cx, |st, cx| {
+        st.open_notification(&format!("workspace:{key}~LOOP-2231"), cx)
+    });
+    s.settle();
+    s.state.read_with(s.cx, |st, _| {
+        assert_eq!(st.selected_workspace_id, format!("{key}~LOOP-2231"));
+        assert_eq!(st.view, ViewName::Detail);
+    });
 }
 
 #[gpui::test]

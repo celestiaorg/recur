@@ -356,6 +356,7 @@ impl Engine {
 
     /// Persists and publishes `escalation.raised` with the full question.
     pub fn publish_escalation_raised(&self, workspace_id: &str, esc: Escalation) {
+        self.mark_save(workspace_id, "waiting");
         let ev = EngineEvent::EscalationRaised(EscalationRaised {
             escalation: esc,
             workspace_id: workspace_id.to_owned(),
@@ -408,6 +409,10 @@ impl Engine {
         agent_code: &str,
         mut ans: EscalationAnswer,
     ) -> Option<Escalation> {
+        // A hold keeps a parked walk as the save has it.
+        if self.refusal(workspace_id).is_some() {
+            return None;
+        }
         let mut resolved = ans.free_text.trim().to_owned();
         if resolved.is_empty() {
             resolved = ans.choice.trim().to_owned();

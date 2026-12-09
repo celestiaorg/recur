@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use recur_term::Info as TermInfo;
 
-use super::TerminalDockChrome;
+use super::{TerminalDockChrome, WorkspacePort};
 use crate::Result;
 
 /// The workspace id of the Terminals page's shells: not a store workspace, so they start in
@@ -64,6 +64,10 @@ pub trait TerminalService: Send + Sync {
     /// ListTerminalDockChrome returns dock layouts that are not the closed default,
     /// so the UI can restore open/maximized/editor-hidden before first paint.
     async fn list_terminal_dock_chrome(&self) -> Result<Vec<TerminalDockChrome>>;
+
+    /// The workspace's own port (`$RECUR_PORT`) and those its terminals' programs listen on:
+    /// what another machine may forward.
+    async fn list_ports(&self, workspace_id: &str) -> Result<Vec<WorkspacePort>>;
 
     /// ListTerminals returns the workspace's live sessions in tab order. The dock calls
     /// this on mount to re-adopt shells that outlived a navigation.

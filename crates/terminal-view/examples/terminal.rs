@@ -199,6 +199,7 @@ fn main() {
                                         });
                                     }
                                 }
+                                TerminalEvent::OpenLink(url) => cx.open_url(url),
                                 TerminalEvent::Exit(code) => eprintln!("exited ({code})"),
                             },
                         )];

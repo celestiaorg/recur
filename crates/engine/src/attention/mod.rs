@@ -1,9 +1,9 @@
 //! Unseen-chat attention (D-attention): a chat tab that finishes a turn while
-//! the human is not really looking at it (selected tab + OS window focused + no
-//! modal covering the chat) gets an Unseen badge and an inbox row.
+//! the human is not really looking at it (on some client: selected tab + window
+//! focused + no modal covering the chat) gets an Unseen badge and an inbox row.
 //!
 //! Lock order: `watch` → `chat_focus`; `chat_unseen_mu` → `chat_focus`.
-//! `set_app_focused` must not call `watched_workspace` (it would invert the
+//! `set_app_focused` must not call `watched_workspaces` (it would invert the
 //! first pair).
 
 pub mod chat_inbox;
@@ -12,37 +12,23 @@ use recur_domain::AttentionCounts;
 
 use crate::Engine;
 use crate::bus::{AgentUpdated, AppFocused, AttentionUpdated, EngineEvent};
+use crate::clients::ClientId;
 use crate::codes::{PAIR_AGENT_CODE, is_app_chat_code, is_chat_attention_code};
 
-/// The chat tab the human is viewing and whether the surface is visible.
-#[derive(Debug, Clone)]
+/// The chat tab one client shows and whether its surface is visible.
+#[derive(Debug, Clone, Default)]
 pub struct ChatFocus {
     pub workspace_id: String,
     pub code: String,
-    /// The OS key window (default true until the window loses focus).
+    /// The client's window is the OS key window.
     pub app_focused: bool,
     /// A modal or palette covers the chat surface.
     pub ui_occludes_chat: bool,
 }
 
 impl ChatFocus {
-    pub fn new() -> Self {
-        Self {
-            workspace_id: String::new(),
-            code: String::new(),
-            app_focused: true,
-            ui_occludes_chat: false,
-        }
-    }
-
     pub(crate) fn attentive(&self) -> bool {
         self.app_focused && !self.ui_occludes_chat
-    }
-}
-
-impl Default for ChatFocus {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -100,68 +86,65 @@ impl Engine {
             .is_some_and(|p| !p.archived && p.id != workspace_id)
     }
 
-    /// The tab is selected and the human can actually see it.
+    /// The tab is selected on some client and the human can actually see it.
     pub fn is_chat_focused(&self, workspace_id: &str, code: &str) -> bool {
-        let f = self.chat_focus.lock();
-        f.attentive() && f.workspace_id == workspace_id && f.code == code
+        self.chat_focus
+            .lock()
+            .values()
+            .any(|f| f.attentive() && f.workspace_id == workspace_id && f.code == code)
     }
 
-    /// Records OS window focus. Regaining it with a visible selected tab
-    /// marks that tab seen, and asks listeners to reindex the watched
-    /// workspace (`app.focused`).
-    pub fn set_app_focused(&self, focused: bool) {
-        let (mark_app, mark_seen, ws, code, was) = {
-            let mut f = self.chat_focus.lock();
-            let was = f.app_focused;
-            f.app_focused = focused;
-            let regained = focused && !was && f.attentive();
-            (
-                regained && is_app_chat_code(&f.code) && f.workspace_id.is_empty(),
-                regained && !f.workspace_id.is_empty() && !f.code.is_empty(),
-                f.workspace_id.clone(),
-                f.code.clone(),
-                was,
-            )
+    /// Changes a client's focus (nothing when it is gone). When that makes
+    /// its selected tab visible, the tab is marked seen.
+    fn refocus(&self, client: ClientId, change: impl FnOnce(&mut ChatFocus)) {
+        let shown = {
+            let mut clients = self.chat_focus.lock();
+            let Some(f) = clients.get_mut(&client) else {
+                return;
+            };
+            let was = f.attentive();
+            change(f);
+            (f.attentive() && !was && !f.code.is_empty())
+                .then(|| (f.workspace_id.clone(), f.code.clone()))
         };
-        if mark_app {
-            self.mark_app_chat_seen(&code);
-        } else if mark_seen {
+        let Some((ws, code)) = shown else { return };
+        if !ws.is_empty() {
             self.mark_workspace_chat_seen(&ws, &code);
+        } else if is_app_chat_code(&code) {
+            self.mark_app_chat_seen(&code);
         }
-        if focused && !was {
+    }
+
+    /// Records a client's window focus. Regaining it with a visible selected
+    /// tab marks that tab seen, and for the process's own window asks
+    /// listeners to reindex the watched workspace (`app.focused`).
+    pub fn set_app_focused(&self, client: ClientId, focused: bool) {
+        let mut regained = false;
+        self.refocus(client, |f| {
+            regained = focused && !f.app_focused;
+            f.app_focused = focused;
+        });
+        if regained && client == ClientId::IN_PROCESS {
             self.bus.publish(EngineEvent::AppFocused(AppFocused {}));
         }
     }
 
-    /// Records whether a modal or dialog covers the chat. Clearing it with
-    /// the app focused marks the selected tab seen.
-    pub fn set_chat_ui_occluded(&self, occluded: bool) {
-        let (mark_app, mark_seen, ws, code) = {
-            let mut f = self.chat_focus.lock();
-            let was = f.ui_occludes_chat;
-            f.ui_occludes_chat = occluded;
-            let cleared = !occluded && was && f.attentive();
-            (
-                cleared && is_app_chat_code(&f.code) && f.workspace_id.is_empty(),
-                cleared && !f.workspace_id.is_empty() && !f.code.is_empty(),
-                f.workspace_id.clone(),
-                f.code.clone(),
-            )
-        };
-        if mark_app {
-            self.mark_app_chat_seen(&code);
-        } else if mark_seen {
-            self.mark_workspace_chat_seen(&ws, &code);
-        }
+    /// Records whether a modal or dialog covers the client's chat. Clearing
+    /// it with the window focused marks the selected tab seen.
+    pub fn set_chat_ui_occluded(&self, client: ClientId, occluded: bool) {
+        self.refocus(client, |f| f.ui_occludes_chat = occluded);
     }
 
-    /// Records which tab the human views and clears its badge when visible.
+    /// Records which tab a client shows and clears its badge when visible.
     /// An empty id or code clears focus (for that workspace only, when one is
     /// given and it is the focused one).
-    pub fn set_workspace_chat_focus(&self, workspace_id: &str, code: &str) {
+    pub fn set_workspace_chat_focus(&self, client: ClientId, workspace_id: &str, code: &str) {
         let code = code.trim();
         let attentive = {
-            let mut f = self.chat_focus.lock();
+            let mut clients = self.chat_focus.lock();
+            let Some(f) = clients.get_mut(&client) else {
+                return;
+            };
             if workspace_id.is_empty() || code.is_empty() {
                 if workspace_id.is_empty() || f.workspace_id == workspace_id {
                     f.workspace_id.clear();
@@ -178,10 +161,12 @@ impl Engine {
         }
     }
 
-    /// Drops focus on a different workspace (switching the watched one).
-    pub(crate) fn reset_chat_focus_unless(&self, workspace_id: &str) {
-        let mut f = self.chat_focus.lock();
-        if f.workspace_id != workspace_id {
+    /// Drops a client's focus on a different workspace (switching the
+    /// watched one).
+    pub(crate) fn reset_chat_focus_unless(&self, client: ClientId, workspace_id: &str) {
+        if let Some(f) = self.chat_focus.lock().get_mut(&client)
+            && f.workspace_id != workspace_id
+        {
             f.workspace_id.clear();
             f.code.clear();
         }

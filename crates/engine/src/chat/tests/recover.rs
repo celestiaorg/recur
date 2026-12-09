@@ -716,3 +716,106 @@ async fn an_ask_user_resume_keeps_the_dock_provider() {
     assert!(got.append_system_prompt.contains("PLAN mode"));
     fx.te.close().await;
 }
+
+const PARKED_INPUT: &str = r#"{"command":"make watch"}"#;
+
+/// A CLI that cannot hold a tool call: the unanswered approval ends the turn as a question, and
+/// the answer resumes it naming the call, which then runs once without asking.
+#[tokio::test]
+async fn a_parked_approval_resumes_and_grants_the_call_once() {
+    use recur_agent_tools::PermissionAsk;
+    let c = capture("park", "OK.");
+    let allowed: Arc<parking_lot::Mutex<Vec<bool>>> = Arc::default();
+    let engine: Arc<parking_lot::Mutex<Option<Arc<crate::Engine>>>> = Arc::default();
+    let provider = {
+        let (allowed, engine) = (Arc::clone(&allowed), Arc::clone(&engine));
+        before_turn(c.provider(), move |req| {
+            if let Some(eng) = engine
+                .lock()
+                .as_ref()
+                .filter(|_| req.role == AgentRole::Coder)
+            {
+                for input in ["{}", PARKED_INPUT, PARKED_INPUT] {
+                    allowed.lock().push(eng.ask_user_broker().take_grant(
+                        &req.workspace_id,
+                        "PA",
+                        "run_background",
+                        input,
+                    ));
+                }
+            }
+            async {}
+        })
+    };
+    let fx = Fx::new(Some(provider));
+    *engine.lock() = Some(Arc::clone(fx.eng()));
+    let ws = fx.workspace("park").await;
+    let key = crate::codes::chat_turn_key(&ws.id, "PA");
+    let call = PermissionAsk {
+        tool: "run_background".into(),
+        input: PARKED_INPUT.into(),
+        ..Default::default()
+    };
+    let ask = |call: PermissionAsk| {
+        let (eng, id) = (Arc::clone(fx.eng()), ws.id.clone());
+        async move {
+            eng.request_permission(&CancellationToken::new(), &id, "PA", call)
+                .await
+        }
+    };
+    for choice in ["Approve", "Deny", ""] {
+        let turn = bare_turn(&fx.te, &ws.id, "PA");
+        fx.eng()
+            .mcp_call_holds
+            .lock()
+            .insert(key.clone(), Duration::from_millis(50));
+        let err = ask(call.clone()).await.unwrap_err();
+        assert_eq!(err.0, crate::permissions::PERMISSION_PARK_RESULT);
+        assert!(fx.eng().pending_permissions().is_empty());
+        let q = fx.eng().pending_ask_users().pop().expect("the question");
+        // A code block: markdown in the input would hide part of it.
+        assert_eq!(q.context.trim(), format!("```\n{}\n```", call.input));
+        assert!(fx.eng().ask_user_workspace_busy(&ws.id));
+        wait_for(Duration::from_secs(5), "the turn to park", || {
+            turn.is_parked()
+        })
+        .await;
+        fx.eng().unregister_chat_turn(&ws.id, "PA", &turn);
+
+        let before = coder_turns(&c).len();
+        let granted = choice == "Approve";
+        allowed.lock().clear();
+        assert!(
+            fx.eng()
+                .answer_ask_user(&q.id, choice, "because", Vec::new())
+        );
+        assert!(!fx.eng().answer_ask_user(&q.id, "Approve", "", Vec::new()));
+        wait_for(Duration::from_secs(10), "the resumed turn", || {
+            coder_turns(&c).len() > before && !fx.eng().ask_user_workspace_busy(&ws.id)
+        })
+        .await;
+        let prompt = coder_turns(&c).last().unwrap().prompt.clone();
+        assert!(
+            prompt.contains("run_background") && prompt.contains("make watch"),
+            "{prompt}"
+        );
+        let said = if granted {
+            "the user approved"
+        } else {
+            "the user denied"
+        };
+        assert!(
+            prompt.contains(said) && prompt.contains("because"),
+            "{prompt}"
+        );
+        assert_eq!(*allowed.lock(), [false, granted, false]);
+        assert!(
+            !fx.eng()
+                .ask_user_broker()
+                .take_grant(&ws.id, "PA", &call.tool, &call.input),
+            "a grant outlived its turn"
+        );
+    }
+    engine.lock().take();
+    fx.te.close().await;
+}

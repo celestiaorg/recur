@@ -4,6 +4,7 @@
 use std::sync::{Arc, Weak};
 
 use recur_engine::EngineEvent;
+use recur_engine::clients::ClientId;
 
 use super::AppServices;
 use crate::events::AppEvent;
@@ -19,6 +20,19 @@ pub fn app_event(ev: &EngineEvent) -> Option<AppEvent> {
         Err(e) => {
             tracing::warn!("event bridge: {e}");
             None
+        }
+    }
+}
+
+impl AppServices {
+    /// Reindexes the workspace a client watches when it changed unwatched.
+    pub(super) fn refresh_watched_index(&self, client: ClientId) {
+        let ws = self.engine.watched_workspace(client);
+        if ws.is_empty() {
+            return;
+        }
+        if let Ok((root, _, _)) = self.resolve_scope("", &ws) {
+            self.index.refresh_if_dirty(&ws, &root.to_string_lossy());
         }
     }
 }
@@ -45,7 +59,7 @@ pub(super) fn attach(svc: &Arc<AppServices>) {
                 s.index.drop_index(&r.workspace_id);
             }
             // Published under the engine's watch lock: pin only, no engine calls.
-            EngineEvent::WorkspaceWatched(r) => s.index.set_pinned(&r.workspace_id),
+            EngineEvent::WorkspaceWatched(r) => s.index.set_pinned(&r.workspace_ids),
             _ => {}
         }
     });
@@ -69,16 +83,7 @@ pub(super) fn attach(svc: &Arc<AppServices>) {
                         c.rescan.unwrap_or(false),
                     );
                 }
-                EngineEvent::AppFocused(_) => {
-                    let ws = s.engine.watched_workspace();
-                    if ws.is_empty() {
-                        continue;
-                    }
-                    let Ok((root, _, _)) = s.resolve_scope("", &ws) else {
-                        continue;
-                    };
-                    s.index.refresh_if_dirty(&ws, &root.to_string_lossy());
-                }
+                EngineEvent::AppFocused(_) => s.refresh_watched_index(ClientId::IN_PROCESS),
                 _ => {}
             }
         }

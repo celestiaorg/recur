@@ -10,7 +10,7 @@ use recur_platform::openipc::SettingsRequest;
 
 use crate::color::{Stream, want_color};
 use crate::{CliError, Io};
-use crate::{config, create, open, paths, resolve, settings};
+use crate::{config, create, host, open, paths, resolve, settings};
 
 /// Stamped at build time from `RECUR_VERSION`; plain cargo builds report `X.Y.Z+dev`.
 pub const VERSION: &str = match option_env!("RECUR_VERSION") {
@@ -71,6 +71,13 @@ enum Command {
         #[command(subcommand)]
         command: Config,
     },
+    #[command(
+        about = "Run this machine as a host that paired devices drive",
+        long_about = "Run Recur without a window so your other machines and your phone can drive it.\n\nIt runs in the foreground until stopped. Devices pair with a one-time code and reach it over ssh, a tailnet, or `tailscale serve`.",
+        after_help = "Examples:\n  recur host\n  recur host install\n  recur host pair\n  recur host devices",
+        args_conflicts_with_subcommands = true
+    )]
+    Host(host::Host),
     #[command(about = "Print a shell completion script")]
     Completion { shell: Shell },
 }
@@ -156,6 +163,7 @@ pub fn run(cli: Cli, io: &mut Io) -> Result<(), CliError> {
             Bundles::Create { name, dir, force } => bundles_create(flag, &name, dir, force, io),
         },
         Some(Command::Config { command }) => config_cmd(command, io),
+        Some(Command::Host(h)) => host::run(h, io),
         Some(Command::Completion { shell }) => {
             clap_complete::generate(shell, &mut Cli::command(), "recur", io.out);
             Ok(())

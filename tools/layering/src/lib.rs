@@ -6,7 +6,9 @@
 //! - `recur-view-core` depends on no view crate or pane, `recur-view-widgets` only on
 //!   `recur-view-core`, and a pane only on those two and the panes it embeds ([`PANE_EMBEDS`]);
 //! - no view crate or pane depends on `recur-app` or a binary;
-//! - nothing from `recur-services` down depends on GPUI;
+//! - nothing from `recur-host` down (`recur-remote`, `recur-services`, …) depends on GPUI;
+//! - `recur-cli` does not link the backend, and `recur-runners` reaches neither the engine, the
+//!   services, `recur-remote` nor GPUI;
 //! - `recur-engine` depends on no concrete provider crate, names no concrete forge or tracker
 //!   module, and spells no provider, forge or tracker id.
 //!

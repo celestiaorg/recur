@@ -114,8 +114,6 @@ impl Pool {
             && e.bridge.as_ref().is_some_and(|b| b.alive())
             && let Some(r) = e.runner.clone()
         {
-            r.strict_config
-                .store(set.cursor_strict_config, Ordering::SeqCst);
             e.last_used = Instant::now();
             p.key = set.cursor_api_key.clone();
             p.path = bin;
@@ -207,8 +205,6 @@ impl Pool {
         }
 
         let mut r = CursorRunner::new(b.clone(), &set.cursor_api_key);
-        r.strict_config
-            .store(set.cursor_strict_config, Ordering::SeqCst);
         r.skip_observe = !v.has("run.observe");
         let r = Arc::new(r);
         p.entries.insert(

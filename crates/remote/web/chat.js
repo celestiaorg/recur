@@ -1,0 +1,1069 @@
+// One workspace's chats: the transcript in pages, the live turn, and the composer.
+
+import { app } from "./app.js";
+import { docked, forWorkspace, steps as planSteps } from "./ask.js";
+import { diffLines, fileRows } from "./diff.js";
+import { actions, placeIcon, sandbox, sandboxActs, sandboxIcon } from "./home.js";
+import * as move from "./move.js";
+import * as nav from "./nav.js";
+import { HostError } from "./net.js";
+import {
+  MODES, OFFLINE, act, ago, base, copy, copyButton, dir, duration, findingTitle, h, html, icon, longPress, menu, modeIcon,
+  modeLabel, pick, place, plural, reduced, severity, skeleton, toast, visible,
+} from "./ui.js";
+
+const PAGE = 60;
+const TAIL_DELAY = 250;
+const RENDER_GAP = 150;
+/** Longer live text shows unrendered until its block is done. */
+const MAX_LIVE = 24_000;
+const NEAR_BOTTOM = 80;
+const DRAFTS = "recur.drafts";
+const QUEUED = "recur.queued";
+const MAX_DRAFTS = 50;
+
+// By `<workspace>/<code>`, so they survive a look at another screen and a reload. Queued messages
+// (`{text, id, client}`) wait for the host and for the chat's turn to end, then go in order. Once
+// sent, one keeps its call id until it has an answer, so asking again never runs it twice.
+const drafts = new Map();
+const queued = new Map();
+try {
+  for (const [k, v] of Object.entries(JSON.parse(localStorage.getItem(DRAFTS)) || {})) drafts.set(k, String(v));
+  for (const [k, v] of Object.entries(JSON.parse(localStorage.getItem(QUEUED)) || {})) {
+    queued.set(k, v.filter((m) => typeof m?.text === "string"));
+  }
+} catch {
+  // No drafts.
+}
+/** Mode, model and effort chosen for the next message. */
+const picks = new Map();
+/** First messages the host sends once their worktree is ready. */
+const first = new Map();
+const keyOf = (ws, code) => `${ws}/${code}`;
+
+function draft(key, text) {
+  drafts.delete(key);
+  if (text) drafts.set(key, text);
+  while (drafts.size > MAX_DRAFTS) drafts.delete(drafts.keys().next().value);
+  localStorage.setItem(DRAFTS, JSON.stringify(Object.fromEntries(drafts)));
+}
+
+function keepQueue() {
+  const all = [...queued].filter(([, list]) => list.length)
+    .map(([key, list]) => [key, list.map(({ text, id, client }) => ({ text, id, client }))]);
+  localStorage.setItem(QUEUED, JSON.stringify(Object.fromEntries(all)));
+}
+
+function enqueue(key, text) {
+  queued.set(key, [...(queued.get(key) || []), { text }]);
+  keepQueue();
+}
+
+function dequeue(key, entry) {
+  const list = queued.get(key) || [];
+  if (list.includes(entry)) list.splice(list.indexOf(entry), 1);
+  keepQueue();
+}
+
+export function forget() {
+  for (const m of [drafts, queued, picks, first]) m.clear();
+}
+
+let view = null;
+
+export function open(frame, [ws, code]) {
+  return new Chat(frame, ws || "", code || "");
+}
+
+export function arriving(ws, code, text) {
+  first.set(keyOf(ws, code), text);
+}
+
+/** Events reach queued messages of chats that are not on screen too. */
+export function event(name, data) {
+  if (name !== "agent.updated" || data.status !== "idle") return;
+  for (const [key, list] of queued) {
+    const [ws, code] = key.split("/");
+    // What waits goes along, and is sent where it is then.
+    const moving = app.move(ws);
+    if (moving && !moving.over && (moving.held || moving.step === "turn")) continue;
+    if (data.agentId === `${ws}-${code}` && list.length) flush(ws, code);
+  }
+}
+
+/** A workspace arrived, or stays, or the host is back (no `id`): its chats that do not run go
+ *  on with what waits. */
+export function settled(id) {
+  for (const [key, list] of queued) {
+    const [ws, code] = key.split("/");
+    if ((!id || ws === id) && list.length && !app.running(app.workspace(ws) || { id: ws })) flush(ws, code);
+  }
+}
+
+/** The host is back. A message sent before this page reloaded is asked for again by its id if the
+ *  host still knows this tab; otherwise nobody knows whether it ran, and it is not sent again. */
+export function online() {
+  const { client, welcome } = app.host;
+  for (const [key, list] of queued) {
+    const head = list[0];
+    if (!head?.id || head.going) continue;
+    const [ws, code] = key.split("/");
+    if (head.client === client && welcome.resumed) {
+      flush(ws, code);
+      continue;
+    }
+    dequeue(key, head);
+    failed(key, head.text, new HostError("outcomeUnknown", "The connection was lost: this may or may not have been sent. Check before trying again."));
+  }
+}
+
+function shownChat(key) {
+  return view?.key === key ? view : null;
+}
+
+function flush(ws, code) {
+  const key = keyOf(ws, code);
+  const next = queued.get(key)?.[0];
+  if (!next || next.going || !app.online()) return;
+  const shown = shownChat(key);
+  if (shown) return shown.deliver(next);
+  post(key, next, { workspace_id: ws, code, text: next.text }).catch((e) => waits(key, next) || failed(key, next.text, e));
+}
+
+/** Sends a message; one that waited leaves the queue once the host answered, and the next goes. */
+async function post(key, entry, args) {
+  const waited = waits(key, entry);
+  if (waited) {
+    entry.going = true;
+    entry.id ??= app.host.nextId++;
+    entry.client ??= app.host.client;
+    keepQueue();
+  }
+  try {
+    const note = await app.host.call("phone.send", args, entry.id);
+    if (waited) {
+      dequeue(key, entry);
+      const [ws, code] = key.split("/");
+      flush(ws, code);
+    }
+    return note;
+  } catch (e) {
+    if (waited && e.code !== "offline") dequeue(key, entry);
+    throw e;
+  } finally {
+    entry.going = false;
+    shownChat(key)?.drawQueue();
+  }
+}
+
+/** Still queued: it did not go out, and goes when the host is back. */
+const waits = (key, entry) => Boolean(queued.get(key)?.includes(entry));
+
+/** It was not sent, or nobody knows: the person decides. */
+function failed(key, text, e) {
+  const shown = shownChat(key);
+  if (shown) return shown.failed(text, e);
+  draft(key, [text, drafts.get(key)].filter(Boolean).join("\n\n"));
+  toast(e.message, true);
+}
+
+function unqueue(key) {
+  const list = queued.get(key) || [];
+  const back = list.filter((m) => !m.going);
+  if (!back.length) return false;
+  draft(key, [...back.map((m) => m.text), drafts.get(key)].filter(Boolean).join("\n\n"));
+  queued.set(key, list.filter((m) => m.going));
+  keepQueue();
+  return true;
+}
+
+class Chat {
+  constructor(frame, ws, code) {
+    this.frame = frame;
+    this.ws = ws;
+    this.code = code;
+    this.info = null;
+    this.rows = [];
+    this.start = 0;
+    this.total = 0;
+    this.loaded = false;
+    this.running = false;
+    this.pick = null;
+    this.notes = [];
+    this.live = null;
+    this.blocks = new Map();
+    this.openGroups = new Map();
+    this.unread = 0;
+    this.sending = first.has(this.key) ? [{ text: first.get(this.key), after: 0 }] : [];
+
+    this.older = h("div.older", { hidden: true }, h("span.spinner"));
+    this.list = h("div.transcript");
+    this.tail = h("div.transcript");
+    this.tabs = h("nav.chat-tabs", { "aria-label": "Chats", hidden: true });
+    this.scroller = frame.body;
+    this.scroller.setAttribute("role", "log");
+    this.scroller.setAttribute("aria-label", "Transcript");
+    this.scroller.tabIndex = 0;
+    this.scroller.append(this.older, this.list, this.tail);
+    frame.el.querySelector("header").append(this.tabs);
+
+    this.latest = h("button.latest", { hidden: true, "aria-label": "Jump to latest", onclick: () => this.toBottom(true) }, icon("chevron-down"), h("b"));
+    this.away = h("p.away-note", { role: "status", hidden: true });
+    this.cards = h("div.dock-cards");
+    this.queue = h("div.queue");
+    this.text = h("textarea", {
+      rows: "1", "aria-label": "Message", enterkeyhint: "enter",
+      oninput: () => {
+        draft(this.key, this.text.value);
+        this.grow();
+        this.drawButtons();
+      },
+      onkeydown: (e) => {
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) this.send();
+      },
+    });
+    this.picks = h("div.picks");
+    this.buttons = h("div.send");
+    this.card = h("form.composer", { onsubmit: (e) => e.preventDefault() }, this.text, h("div.in-row", null, this.picks, this.buttons));
+    frame.foot.append(this.latest, this.away, this.cards, this.queue, this.card);
+
+    this.scroller.addEventListener("scroll", () => {
+      if (this.scroller.scrollTop < 900) this.loadOlder();
+      if (this.nearBottom()) this.unread = 0;
+      this.drawLatest();
+    }, { passive: true });
+    this.size = new ResizeObserver(() => this.stick && this.toBottom());
+    this.size.observe(this.scroller);
+    this.list.append(...skeleton(4, "div.skel.prose"));
+    this.drawTop();
+    this.drawComposer();
+    this.reload();
+  }
+
+  get key() {
+    return keyOf(this.ws, this.code);
+  }
+
+  get listed() {
+    return app.workspace(this.ws);
+  }
+
+  /** Its machine is out of reach, or it is another's now: this is read and not worked in. */
+  get closed() {
+    const moving = app.move(this.ws);
+    if (moving?.held) return app.moveLine(moving);
+    const box = app.sandbox(this.ws);
+    // What is sent to one asleep wakes it; one that starts has the first message.
+    if (box) return box.closed ? box.line : "";
+    const away = app.away(this.listed);
+    if (away) {
+      const saved = ago(this.info?.savedAt);
+      const when = saved === "just now" ? saved : `${saved} ago`;
+      return `${away.name} is offline. ${saved ? `Last backup ${when}.` : "This is what it last sent."}`;
+    }
+    return this.listed?.gone ? `This workspace is on ${this.listed.gone} now. This copy is read-only.` : "";
+  }
+
+  get title() {
+    const w = this.info || app.workspace(this.ws);
+    return w?.main ? "Working copy" : w?.title || "Workspace";
+  }
+
+  drawTop() {
+    this.frame.title(
+      h("button.heading.more-of", { onclick: () => this.sheet() }, h("h1", null, this.title), icon("chevron-down")),
+      placeIcon(this.listed || {}),
+      h("a.changes", { href: nav.path("changes", this.ws), "aria-label": "Changes" }, icon("file-diff")));
+  }
+
+  show() {
+    this.shown = true;
+    view = this;
+    if (this.loaded) {
+      app.focusChat(this.ws, this.code);
+      this.reload();
+    }
+  }
+
+  hide() {
+    this.shown = false;
+    if (view === this) view = null;
+    app.focusChat("", "");
+  }
+
+  leave() {
+    this.gone = true;
+    this.size.disconnect();
+    clearTimeout(this.tailTimer);
+    clearInterval(this.clock);
+    if (view === this) view = null;
+  }
+
+  async online() {
+    if (!this.shown) return;
+    await this.reload();
+    if (!this.running && !this.gone) flush(this.ws, this.code);
+  }
+
+  state() {
+    this.drawTail();
+    this.drawComposer();
+  }
+
+  lists() {
+    this.drawCards();
+    this.drawTop();
+    if (this.shown) this.loadInfo();
+  }
+
+  // ---- loading ----
+
+  async reload() {
+    // A restarted host counts from the start again.
+    this.seq = 0;
+    await this.loadInfo();
+    if (this.gone || !this.info) return;
+    // Focus first: the host streams only the chat this phone shows.
+    if (this.shown) app.focusChat(this.ws, this.code);
+    await this.loadRows({ limit: PAGE }, true);
+  }
+
+  async loadInfo() {
+    let info;
+    try {
+      info = await app.call("phone.workspace", { workspace_id: this.ws });
+    } catch (e) {
+      if (!this.info && e.code !== "offline") this.list.replaceChildren(h("p.empty", null, e.message));
+      return;
+    }
+    if (this.gone) return;
+    const codes = info.tabs.map((t) => t.code);
+    if (!codes.includes(this.code)) this.code = codes[0] || "PA";
+    if (!this.info) {
+      this.unseen = info.tabs.find((t) => t.code === this.code)?.unseen;
+      this.text.value = drafts.get(this.key) || "";
+      this.grow();
+      if (info.at) app.call("briefing.mark_workspace_viewed", { workspace_id: this.ws, seen_through_activity_at: info.at }).catch(() => {});
+    }
+    this.info = info;
+    this.setRunning(info.tabs.find((t) => t.code === this.code)?.running || false);
+    this.drawTop();
+    this.drawTabs();
+    this.drawCards();
+    this.drawTail();
+    this.drawComposer();
+  }
+
+  async loadRows(args, whole) {
+    const ask = ++this.asked || (this.asked = 1);
+    let page;
+    try {
+      page = await app.call("phone.chat", { workspace_id: this.ws, code: this.code, ...args });
+    } catch (e) {
+      if (!this.loaded && e.code !== "offline") this.list.replaceChildren(h("p.empty", null, e.message));
+      return;
+    }
+    if (this.gone || ask !== this.asked) return;
+    // The transcript was reset under us, or grew by more than one page.
+    if (!whole && (page.total < args.from || page.start > args.from)) return this.loadRows({ limit: PAGE }, true);
+    const fresh = !this.loaded;
+    const stick = fresh || this.nearBottom();
+    const had = this.rows.at(-1)?.i ?? -1;
+    if (whole && this.loaded && page.start > this.start) {
+      // Keep the older pages already read.
+      this.rows = this.rows.filter((r) => r.i < page.start);
+      if (this.rows.length && this.total < page.start) {
+        this.rows = [];
+        this.start = page.start;
+      }
+    } else if (whole) {
+      this.rows = [];
+      this.start = page.start;
+    }
+    this.rows = [...this.rows.filter((r) => r.i < page.start), ...page.rows];
+    this.total = page.total;
+    this.loaded = true;
+    const pick = JSON.stringify(page.pick);
+    if (pick !== JSON.stringify(this.pick)) {
+      this.pick = page.pick;
+      this.drawComposer();
+    }
+    this.settle();
+    this.setRunning(page.running);
+    if (this.live?.done || !page.running) this.live = null;
+    this.draw();
+    if (fresh) this.land();
+    else if (stick) this.toBottom();
+    else this.unread += this.rows.filter((r) => r.i > had && ["text", "user"].includes(r.k)).length;
+    this.drawLatest();
+  }
+
+  /** A chat with an unseen turn opens where that turn starts. */
+  land() {
+    this.toBottom();
+    if (!this.unseen || this.running) return;
+    const last = this.rows.findLast((r) => r.k === "user");
+    const el = last && this.list.querySelector(`[data-i="${last.i}"]`);
+    if (!el) return;
+    const top = el.offsetTop - 12 - (this.tabs.hidden ? 0 : this.tabs.offsetHeight);
+    if (top < this.scroller.scrollTop) this.scroller.scrollTop = top;
+    this.stick = this.nearBottom();
+  }
+
+  async loadOlder() {
+    if (!this.loaded || this.loadingOlder || this.start === 0 || !app.online()) return;
+    this.loadingOlder = true;
+    this.older.hidden = false;
+    try {
+      const page = await app.call("phone.chat", {
+        workspace_id: this.ws, code: this.code, before: this.start, limit: PAGE,
+      });
+      if (this.gone) return;
+      const { scrollHeight, scrollTop } = this.scroller;
+      this.rows = [...page.rows, ...this.rows];
+      this.start = page.start;
+      this.older.hidden = this.start === 0;
+      this.draw();
+      this.scroller.scrollTop = scrollTop + this.scroller.scrollHeight - scrollHeight;
+    } catch {
+      // The next scroll tries again.
+    } finally {
+      this.loadingOlder = false;
+    }
+  }
+
+  /** Reloads from the last user message on: what came before it is settled. */
+  tailSoon() {
+    if (this.tailTimer) return;
+    this.tailTimer = setTimeout(() => {
+      this.tailTimer = null;
+      if (this.gone || !this.loaded) return;
+      const last = this.rows.findLast((r) => r.k === "user");
+      this.loadRows({ from: last ? last.i : this.start });
+    }, TAIL_DELAY);
+  }
+
+  // ---- events ----
+
+  event(name, d) {
+    if (name === "agent.updated") {
+      if (d.agentId !== `${this.ws}-${this.code}`) return;
+      this.setRunning(d.status !== "idle");
+      this.tailSoon();
+      return;
+    }
+    if (d.workspaceId !== this.ws) return;
+    if (name === "workspace.deleted" || name === "workspace.removed") {
+      toast("This workspace was removed.");
+      if (nav.top() === this) nav.back();
+      return;
+    }
+    if (!name.startsWith("session.") || d.code !== this.code) return;
+    if (name === "session.delta") this.delta(d);
+    else this.tailSoon();
+  }
+
+  delta(d) {
+    if (d.parentId) return;
+    if (d.seq && d.seq <= (this.seq || 0)) return;
+    if (d.seq) this.seq = d.seq;
+    if (d.done) {
+      if (this.live) this.live.done = true;
+      this.tailSoon();
+      return;
+    }
+    if (!this.live || this.live.done) this.live = { text: "", el: h("div.md.live") };
+    this.live.text = d.replace ? d.text : this.live.text + d.text;
+    this.setRunning(true);
+    this.renderLive();
+  }
+
+  /** The host renders streaming text too; one request at a time. */
+  async renderLive() {
+    const { live } = this;
+    if (!live || live.busy) return;
+    const stick = this.nearBottom();
+    if (!live.el.isConnected) {
+      live.el.textContent = live.text;
+      this.drawTail();
+    }
+    if (live.text.length > MAX_LIVE) {
+      live.el.textContent = live.text;
+    } else {
+      live.busy = true;
+      const text = live.text;
+      const out = await app.call("phone.markdown", { text }).catch(() => null);
+      if (out !== null) html(live.el, out);
+      setTimeout(() => {
+        live.busy = false;
+        if (this.live === live && live.text !== text) this.renderLive();
+      }, RENDER_GAP);
+    }
+    if (stick) this.toBottom();
+  }
+
+  setRunning(on) {
+    if (this.running === on) return;
+    this.running = on;
+    clearInterval(this.clock);
+    if (on) this.clock = setInterval(() => this.drawClock(), 1000);
+    this.drawTail();
+    this.drawButtons();
+  }
+
+  // ---- drawing ----
+
+  nearBottom() {
+    const { scrollHeight, scrollTop, clientHeight } = this.scroller;
+    this.stick = scrollHeight - scrollTop - clientHeight < NEAR_BOTTOM;
+    return this.stick;
+  }
+
+  toBottom(smooth) {
+    this.stick = true;
+    this.unread = 0;
+    this.scroller.scrollTo({ top: this.scroller.scrollHeight, behavior: smooth && !reduced() ? "smooth" : "instant" });
+    this.drawLatest();
+  }
+
+  drawLatest() {
+    const { scrollHeight, scrollTop, clientHeight } = this.scroller;
+    this.latest.hidden = !this.loaded || scrollHeight - scrollTop - clientHeight < 240;
+    this.latest.lastChild.textContent = this.unread || "";
+    this.latest.setAttribute("aria-label", this.unread ? `Jump to latest, ${this.unread} new` : "Jump to latest");
+  }
+
+  draw() {
+    const kept = new Map();
+    const els = group(this.rows).map((b, n, list) => {
+      const last = n === list.length - 1;
+      const id = `${b.steps ? "s" : "m"}${b.rows[0].i}`;
+      const json = JSON.stringify(b.rows) + (last && this.running) + this.openGroups.get(id) + (b.rows[0].k === "turn" && last);
+      const had = this.blocks.get(id);
+      const el = had?.json === json ? had.el : b.steps ? this.steps(b.rows, id, last && this.running) : this.row(b.rows[0], last);
+      el.dataset.i = b.rows[0].i;
+      kept.set(id, { json, el });
+      return el;
+    });
+    this.blocks = kept;
+    // Only what changed moves, so a selection or an open detail survives.
+    let at = this.list.firstChild;
+    for (const el of els) {
+      if (el === at) at = at.nextSibling;
+      else this.list.insertBefore(el, at);
+    }
+    while (at) {
+      const next = at.nextSibling;
+      at.remove();
+      at = next;
+    }
+    if (!els.length && this.loaded && !this.sending.length) {
+      this.list.append(h("div.empty", null, h("p", null, this.code === "MA"
+        ? "Ask where this workflow stands, or steer it."
+        : "Ask the agent, or tell it what to change: the mode below decides whether it may edit.")));
+    }
+    this.drawTail();
+  }
+
+  row(r, last) {
+    switch (r.k) {
+      case "user": {
+        const el = h("div.user", null, r.text, r.images > 0 && h("span.faint", null, ` ${plural(r.images, "image")}`));
+        return longPress(el, () => menu("Message", [["copy", "Copy", () => copy(r.text)]]));
+      }
+      case "text":
+        return html(h("div.md"), r.html);
+      case "turn":
+        return this.turn(r, last);
+      default:
+        return h("p.note", null, r.text);
+    }
+  }
+
+  /** "completed in 42s", what it filed, and what it changed. */
+  turn(r, last) {
+    const reply = () => {
+      const texts = this.rows.slice(0, this.rows.findIndex((x) => x.i === r.i));
+      const text = texts.findLast((x) => x.k === "text");
+      return text ? html(h("div"), text.html).textContent.trim() : "";
+    };
+    const ids = [this.ws, this.code, r.id];
+    const found = r.findings || [];
+    const box = h("div.turn", null, h("div.turn-end", null,
+      h("span", null, r.ms ? `completed in ${duration(r.ms)}` : "completed"),
+      found.length > 0 && h("span", null, "·"), found.length > 0 && h("span.cyan", null, plural(found.length, "finding")),
+      copyButton("Copy reply", reply),
+      r.files && h("a.act", { href: nav.path("turn", ...ids), "aria-label": "Changes this turn", title: "Changes this turn" }, icon("file-diff"))));
+    if (found.length) box.append(findings(found));
+    if (r.files && last && !this.running) {
+      const card = h("div.card.changed", null, ...skeleton(1));
+      box.append(card);
+      app.call("phone.changes", { workspace_id: this.ws, code: this.code, message_id: r.id }).then((list) => {
+        if (!list.files.length) return card.remove();
+        const more = list.files.length > 4;
+        card.replaceChildren(fileRows("t", ids, { files: more ? list.files.slice(0, 3) : list.files }),
+          more ? h("a.more", { href: nav.path("turn", ...ids) }, `Show all ${list.total}`) : "");
+        if (this.stick) this.toBottom();
+      }, () => card.remove());
+    }
+    return box;
+  }
+
+  /** A run of steps folds to its summary; while it runs the newest one shows. */
+  steps(rows, id, live) {
+    if (rows.length === 1) return h("div.steps", null, this.step(rows[0]));
+    const on = this.openGroups.get(id) || false;
+    const tail = live && !on ? rows.at(-1) : null;
+    const head = tail ? rows.slice(0, -1) : rows;
+    const failed = head.filter((r) => r.err).length;
+    return h("div.steps", null,
+      h("button.steps-head", { "aria-expanded": String(on), onclick: () => {
+        this.openGroups.set(id, !on);
+        this.draw();
+      } }, icon("chevron-right"), summary(head, rows), failed > 0 && h("span.bad", null, `· ${failed} failed`)),
+      (on ? rows : tail ? [tail] : []).map((r) => this.step(r)));
+  }
+
+  step(r) {
+    if (r.k === "tool") {
+      return h("button.step", { "data-state": r.err ? "err" : r.pending ? "pending" : undefined, onclick: () => this.detail(r) },
+        icon(r.icon), h("span.label", null, r.label), r.meta && r.meta !== r.label && h("span.meta", null, r.meta),
+        r.err && h("span.ck.check-fail", { role: "img", "aria-label": "failed" }, icon("x")),
+        r.pending && h("span.sr", null, " running"));
+    }
+    if (r.k === "think") {
+      const el = h("button.step.think", { "aria-expanded": "false", onclick: () => {
+        const on = el.getAttribute("aria-expanded") !== "true";
+        el.setAttribute("aria-expanded", String(on));
+      } }, icon("lightbulb"), h("span.label", null, "Thought"), h("span.meta", null, r.text));
+      return el;
+    }
+    if (r.k === "text") return html(h("div.md.narration"), r.html);
+    return h("p.note.left", null, r.text);
+  }
+
+  async detail(r) {
+    const body = h("div.detail", null, ...skeleton(3));
+    nav.sheet({ title: r.label, body });
+    try {
+      const s = await app.call("phone.step", { workspace_id: this.ws, code: this.code, tool_id: r.id });
+      body.replaceChildren(...detail(s, (c) => this.detail(c)));
+    } catch (e) {
+      body.replaceChildren(h("p.note", null, e.message));
+    }
+  }
+
+  drawClock() {
+    const el = this.tail.querySelector(".clock");
+    if (el) el.textContent = this.elapsed();
+  }
+
+  elapsed() {
+    const ts = this.rows.findLast((r) => r.k === "user")?.ts;
+    const s = ts ? Math.max(0, Math.round((Date.now() - ts) / 1000)) : 0;
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    return m < 60 ? `${m}m ${String(s % 60).padStart(2, "0")}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+  }
+
+  /** What the chat waits for. */
+  status() {
+    if (this.info?.error) return null;
+    const dots = h("span.dots", { "aria-hidden": "true" }, h("i"), h("i"), h("i"));
+    const line = (...text) => h("p.working", { role: "status" }, dots, ...text);
+    if (this.info?.settingUp) return line("Setting up the worktree…");
+    if (app.runsNothing(this.listed)) return null;
+    if (this.running) return line(h("span.clock", null, this.elapsed()));
+    const kids = app.home?.workspaces.filter((w) => w.parent === this.ws && w.reports === this.code).length;
+    if (kids) return line(`Waiting for ${plural(kids, "subagent")}…`);
+    const state = this.info?.state;
+    if (this.info?.ran && ["queued", "planning", "coding", "reviewing", "verifying"].includes(state)) return line(`Workflow ${state}`);
+    return this.info?.ran && state === "paused" ? h("p.working", null, "Workflow paused") : null;
+  }
+
+  drawTail() {
+    const els = [
+      ...this.notes.map((n) => h("p.note", null, n)),
+      ...this.sending.map((s) => h("div.user.sending", null, s.text,
+        h("span.faint", null, s.error || (this.info?.settingUp ? "Sends when the worktree is ready" : "Sending…")))),
+    ];
+    if (this.live && !this.live.done) els.push(this.live.el);
+    if (this.info?.error) els.push(h("p.banner", null, icon("triangle-alert"), h("span", null, this.info.error)));
+    const status = this.loaded && this.status();
+    if (status) els.push(status);
+    const stick = this.stick;
+    this.tail.replaceChildren(...els);
+    this.drawQueue();
+    if (stick) this.toBottom();
+  }
+
+  drawQueue() {
+    const list = (queued.get(this.key) || []).filter((m) => !m.going);
+    this.queue.replaceChildren(...list.map((entry) => h("div.queued", null,
+      h("span.caps", null, app.online() ? "Queued" : "Waiting to send"), h("span.line", null, entry.text),
+      h("button.act", { "aria-label": "Remove from queue", onclick: () => {
+        const { text } = entry;
+        dequeue(this.key, entry);
+        draft(this.key, [text, this.text.value].filter(Boolean).join("\n\n"));
+        this.text.value = drafts.get(this.key);
+        this.grow();
+        this.drawQueue();
+        this.drawButtons();
+      } }, icon("x")))));
+  }
+
+  /** A sent message that arrived in the transcript is not also "sending". */
+  settle() {
+    this.sending = this.sending.filter((s) => {
+      const landed = this.rows.some((r) => r.k === "user" && r.i >= s.after && r.text.trim() === s.text.trim());
+      if (landed) first.delete(this.key);
+      return !landed;
+    });
+  }
+
+  drawCards() {
+    const mine = forWorkspace(this.ws).filter((w) => !w.code || w.code === this.code || !this.info?.tabs.some((t) => t.code === w.code));
+    const json = JSON.stringify(mine.map((w) => w.id));
+    if (json === this.docked) return;
+    this.docked = json;
+    this.cards.replaceChildren(...mine.slice(0, 1).map(docked),
+      ...(mine.length > 1 ? [h("p.more-waits", null, `+${mine.length - 1} waiting`)] : []));
+    if (this.loaded) this.drawTail();
+  }
+
+  tabLabel(t) {
+    return t.code === "MA" ? "Workflow" : t.title || "New chat";
+  }
+
+  tabIcon(t) {
+    return t.running ? h("span.dot", { "aria-hidden": "true" }) : modeIcon(t.code === "MA" ? "loop" : t.mode);
+  }
+
+  drawTabs() {
+    const { tabs } = this.info;
+    this.tabs.hidden = tabs.length < 2;
+    this.frame.el.classList.toggle("tabbed", tabs.length > 1);
+    const json = JSON.stringify([tabs, this.code, Boolean(this.closed)]);
+    if (json === this.drawnTabs || tabs.length < 2) return;
+    this.drawnTabs = json;
+    this.tabs.replaceChildren(...tabs.map((t) => h("button", {
+      "aria-current": t.code === this.code ? "page" : undefined,
+      onclick: () => this.openTab(t.code),
+    }, this.tabIcon(t), h("span", null, this.tabLabel(t)),
+    t.unseen && t.code !== this.code && h("i.new", { role: "img", "aria-label": "unseen" }))),
+    !this.closed && h("button", { "aria-label": "New chat", onclick: () => this.newChat() }, icon("plus")));
+    this.tabs.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  openTab(code) {
+    if (code === this.code) return this.toBottom(true);
+    nav.replace(nav.path("ws", this.ws, code));
+  }
+
+  async newChat() {
+    try {
+      const tab = await app.call("workspaces.create_workspace_chat", { workspace_id: this.ws });
+      if (!tab.code) throw new Error("This workspace cannot take another chat now.");
+      nav.replace(nav.path("ws", this.ws, tab.code));
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  /** The workspace: where it is, its chats, findings and plan, and what may be done. */
+  sheet() {
+    const w = app.workspace(this.ws) || this.info;
+    if (!w || !this.info) return;
+    const { info } = this;
+    const project = app.project(info.project);
+    const where = app.sandbox(this.ws)?.name || app.machine(this.listed?.place)?.name;
+    let box;
+    const goTab = async (code) => {
+      await box.close();
+      this.openTab(code);
+    };
+    box = actions({ ...w, ...info, pr: info.pr || w.pr }, h("div.about", null,
+      h("p.in", null, project && h("span", null, project.name), h("span.branch", null, visible(info.branch)),
+        !info.main && info.base && [icon("chevron-right"), h("span.branch.plain", null, visible(info.base))]),
+      where && h("p.in", null, placeIcon(this.listed || w), h("span", null, where)),
+      info.ran && h("p.faint", null, `Workflow ${info.state}`)),
+    h("div.about", null,
+      h("h3", null, "Chats"), h("div.menu.chats", null, info.tabs.map((t) =>
+        h("button", { "aria-current": t.code === this.code ? "true" : undefined, onclick: () => goTab(t.code) },
+          this.tabIcon(t), h("span", null, this.tabLabel(t)), t.unseen && h("i.new", { role: "img", "aria-label": "unseen" }))),
+      !this.closed && h("button", { onclick: () => box.close().then(() => this.newChat()) }, icon("plus"), h("span", null, "New chat"))),
+      info.plan && [h("h3", null, "Plan"), info.plan.summary && h("p.plan-sum", null, info.plan.summary), planSteps(info.plan.steps)],
+      info.findings?.length > 0 && [h("h3", null, plural(info.findings.length, "finding")), findings(info.findings)]));
+  }
+
+  // ---- composer ----
+
+  /** Up to 40% of what the keyboard leaves. */
+  grow() {
+    this.text.style.height = "auto";
+    const most = (globalThis.visualViewport?.height || innerHeight) * 0.4;
+    this.text.style.height = `${Math.min(this.text.scrollHeight, most)}px`;
+  }
+
+  get walks() {
+    const tab = this.info?.tabs.find((t) => t.code === this.code);
+    return this.code === "MA" || Boolean(tab?.walks);
+  }
+
+  /** A message may go into the running turn. */
+  get steers() {
+    return this.running && !this.walks;
+  }
+
+  get steersFirst() {
+    return this.steers && !app.home?.queue;
+  }
+
+  drawComposer() {
+    const moving = app.online() && app.move(this.ws);
+    const box = app.sandbox(this.ws);
+    // A running one needs no word.
+    const line = box && !(box.state === "running" || (box.state !== "starting" && box.runs)) ? box.line : "";
+    const said = moving ? app.moveLine(moving) : app.online() ? line || this.closed : "";
+    this.away.hidden = !said;
+    this.away.replaceChildren(...(said ? [
+      icon(moving ? (moving.over ? "triangle-alert" : "arrow-right-left") : box ? sandboxIcon(box) : "server-off"), h("span", null, said),
+      h("span.acts", null,
+        ...(box && !moving ? sandboxActs(box).map(([, label, action]) =>
+          h("button", { onclick: (e) => act(e.currentTarget, () => sandbox({ id: this.ws }, action)) }, label)) : []),
+        moving && (moving.cancel || moving.over) && h("button", { onclick: () => move.cancel({ id: this.ws }) }, moving.over ? "Dismiss" : "Cancel")),
+    ] : []));
+    this.drawPicks();
+    this.drawButtons();
+  }
+
+  async drawPicks() {
+    if (!this.pick) return;
+    const mine = { ...this.pick, ...picks.get(this.key) };
+    const set = (change) => {
+      picks.set(this.key, { ...picks.get(this.key), ...change });
+      this.drawPicks();
+    };
+    const machine = this.listed?.place || "";
+    const els = choices({ mode: mine.mode, model: mine.model, effort: mine.effort, machine, fixed: this.walks, set });
+    if (els) this.picks.replaceChildren(...els);
+    if (!app.models.has(machine) && app.online() && !this.asking) {
+      this.asking = true;
+      await app.loadModels(machine).catch(() => {});
+      this.asking = false;
+      if (app.models.has(machine) && !this.gone) this.drawPicks();
+    }
+  }
+
+  drawButtons() {
+    const has = Boolean(this.text.value.trim());
+    const online = app.online() && !this.closed;
+    const queues = !app.online() && !this.closed;
+    this.text.placeholder = app.online() && this.closed ? (app.sandbox(this.ws)?.closed ? app.sandbox(this.ws).closed : app.away(this.listed) ? `${app.away(this.listed).name} is offline` : "Read-only") : !online ? `${app.name()} is offline`
+      : this.steersFirst ? "Steer the agent…"
+        : this.running ? "Add a follow-up…"
+          : this.code === "MA" ? "Ask where things stand, or steer the workflow…" : "Message the agent…";
+    const label = queues || (this.running && !this.steersFirst) ? "Queue" : !this.running ? "Send" : "Steer";
+    const send = h("button.go", {
+      "aria-label": label, title: online ? label : queues ? "Sends when the host is back" : OFFLINE, disabled: !has || !(online || queues),
+      onclick: () => this.send(),
+    }, icon("send"));
+    if (this.steers && has && online) longPress(send, () => this.send(true));
+    const stop = this.running && h("button.stop", {
+      "aria-label": "Stop", title: online ? "Stop" : OFFLINE, disabled: !online,
+      onclick: (e) => this.stop(e.currentTarget),
+    }, icon("octagon-x"));
+    this.buttons.replaceChildren(...[stop, send].filter(Boolean));
+  }
+
+  take() {
+    const text = this.text.value.trim();
+    this.text.value = "";
+    draft(this.key, "");
+    this.grow();
+    this.drawButtons();
+    return text;
+  }
+
+  send(other) {
+    const ask = app.inbox?.questions.find((q) => q.workspaceId === this.ws && q.agentCode === this.code);
+    const steer = other ? !this.steersFirst : this.steersFirst;
+    const text = this.text.value.trim();
+    if (!text || this.closed) return;
+    this.take();
+    if (ask && app.online()) {
+      // As on the desktop, a message to a chat that asked is the answer.
+      app.call("questions.answer_question", { id: ask.id, choice: "", free_text: text, attachments: [] })
+        .catch((e) => this.restore(text, e))
+        .finally(() => app.refresh());
+      return;
+    }
+    if (!app.online() || (this.running && !steer)) {
+      enqueue(this.key, text);
+      this.drawQueue();
+      return;
+    }
+    this.deliver({ text });
+  }
+
+  /** `message` is `{text}`, or a queued message. */
+  async deliver(message) {
+    const { text } = message;
+    const entry = { text, after: this.total };
+    const key = this.key;
+    const chosen = this.walks ? undefined : picks.get(key);
+    // The host keeps it as the chat's own from here on.
+    picks.delete(key);
+    if (chosen) this.pick = { ...this.pick, ...chosen };
+    this.sending.push(entry);
+    this.notes = [];
+    this.drawTail();
+    this.toBottom();
+    try {
+      const note = await post(key, message, { workspace_id: this.ws, code: this.code, text, ...chosen });
+      this.sending = this.sending.filter((s) => s !== entry);
+      if (note) this.notes = [note];
+      this.drawTail();
+      this.tailSoon();
+    } catch (e) {
+      this.sending = this.sending.filter((s) => s !== entry);
+      if (chosen && e.code !== "outcomeUnknown") picks.set(key, { ...chosen, ...picks.get(key) });
+      if (waits(key, message)) this.drawTail();
+      else this.failed(text, e, entry);
+    }
+  }
+
+  failed(text, e, entry = { text, after: this.total }) {
+    if (e.code === "outcomeUnknown") {
+      entry.error = e.message;
+      this.sending.push(entry);
+      this.drawTail();
+    } else {
+      this.drawTail();
+      this.restore(text, e);
+    }
+  }
+
+  restore(text, e) {
+    this.text.value = [text, this.text.value].filter(Boolean).join("\n\n");
+    draft(this.key, this.text.value);
+    this.grow();
+    this.drawButtons();
+    toast(e.message, true);
+  }
+
+  stop(button) {
+    if (unqueue(this.key)) {
+      this.text.value = drafts.get(this.key);
+      this.grow();
+      this.drawQueue();
+    }
+    return act(button, () => app.call("workspaces.cancel_workspace_message", { workspace_id: this.ws, code: this.code }));
+  }
+}
+
+// ---- the transcript's structure, as crates/panes/chat/src/blocks.rs groups it ----
+
+/** A step of the turn that is followed by another tool or thought. */
+function later(rows, at) {
+  for (let n = at + 1; n < rows.length; n++) {
+    if (rows[n].k === "user" || rows[n].k === "turn") return false;
+    if (rows[n].k === "tool" || rows[n].k === "think") return true;
+  }
+  return false;
+}
+
+function group(rows) {
+  const out = [];
+  rows.forEach((r, n) => {
+    const run = out.at(-1)?.steps ? out.at(-1) : null;
+    const step = r.k === "tool" || r.k === "think" || (run && r.k === "text" && later(rows, n));
+    if (!step) out.push({ rows: [r] });
+    else if (run) run.rows.push(r);
+    else out.push({ steps: true, rows: [r] });
+  });
+  return out;
+}
+
+/** `3 tool calls · 1 thought · 2 files`. */
+function summary(head, rows) {
+  const tools = head.filter((r) => r.k === "tool").length;
+  const thoughts = head.filter((r) => r.k === "think").length;
+  const files = new Set(rows.map((r) => r.file).filter(Boolean)).size;
+  return [
+    tools && plural(tools, "tool call"), thoughts && plural(thoughts, "thought"), files && plural(files, "file"),
+  ].filter(Boolean).join(" · ") || "steps";
+}
+
+export function findings(list) {
+  return h("div.card.findings", null, list.map((f) => {
+    const title = findingTitle(f.text);
+    const el = h("button.finding", { onclick: () => nav.sheet({
+      title: "Finding",
+      body: h("div.detail", null, h("p.finding-title", null, severity(f.severity), title),
+        f.file && h("p.loc", null, dir(f.file), place(f)), f.text.trim() !== title && h("p.prose", null, f.text)),
+    }) }, severity(f.severity), h("span.what", null, h("span.title", null, title), f.file && h("span.loc", null, place(f))));
+    return el;
+  }));
+}
+
+/** A step's sheet: never its raw input when there is a better form. */
+function detail(s, openChild) {
+  const out = [];
+  if (s.file) out.push(h("p.loc", null, dir(s.file), h("b", null, base(s.file))));
+  if (s.command) out.push(pre(s.command, "Copy command"));
+  else if (s.icon === "search" && s.meta) out.push(h("p.loc", null, s.meta));
+  if (s.lines) {
+    const box = h("div.diff.wrap.boxed");
+    box.append(diffLines(s.lines));
+    out.push(box);
+  }
+  if (s.prompt) out.push(html(h("div.md"), s.prompt));
+  if (s.html) out.push(html(h("div.md"), s.html));
+  if (s.todos?.length) out.push(planSteps(s.todos));
+  for (const [k, v] of s.args || []) out.push(h("div.arg", null, h("h3", null, k), h("pre.input", null, v)));
+  if (s.children?.length) out.push(h("div.steps", null, s.children.map((c) => h("button.step", { "data-state": c.err ? "err" : undefined, onclick: () => openChild(c) },
+    icon(c.icon), h("span.label", null, c.label), c.meta && h("span.meta", null, c.meta)))));
+  if (s.result?.trim()) {
+    out.push(h("h3", null, s.err ? "Error" : "Output"), pre(s.result, "Copy output", s.err));
+  }
+  if (s.cut) out.push(h("p.note", null, "Shortened. The whole step is in Recur on the desktop."));
+  if (!out.length) out.push(h("p.note", null, s.pending ? "Still running." : "No output."));
+  return out;
+}
+
+const pre = (text, label, bad) => h("div.code", null, h(bad ? "pre.bad" : "pre", null, text), copyButton(label, () => text));
+
+/** The mode, model and effort chips of a composer. */
+export function choices({ mode, model, effort, machine = "", fixed, set }) {
+  if (fixed) return [h("span.pick.fixed", null, h("span.face", null, modeIcon("loop"), modeLabel("loop")))];
+  const now = MODES.includes(mode) ? mode : "agent";
+  const modes = pick({
+    label: "Mode", value: now, className: ".mode",
+    groups: [["", MODES.map((m) => [m, modeLabel(m)])]],
+    face: (m, text) => [modeIcon(m), text],
+    onchange: (m) => set({ mode: m }),
+  });
+  const offers = app.models.get(machine);
+  if (!offers) return [modes];
+  const all = offers.groups.flatMap((g) => g.models);
+  const at = model || offers.defaults?.[now]?.model || "";
+  const groups = offers.groups.map((g) => [g.label, g.models.map((m) => [m.ref, m.label])]);
+  const known = all.find((m) => m.ref === at);
+  if (!known) groups.unshift(["", [[at, at ? at.slice(at.indexOf("/") + 1) : "Default model"]]]);
+  const models = pick({
+    label: "Model", value: at, groups, className: ".model", tiered: true,
+    face: (ref, text) => [icon(PROVIDER[ref.split("/")[0]] || "generic"), h("span", null, text)],
+    onchange: (m) => set({ model: m, effort: undefined }),
+  });
+  const efforts = known?.flags?.find((f) => f.id === "effort")?.options;
+  if (!efforts?.length) return [modes, models];
+  const fallback = model ? efforts.find((o) => o.default) || efforts[0] : null;
+  const level = efforts.find((o) => o.value === (effort ?? offers.defaults?.[now]?.effort)) || fallback || efforts[0];
+  return [modes, models, pick({
+    label: "Effort", value: level.value, className: ".effort",
+    groups: [["", efforts.map((o) => [o.value, o.label])]],
+    onchange: (v) => set({ model: at, effort: v }),
+  })];
+}
+const PROVIDER = { "claude-code": "claude", codex: "codex", chatgpt: "codex", cursor: "cursor" };

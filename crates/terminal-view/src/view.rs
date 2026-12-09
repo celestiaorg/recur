@@ -53,6 +53,9 @@ pub const PANE_PADDING_TOP: f32 = 6.0;
 pub const PANE_PADDING_BOTTOM: f32 = 6.0;
 pub const PANE_PADDING_LEFT: f32 = 8.0;
 
+/// This process's window among a session's viewers.
+pub(crate) const IN_PROCESS: recur_term::ViewerId = 0;
+
 /// Registers the terminal key bindings and globals. Call once at startup.
 pub fn init(cx: &mut App) {
     // macOS routes ⌘C / ⌘V through the Edit menu to the terminal's copy and paste handlers.
@@ -87,7 +90,15 @@ pub fn route_event(event: &recur_term::Event, cx: &mut App) {
         return;
     };
     match event {
-        recur_term::Event::Data { data, .. } => view.update(cx, |v, cx| v.push_output(data, cx)),
+        recur_term::Event::Data {
+            viewer: IN_PROCESS,
+            answer,
+            data,
+            ..
+        } => view.update(cx, |v, cx| v.push_output(data, *answer, cx)),
+        recur_term::Event::Detached {
+            viewer: IN_PROCESS, ..
+        } => view.update(cx, |v, cx| v.reattach(cx)),
         recur_term::Event::Exit { exit_code, .. } => {
             let code = *exit_code;
             view.update(cx, |v, cx| v.session_exited(code, cx));
@@ -98,7 +109,9 @@ pub fn route_event(event: &recur_term::Event, cx: &mut App) {
                 }
             });
         }
-        recur_term::Event::Busy { .. }
+        recur_term::Event::Data { .. }
+        | recur_term::Event::Detached { .. }
+        | recur_term::Event::Busy { .. }
         | recur_term::Event::Idle { .. }
         | recur_term::Event::Open { .. } => {}
     }
@@ -156,6 +169,8 @@ pub fn prune_parked(keep_workspace_ids: &HashSet<String>, cx: &mut App) {
 pub enum TerminalEvent {
     /// OSC 0 / 2 title.
     Title(String),
+    /// A link was clicked, to an absolute http(s) address.
+    OpenLink(String),
     /// The shell exited with this status.
     Exit(i32),
     /// Find results: 1-based active index (0 when none), total highlighted, and whether the query
@@ -296,7 +311,7 @@ pub struct TerminalView {
     /// A replay that arrived before the first layout: xterm.js refits before attaching, so the
     /// replay lands on the fitted grid.
     pending_replay: Option<Result<Vec<u8>, String>>,
-    queued: Vec<Vec<u8>>,
+    queued: Vec<(Vec<u8>, bool)>,
     unacked: usize,
     disposed: bool,
     last_size: (usize, usize),
@@ -353,15 +368,17 @@ impl TerminalView {
                 }
             }),
         ];
-        let (tx, mut rx) = mpsc::unbounded::<Vec<u8>>();
+        let (tx, rx) = mpsc::unbounded::<Vec<u8>>();
         let (write_backend, write_id) = (backend.clone(), opts.session_id.clone());
         // Writes stay in order on one background task; a PTY write can block when the shell is
         // not reading.
         cx.background_executor()
             .spawn(async move {
-                while let Some(bytes) = rx.next().await {
-                    write_backend.write(&write_id, &bytes);
-                }
+                let at_once = write_backend.writes_in_flight(&write_id);
+                rx.map(|bytes| write_backend.write(&write_id, &bytes))
+                    .buffered(at_once)
+                    .for_each(|()| futures::future::ready(()))
+                    .await;
             })
             .detach();
         let me = cx.weak_entity();
@@ -463,7 +480,7 @@ impl TerminalView {
         self.attach_task = Some(cx.spawn(async move |this, cx| {
             let replay = cx
                 .background_executor()
-                .spawn(async move { backend.attach(&id) })
+                .spawn(async move { backend.attach(&id).await })
                 .await;
             let _ = this.update(cx, |v, cx| v.replayed(replay, cx));
         }));
@@ -488,8 +505,8 @@ impl TerminalView {
             self.feed(&bytes, false, cx);
         }
         self.replayed = true;
-        for chunk in std::mem::take(&mut self.queued) {
-            self.feed(&chunk, true, cx);
+        for (chunk, answer) in std::mem::take(&mut self.queued) {
+            self.feed(&chunk, answer, cx);
             self.count_ack(chunk.len(), cx);
         }
         // The PTY was opened at a guessed size; push the measured one now.
@@ -498,16 +515,28 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// A `term.data` chunk.
-    pub fn push_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+    /// The session dropped this view for falling behind: start over from the replay.
+    fn reattach(&mut self, cx: &mut Context<Self>) {
+        if self.disposed {
+            return;
+        }
+        self.feed(b"\x1bc", false, cx);
+        self.replayed = false;
+        self.queued.clear();
+        self.unacked = 0;
+        self.attach(cx);
+    }
+
+    /// A `term.data` chunk; `answer` when this view replies to its terminal queries.
+    pub fn push_output(&mut self, bytes: &[u8], answer: bool, cx: &mut Context<Self>) {
         if self.disposed {
             return;
         }
         if !self.replayed {
-            self.queued.push(bytes.to_vec());
+            self.queued.push((bytes.to_vec(), answer));
             return;
         }
-        self.feed(bytes, true, cx);
+        self.feed(bytes, answer, cx);
         self.count_ack(bytes.len(), cx);
     }
 
@@ -519,7 +548,7 @@ impl TerminalView {
         let n = std::mem::take(&mut self.unacked);
         let (backend, id) = (self.backend.clone(), self.session_id.clone());
         cx.background_executor()
-            .spawn(async move { backend.ack(&id, n) })
+            .spawn(async move { backend.ack(&id, n).await })
             .detach();
     }
 
@@ -589,7 +618,7 @@ impl TerminalView {
         self.resize_task = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(RESIZE_DEBOUNCE).await;
             cx.background_executor()
-                .spawn(async move { backend.resize(&id, size.0 as u16, size.1 as u16) })
+                .spawn(async move { backend.resize(&id, size.0 as u16, size.1 as u16).await })
                 .await;
         }));
     }
@@ -864,7 +893,7 @@ impl TerminalView {
         self.screen.clear();
         let (backend, id) = (self.backend.clone(), self.session_id.clone());
         cx.background_executor()
-            .spawn(async move { backend.clear_replay(&id) })
+            .spawn(async move { backend.clear_replay(&id).await })
             .detach();
         cx.notify();
     }
@@ -960,7 +989,7 @@ impl TerminalView {
         }
         let (backend, id) = (self.backend.clone(), self.session_id.clone());
         cx.background_executor()
-            .spawn(async move { backend.detach(&id) })
+            .spawn(async move { backend.detach(&id).await })
             .detach();
     }
 
@@ -1280,7 +1309,7 @@ impl TerminalView {
             // Absolute http(s) only, in the OS browser.
             if self.screen.link_at(point).as_ref() == Some(&cur) && is_external_http_url(&cur.text)
             {
-                cx.open_url(cur.text.trim());
+                cx.emit(TerminalEvent::OpenLink(cur.text.trim().to_owned()));
             }
         }
         cx.notify();

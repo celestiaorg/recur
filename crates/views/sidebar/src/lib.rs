@@ -22,7 +22,7 @@ use gpui_kit::{
     SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas,
     deferred, div, point, px,
 };
-use recur_domain::{Project, ProjectGroup};
+use recur_domain::{Project, ProjectGroup, machine_of};
 use recur_services::Services;
 use recur_ui::fonts::weight;
 use recur_ui::motion::{self, Easing};
@@ -32,14 +32,16 @@ use recur_ui::text::{LineHeight, TextStyled, text};
 use recur_ui::tooltip::titled;
 use recur_ui::widgets::{Axis, Edge, resize_handle};
 use recur_ui::{Color, IconName, Theme, icon, rgba};
-use recur_view_core::modes::{parked_needs_you_by_workspace, workspace_is_running};
+use recur_view_core::modes::workspace_is_running;
 use recur_view_core::pr::{pr_chat_host_running_count, pr_chat_host_unseen_count};
 use recur_view_core::prefs::PanelKey;
 use recur_view_core::workspace_nav::{
     ScanPeek, ScanStep, project_id_from_main_scan, scan_commit, scan_forget, scan_land,
     scroll_delta_to_reveal, split_scheduled, unique_refs,
 };
-use recur_view_core::{AppState, ScanKind, ScheduleEditorRequest, ViewContext, ViewName, call};
+use recur_view_core::{
+    AppState, ScanKind, ScheduleEditorRequest, ViewContext, ViewName, call, place_id,
+};
 
 use crate::drag::Drag;
 use crate::peek::{
@@ -49,6 +51,8 @@ use crate::peek::{
 use crate::tree::{Collapse, FADE, GROUP_H, GUTTER, Hole, Layout, PROJ_H, Tree};
 use crate::usage::UsageMeter;
 
+/// The folded projects and groups of other machines in local storage, a line each.
+const REMOTE_FOLDS: &str = "recur.sidebar.remoteFolds";
 const REMOVE_ARM: Duration = Duration::from_millis(3000);
 const SCROLLBAR_LINGER: Duration = Duration::from_millis(700);
 /// `.rail` slide in/out under a collapsed rail.
@@ -99,10 +103,11 @@ impl Fade {
     }
 }
 
-/// The right-click menu on a project header.
+/// The right-click menu on a project header, or on a workspace's row.
 #[derive(Clone, Debug)]
 struct MoveMenu {
     project_id: String,
+    workspace_id: String,
     at: Point<Pixels>,
 }
 
@@ -324,14 +329,21 @@ impl Sidebar {
     /// Seed per-project and per-group collapse from their persisted `open` flags.
     fn seed_collapse(&mut self, cx: &App) {
         let s = self.state.read(cx);
+        let folds = s.storage().get(REMOTE_FOLDS).unwrap_or_default();
+        let folded = |id: &str| folds.lines().any(|l| l == id);
         for p in &s.projects {
-            self.collapse
-                .projects
-                .entry(p.id.clone())
-                .or_insert(!p.open);
+            let shut = match machine_of(&p.id) {
+                Some(_) => folded(&p.id),
+                None => !p.open,
+            };
+            self.collapse.projects.entry(p.id.clone()).or_insert(shut);
         }
         for g in &s.project_groups {
-            self.collapse.groups.entry(g.id.clone()).or_insert(!g.open);
+            let shut = match machine_of(&g.id) {
+                Some(_) => folded(&g.id),
+                None => !g.open,
+            };
+            self.collapse.groups.entry(g.id.clone()).or_insert(shut);
         }
     }
 
@@ -544,10 +556,13 @@ impl Sidebar {
 
     fn persist_opens(
         &mut self,
-        projects: Vec<String>,
-        groups: Vec<String>,
+        mut projects: Vec<String>,
+        mut groups: Vec<String>,
         cx: &mut Context<Self>,
     ) {
+        projects.retain(|id| machine_of(id).is_none());
+        groups.retain(|id| machine_of(id).is_none());
+        self.save_remote_folds(cx);
         let state = self.state.clone();
         let services = self.services.clone();
         cx.spawn(async move |_, cx| {
@@ -687,6 +702,10 @@ impl Sidebar {
         let next = !self.collapse.projects.get(id).copied().unwrap_or(false);
         self.collapse.projects.insert(id.to_string(), next);
         cx.notify();
+        // The folds of other machines' rows are this client's, so they work without them.
+        if machine_of(id).is_some() {
+            return self.save_remote_folds(cx);
+        }
         let services = self.services.clone();
         let state = self.state.clone();
         let id = id.to_string();
@@ -715,6 +734,12 @@ impl Sidebar {
     }
 
     pub(crate) fn toggle_group(&mut self, id: &str, cx: &mut Context<Self>) {
+        if machine_of(id).is_some() {
+            let next = !self.collapse.groups.get(id).copied().unwrap_or(false);
+            self.collapse.groups.insert(id.to_string(), next);
+            cx.notify();
+            return self.save_remote_folds(cx);
+        }
         let Some(g) = self
             .state
             .read(cx)
@@ -752,6 +777,20 @@ impl Sidebar {
             }
         })
         .detach();
+    }
+
+    fn save_remote_folds(&self, cx: &mut Context<Self>) {
+        let folded: Vec<&str> = self
+            .collapse
+            .groups
+            .iter()
+            .chain(&self.collapse.projects)
+            .filter(|(id, shut)| **shut && machine_of(id).is_some())
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let value = folded.join("\n");
+        self.state
+            .update(cx, |s, _| s.storage_mut().set(REMOTE_FOLDS, value));
     }
 
     pub(crate) fn toggle_scheduled(&mut self, project_id: &str, cx: &mut Context<Self>) {
@@ -991,6 +1030,26 @@ impl Sidebar {
     ) {
         self.move_menu = Some(MoveMenu {
             project_id: project_id.to_string(),
+            workspace_id: String::new(),
+            at,
+        });
+        self.sync_peek_lock(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn open_workspace_menu(
+        &mut self,
+        workspace_id: &str,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let s = self.state.read(cx);
+        if !s.can_move(workspace_id) && !s.can_recover(workspace_id) {
+            return;
+        }
+        self.move_menu = Some(MoveMenu {
+            project_id: String::new(),
+            workspace_id: workspace_id.to_string(),
             at,
         });
         self.sync_peek_lock(cx);
@@ -1778,11 +1837,7 @@ impl Sidebar {
                 1 => "1 project".to_string(),
                 n => format!("{n} projects"),
             };
-            let parked = parked_needs_you_by_workspace(
-                &s.workspaces,
-                &s.user_questions,
-                &s.permission_requests,
-            );
+            let parked = s.parked_needs_you();
             let mut seen = HashSet::new();
             let (mut running, mut needs) = (0usize, 0usize);
             let mut seen_needs = HashSet::new();
@@ -1790,7 +1845,10 @@ impl Sidebar {
                 if w.archived || !w.host_pr_id.trim().is_empty() {
                     continue;
                 }
-                if seen.insert(w.id.as_str()) && workspace_is_running(w, &s.workspaces_running) {
+                if seen.insert(w.id.as_str())
+                    && workspace_is_running(w, &s.workspaces_running)
+                    && !s.offline(&w.id)
+                {
                     running += 1;
                 }
                 if parked.get(&w.id).copied().unwrap_or(0) > 0 && seen_needs.insert(w.id.as_str()) {
@@ -1944,14 +2002,18 @@ impl Sidebar {
     fn render_move_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.move_menu.clone()?;
         let t = Theme::of(cx).tokens;
-        let (cur, groups) = {
+        let (cur, groups, copies) = {
             let s = self.state.read(cx);
+            let home = s.place(&menu.project_id).unwrap_or_default();
+            let mut copies = s.project_places(&menu.project_id);
+            copies.retain(|(key, _)| *key != home);
             (
                 s.project(&menu.project_id).cloned(),
                 unique_refs(&s.project_groups)
                     .into_iter()
                     .cloned()
                     .collect::<Vec<_>>(),
+                copies,
             )
         };
         let hidden = cur.as_ref().is_some_and(|p| p.hidden);
@@ -1984,7 +2046,22 @@ impl Sidebar {
             .flex_col()
             .gap(px(1.))
             .occlude()
-            .on_mouse_down_out(cx.guarded_listener(|this, _, _, cx| this.close_move_menu(cx)))
+            .on_mouse_down_out(cx.guarded_listener(|this, _, _, cx| this.close_move_menu(cx)));
+        if !menu.workspace_id.is_empty() {
+            let label = match self.state.read(cx).can_recover(&menu.workspace_id) {
+                true => "Continue on another machine…",
+                false => "Move to…",
+            };
+            let id = menu.workspace_id.clone();
+            let panel = panel.child(item("rail-move-ws".into(), label.into()).on_click(
+                cx.guarded_listener(move |this, _, _, cx| {
+                    this.close_move_menu(cx);
+                    this.state.update(cx, |s, cx| s.open_move(&id, cx));
+                }),
+            ));
+            return Some(self.placed_menu(panel, &menu, cx));
+        }
+        panel = panel
             .child(
                 item(
                     "rail-move-hide".into(),
@@ -2003,6 +2080,21 @@ impl Sidebar {
                     this.close_move_menu(cx);
                 })),
             )
+            .children(copies.into_iter().map(|(key, name)| {
+                let pid = menu.project_id.clone();
+                item(
+                    SharedString::from(format!("rail-copy-{key}")),
+                    format!("Working copy on {name}").into(),
+                )
+                .on_click(cx.guarded_listener(move |this, _, _, cx| {
+                    this.close_move_menu(cx);
+                    this.state.update(cx, |s, cx| {
+                        if !s.refuse_offline(&place_id(&key), cx) {
+                            s.open_main_workspace_at(&key, &pid, None, cx).detach();
+                        }
+                    });
+                }))
+            }))
             .child(
                 div().pt(px(6.)).px(px(8.)).pb(px(4.)).child(
                     text("Move to group")
@@ -2047,6 +2139,16 @@ impl Sidebar {
                 })),
             );
         }
+        Some(self.placed_menu(panel, &menu, cx))
+    }
+
+    /// The menu where it was asked for.
+    fn placed_menu(
+        &self,
+        panel: Stateful<Div>,
+        menu: &MoveMenu,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let entity = cx.entity();
         let panel = panel
             .on_key_down(cx.guarded_listener(|this, e: &KeyDownEvent, _, cx| {
@@ -2064,20 +2166,18 @@ impl Sidebar {
                 .size_full(),
             );
         let at = menu.at;
-        Some(
-            deferred(style::anchored_at(
-                f32::from(at.x),
-                f32::from(at.y),
-                with_shadow(
-                    panel,
-                    &[css_box_shadow(0., 10., 28., 0., rgba(0, 0, 0, 0.35))],
-                    8.,
-                ),
-            ))
-            // `.rail-move-menu`'s `z-index: 400`: over the rail's resize handle.
-            .with_priority(400)
-            .into_any_element(),
-        )
+        deferred(style::anchored_at(
+            f32::from(at.x),
+            f32::from(at.y),
+            with_shadow(
+                panel,
+                &[css_box_shadow(0., 10., 28., 0., rgba(0, 0, 0, 0.35))],
+                8.,
+            ),
+        ))
+        // `.rail-move-menu`'s `z-index: 400`: over the rail's resize handle.
+        .with_priority(400)
+        .into_any_element()
     }
 
     fn render_rail(

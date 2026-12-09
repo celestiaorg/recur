@@ -499,6 +499,7 @@ while next; do :; done
         AcpConfig {
             data_dir: dir.join("data"),
             env_scrub: Vec::new(),
+            chatgpt: None,
         },
     );
     assert_eq!(p.locate().unwrap(), bin);
@@ -569,6 +570,7 @@ async fn opencode_live_smoke() {
         AcpConfig {
             data_dir: tempfile::tempdir().unwrap().keep(),
             env_scrub: Vec::new(),
+            chatgpt: None,
         },
     );
     let st = p.status(&Settings::default()).await;
@@ -628,6 +630,7 @@ async fn antigravity_live_smoke() {
         AcpConfig {
             data_dir: tempfile::tempdir().unwrap().keep(),
             env_scrub: Vec::new(),
+            chatgpt: None,
         },
     );
     let st = p.status(&Settings::default()).await;

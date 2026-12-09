@@ -1516,34 +1516,6 @@ fn agent_options_add_playwright_and_user_mcp() {
 }
 
 #[test]
-fn strict_config_opt_in() {
-    let loose = opts(&bare(), TurnRequest::default());
-    assert!(
-        loose.local.unwrap().setting_sources.is_empty(),
-        "default must not restrict setting sources"
-    );
-    let r = bare();
-    r.strict_config.store(true, Ordering::SeqCst);
-    let local = opts(&r, TurnRequest::default()).local.unwrap();
-    assert!(
-        !local.setting_sources.is_empty(),
-        "strict mode must NAME a layer"
-    );
-    assert!(
-        local
-            .setting_sources
-            .iter()
-            .all(|s| s != crate::client::SETTING_SOURCE_PROJECT
-                && s != crate::client::SETTING_SOURCE_USER)
-    );
-    let b = serde_json::to_string(&local).unwrap();
-    assert!(
-        b.contains("settingSources") && !b.contains(r#""settingSources":[]"#),
-        "{b}"
-    );
-}
-
-#[test]
 fn read_only_role_uses_plan_mode() {
     let mode = |tools: Option<Vec<&str>>| {
         opts(
@@ -1875,4 +1847,16 @@ fn wrap_attached_images_for_cursor_orders_by_marker() {
     assert!(got.contains(&format!("{m2} is image 2 (second attached image)")));
     assert!(got.contains(&input), "markers stay in the body");
     assert_eq!(wrap_attached_images_for_cursor(&input, &[]), input);
+}
+
+#[test]
+fn a_turn_keeps_cursors_own_tools_and_reads_the_project_config() {
+    let req = TurnRequest {
+        worktree: "/w".into(),
+        ..Default::default()
+    };
+    let wire = serde_json::to_value(opts(&bare(), req)).unwrap();
+    assert!(wire.get("tools").is_none(), "{wire}");
+    assert_eq!(wire["local"]["cwd"], serde_json::json!(["/w"]));
+    assert!(wire["local"].get("settingSources").is_none(), "{wire}");
 }

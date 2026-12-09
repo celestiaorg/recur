@@ -1693,6 +1693,7 @@
    "overrides": [
     "mcp_servers.recur.enabled=true",
     "mcp_servers.recur.required=true",
+    "mcp_servers.recur.tool_timeout_sec=2147483",
     "mcp_servers.recur.default_tools_approval_mode=\"approve\"",
     "mcp_servers.recur.url=\"http://127.0.0.1:9/tok/mcp\"",
     "approval_policy=\"never\"",
@@ -1868,7 +1869,7 @@
   },
   {
    "name": "turnSteer",
-   "json": "{\"threadId\":\"thr\",\"input\":[{\"type\":\"text\",\"text\":\"steer\"}]}"
+   "json": "{\"threadId\":\"thr\",\"expectedTurnId\":\"turn\",\"input\":[{\"type\":\"text\",\"text\":\"steer\"}]}"
   },
   {
    "name": "turnInterrupt",

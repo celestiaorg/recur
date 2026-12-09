@@ -212,7 +212,8 @@ impl Engine {
             if self.is_shutting_down() {
                 break;
             }
-            let Some(child) = self.chat_child(parent_id, child_id).filter(|c| !c.archived) else {
+            let child = self.chat_child(parent_id, child_id);
+            let Some(child) = child.filter(|c| !c.archived && c.released.is_none()) else {
                 break;
             };
             if self.chat_child_ready_to_report(&child) && self.report_child(parent_id, &child).await
@@ -234,7 +235,11 @@ impl Engine {
     /// marked settled, not resent (AutoResume replays the parent's turn).
     pub(crate) async fn rearm_chat_children(&self) {
         for w in self.store.workspaces() {
-            if w.archived || !is_chat_child(&w) || chat_child_outcome_done(&w) {
+            if w.archived
+                || w.released.is_some()
+                || !is_chat_child(&w)
+                || chat_child_outcome_done(&w)
+            {
                 continue;
             }
             let pending = w
@@ -1054,6 +1059,10 @@ impl Engine {
     /// parent worktree now and archives it. The parent is mid-turn, so it
     /// commits first and resolves conflicts itself.
     pub async fn merge_child_from_chat(&self, parent_id: &str, child_id: &str) -> String {
+        let _change = match self.change(child_id) {
+            Ok(c) => c,
+            Err(e) => return format!("Refused: {e}"),
+        };
         let not_live = || format!("merge_child: {child_id} is not a live child of this workspace");
         let running =
             || format!("merge_child: {child_id} is still running; try again when it settles");

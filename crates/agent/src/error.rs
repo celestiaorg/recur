@@ -73,7 +73,7 @@ pub const CODEX_LOGIN_EXPIRED: &str =
     "Codex login expired: sign in with ChatGPT in Settings → Providers → Codex, then retry.";
 
 /// How a provider failed, as far as the provider can tell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ErrorKind {
     /// The turn's cancellation token fired.
     Canceled,

@@ -367,6 +367,7 @@ async fn begin_start_workspace_without_slot_waits() {
         .await
         .unwrap();
     assert_eq!(ws.phase, "waiting for a slot");
+    assert!(recur_domain::is_permanent(&ws.id), "{}", ws.id);
     release_slots(&t, slots);
     t.close().await;
 }

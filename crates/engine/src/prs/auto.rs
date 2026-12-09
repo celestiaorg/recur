@@ -215,7 +215,7 @@ impl Engine {
         let ws_id = self.live_pr_workspace_id(&p.workspace_id);
         let ws = self.store.workspace(&ws_id)?;
         // A loop's Maestro owns its PR (send-back), so it is left alone.
-        if ws.worktree_path.trim().is_empty() || ws.has_run() {
+        if ws.worktree_path.trim().is_empty() || ws.has_run() || self.refusal(&ws_id).is_some() {
             return None;
         }
         Some(AutoCandidate {

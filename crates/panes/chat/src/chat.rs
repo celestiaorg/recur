@@ -30,6 +30,7 @@ use recur_engine::view::prompts::{
 };
 use recur_services::Services;
 use recur_services::api::{PromptActionInfo, PromptCompleteHitDto};
+use recur_services::machines::{IdKind, MachinesService};
 use recur_view_core::chat::{WorkspaceArtifact, WorkspaceTerminalTab};
 use recur_view_core::nav::ViewName;
 use recur_view_core::{AppState, ShellEvent, ViewContext};
@@ -103,6 +104,8 @@ pub struct ChatProps {
     pub root_path: String,
     pub project_id: String,
     pub workspace_id: String,
+    /// The machine key a chat without a workspace yet is for.
+    pub runs_on: String,
     /// Agent tab code (PA / PA2 / MA): scopes inline permission prompts.
     pub agent_code: String,
     /// The open loop escalation: the same inline card as ask_user, on the MA tab.
@@ -150,6 +153,7 @@ impl Default for ChatProps {
             root_path: String::new(),
             project_id: String::new(),
             workspace_id: String::new(),
+            runs_on: String::new(),
             agent_code: String::new(),
             escalation: None,
             readonly: false,
@@ -389,6 +393,8 @@ pub(crate) struct ToolData {
     pub findings: Vec<Finding>,
     pub prs: Vec<recur_domain::Pr>,
     pub workspace_id: String,
+    /// The machine that wrote the ids in this chat's tools, when it is not this one.
+    pub host: Option<HostIds>,
     pub briefs: Vec<recur_domain::WorkspaceBrief>,
 }
 
@@ -400,10 +406,25 @@ impl ToolData {
             findings: &self.findings,
             prs: &self.prs,
             workspace_id: &self.workspace_id,
+            host: self.host.as_ref(),
             briefs: &self.briefs,
             workspaces: &[],
             projects: &[],
         }
+    }
+}
+
+/// The machine that wrote a chat's ids.
+#[derive(Clone)]
+pub struct HostIds {
+    pub key: String,
+    pub machines: std::sync::Arc<dyn MachinesService>,
+}
+
+fn id_kind(kind: RefKind) -> IdKind {
+    match kind {
+        RefKind::Workspace => IdKind::Workspace,
+        RefKind::Project => IdKind::Project,
     }
 }
 
@@ -1076,9 +1097,48 @@ impl AgentChat {
             .to_vec()
     }
 
+    /// The machine this chat runs on; `None` is this one.
+    pub(crate) fn machine(&self) -> Option<String> {
+        let p = &self.props;
+        if p.workspace_id.is_empty() && p.agent_code.is_empty() {
+            return Some(p.runs_on.clone()).filter(|key| !key.is_empty());
+        }
+        self.services
+            .machines
+            .place(&p.workspace_id)
+            .or_else(|| recur_domain::machine_of(&p.agent_code).map(str::to_owned))
+    }
+
+    /// What says whether this chat takes anything now: its workspace, which may be held or gone,
+    /// else its machine.
+    pub(crate) fn reach(&self, cx: &App) -> String {
+        let id = &self.props.workspace_id;
+        match self.state.read(cx).offline(id) {
+            true => id.clone(),
+            false => self.place(),
+        }
+    }
+
+    /// An id of the machine this chat runs on.
+    pub(crate) fn place(&self) -> String {
+        let key = self.machine().unwrap_or_default();
+        recur_view_core::place_id(&key)
+    }
+
+    /// An id from this chat's text or tools, which its machine wrote.
+    pub(crate) fn host_id(&self, kind: IdKind, id: &str) -> String {
+        match self.machine() {
+            Some(key) if recur_domain::machine_of(id).is_none() => {
+                self.services.machines.shown(&key, kind, id)
+            }
+            _ => id.to_string(),
+        }
+    }
+
     /// A workspace's sidebar title or a project's name; empty when unknown.
     pub(crate) fn ref_title_for(&self, kind: RefKind, id: &str, cx: &App) -> String {
         let s = self.state.read(cx);
+        let id = self.host_id(id_kind(kind), id);
         match kind {
             RefKind::Workspace => s
                 .workspaces
@@ -1099,18 +1159,31 @@ impl AgentChat {
     /// after the files, and only once the query has text.
     pub(crate) fn ref_hits(&self, query: &str, cx: &App) -> Vec<MentionHit> {
         let s = self.state.read(cx);
+        let machine = self.machine();
+        // Its machine's own name for what it has.
+        let own = |kind: RefKind, id: &str| match kind {
+            RefKind::Workspace => (s.place(id) == machine).then(|| id.to_owned()),
+            RefKind::Project => {
+                let places = self.services.machines.project_places(id);
+                places
+                    .into_iter()
+                    .find(|(at, _)| *at == machine)
+                    .map(|p| p.1)
+            }
+        };
         crate::composer::matching_ref_hits(
             &s.workspaces,
             &s.projects,
             query,
             self.props.workspace_id.is_empty(),
             &self.props.workspace_id,
+            &own,
         )
     }
 
     pub(crate) fn open_ref_chip(&mut self, kind: RefKind, id: &str, cx: &mut Context<Self>) {
         if kind == RefKind::Workspace {
-            let target = format!("workspace:{id}");
+            let target = format!("workspace:{}", self.host_id(IdKind::Workspace, id));
             self.state.update(cx, |s, cx| s.route_target(&target, cx));
         }
     }
@@ -1125,6 +1198,7 @@ impl AgentChat {
                 .map(|t| t.title.clone())
                 .unwrap_or_default();
         }
+        let id = self.host_id(IdKind::Other, id);
         tabs.iter()
             .find(|t| t.id == id)
             .map(|t| t.title.clone())
@@ -1247,6 +1321,10 @@ impl AgentChat {
             findings: self.props.findings.clone(),
             prs: s.prs.iter().map(recur_view_core::pr::pr_head).collect(),
             workspace_id: self.props.workspace_id.clone(),
+            host: self.machine().map(|key| HostIds {
+                key,
+                machines: self.services.machines.clone(),
+            }),
             briefs: s.briefing.workspaces.clone().unwrap_or_default(),
         });
     }
@@ -1336,10 +1414,18 @@ impl AgentChat {
     // ---- send / stop / retry ----
 
     /// `canSend`: text, an image, or held follow-ups to flush.
-    pub(crate) fn can_send(&self) -> bool {
+    pub(crate) fn can_send(&self, cx: &App) -> bool {
+        if self.offline(cx) {
+            return false;
+        }
         !js_trim(&strip_attachment_markers(&self.input)).is_empty()
             || !self.attachments.is_empty()
             || self.props.can_flush_queue
+    }
+
+    /// The chat's machine is out of reach.
+    pub(crate) fn offline(&self, cx: &App) -> bool {
+        self.state.read(cx).offline(&self.reach(cx))
     }
 
     /// `composerEmpty`: no visible text and no image chips.
@@ -1348,7 +1434,8 @@ impl AgentChat {
     }
 
     pub(crate) fn enabled_prompt_index(&self, cx: &App) -> Vec<PromptActionInfo> {
-        enabled_prompts(self.state.read(cx).settings.as_ref(), &self.prompt_index)
+        let state = self.state.read(cx);
+        enabled_prompts(state.settings_on(&self.place()), &self.prompt_index)
     }
 
     pub(crate) fn prompt_chip_specs(&self, cx: &App) -> Vec<PromptChipSpec> {
@@ -1365,7 +1452,11 @@ impl AgentChat {
 
     /// `send(alt)`.
     pub fn send(&mut self, alt: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_send() {
+        let place = self.reach(cx);
+        if self.state.read(cx).offline(&place) && !self.composer_empty() {
+            self.state.update(cx, |s, cx| s.refuse_offline(&place, cx));
+        }
+        if !self.can_send(cx) {
             return;
         }
         if self.attachments.is_empty()
@@ -1415,6 +1506,10 @@ impl AgentChat {
         if !self.props.sending && !self.props.can_stop {
             return;
         }
+        let place = self.reach(cx);
+        if self.state.update(cx, |s, cx| s.refuse_offline(&place, cx)) {
+            return;
+        }
         if self.hooks.stop {
             cx.emit(ChatEvent::Stop);
         }
@@ -1422,6 +1517,10 @@ impl AgentChat {
 
     pub(crate) fn retry(&mut self, cx: &mut Context<Self>) {
         if self.props.sending || self.props.readonly || !self.hooks.retry {
+            return;
+        }
+        let place = self.reach(cx);
+        if self.state.update(cx, |s, cx| s.refuse_offline(&place, cx)) {
             return;
         }
         self.near_bottom = true;
@@ -2616,7 +2715,7 @@ impl AgentChat {
         let terms = self
             .live_terminals(cx)
             .into_iter()
-            .map(|t| (t.id, t.title))
+            .map(|t| (recur_domain::bare_id(&t.id).to_string(), t.title))
             .collect();
         let arts = self.live_artifacts(cx);
         let titles = arts

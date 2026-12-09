@@ -38,7 +38,7 @@ A mode or workflow role is set to a model from a provider that is off or not sig
 - **Connected, SDK not installed**: click **Install SDK**. Cursor agents run through a local bridge (about 50 MB download) that Recur installs into its data folder.
 - **Bridge not installed, patch failed, or lacks a capability**: click **Update** or **Reinstall** next to **SDK**.
 - **Plan usage stops updating, or Cursor turns fail with an auth error**: click **Reconnect**. If that fails, **Disconnect** and **Connect** again.
-- **Agent ignores or follows project rules unexpectedly**: **Ignore project Cursor config** controls whether Cursor agents read the repo's `.cursor/rules`, `AGENTS.md`, and your `~/.cursor` settings.
+- **Agent ignores or follows project rules unexpectedly**: Cursor agents read the repo's `.cursor/rules` and `AGENTS.md` and your `~/.cursor` settings, as Claude Code reads `CLAUDE.md` and OpenCode `opencode.json`. Your own model endpoints and a ChatGPT account get the repo's `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md` from Recur.
 
 ## Codex
 

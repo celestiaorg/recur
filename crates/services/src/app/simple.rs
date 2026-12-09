@@ -13,8 +13,8 @@ use recur_domain::{
 use recur_engine::attention::chat_inbox::parse_chat_inbox_id;
 use recur_engine::bus::{EngineEvent, InboxUpdated, WorkspaceRef};
 
-use super::rt::{blocking, rt};
-use super::{AppServices, err};
+use super::rt::{blocking, own, rt};
+use super::{AppServices, ClientId, err};
 use crate::api::{
     AgentsService, AppChatSelection, ArtifactsService, BriefingService, EscalationService,
     InboxService, InsightsReport, InsightsService, MaestroService, ObservatoryService,
@@ -122,7 +122,7 @@ impl AgentsService for AppServices {
 #[async_trait]
 impl ArtifactsService for AppServices {
     async fn delete_artifact(&self, workspace_id: &str, id: &str) -> Result<()> {
-        rt!(self, workspace_id, id => |s| s.engine.delete_artifact(&workspace_id, &id).map_err(err))
+        own!(self[workspace_id], workspace_id, id => |s| s.engine.delete_artifact(&workspace_id, &id).map_err(err))
     }
 
     async fn list_artifacts(&self, workspace_id: &str) -> Result<Vec<Artifact>> {
@@ -140,7 +140,7 @@ impl ArtifactsService for AppServices {
     }
 
     async fn rename_artifact(&self, workspace_id: &str, id: &str, title: &str) -> Result<Artifact> {
-        rt!(self, workspace_id, id, title => |s| {
+        own!(self[workspace_id], workspace_id, id, title => |s| {
             s.engine.rename_artifact(&workspace_id, &id, &title).map_err(err)
         })
     }
@@ -163,6 +163,7 @@ impl EscalationService for AppServices {
         agent_code: &str,
     ) -> Result<Escalation> {
         rt!(self, workspace_id, choice, free_text, agent_code => |s| {
+            s.engine.check_owner(&workspace_id).map_err(err)?;
             s.engine
                 .answer_escalation_for(&workspace_id, &agent_code, &choice, &free_text)
                 .await
@@ -225,6 +226,10 @@ impl QuestionsService for AppServices {
         attachments: &[ChatAttachment],
     ) -> Result<()> {
         rt!(self, id, choice, free_text, attachments => |s| {
+            // Answering a parked question starts a turn.
+            if let Some(q) = s.engine.pending_ask_users().iter().find(|q| q.id == id) {
+                s.engine.check_owner(&q.workspace_id).map_err(err)?;
+            }
             if !s.engine.answer_ask_user(&id, &choice, &free_text, attachments) {
                 return Err(Error::new(format!(
                     "question {:?} is no longer waiting",
@@ -283,6 +288,9 @@ impl InboxService for AppServices {
     }
 }
 
+/// A host without the remote layer manages no machines.
+impl crate::api::ManagerService for AppServices {}
+
 #[async_trait]
 impl MaestroService for AppServices {
     async fn cancel_maestro_message(&self, workspace_id: &str) -> Result<()> {
@@ -302,7 +310,7 @@ impl MaestroService for AppServices {
         text: &str,
         attachments: &[ChatAttachment],
     ) -> Result<String> {
-        rt!(self, workspace_id, text, attachments => |s| {
+        own!(self[workspace_id], workspace_id, text, attachments => |s| {
             Ok(s.engine
                 .send_maestro_message(&workspace_id, &text, &attachments)
                 .await)
@@ -403,13 +411,13 @@ impl BriefingService for AppServices {
 
     async fn set_app_chat_focus(&self, visible: bool, code: &str) -> Result<()> {
         rt!(self, visible, code => |s| {
-            s.engine.set_app_chat_focus(visible, &code);
+            s.clients().set_app_chat_focus(ClientId::IN_PROCESS, visible, &code);
             Ok(())
         })
     }
 
     async fn message_workspace(&self, workspace_id: &str, message: &str) -> Result<String> {
-        rt!(self, workspace_id, message => |s| {
+        own!(self[workspace_id], workspace_id, message => |s| {
             s.engine
                 .message_workspace_from_inbox(&workspace_id, &message)
                 .await
@@ -441,7 +449,7 @@ impl ObservatoryService for AppServices {
         finding_id: &str,
         body: &str,
     ) -> Result<Finding> {
-        rt!(self, workspace_id, finding_id, body => |s| {
+        own!(self[workspace_id], workspace_id, finding_id, body => |s| {
             let f = s
                 .store()
                 .add_finding_note(&workspace_id, &finding_id, &body, FINDING_ACTOR_HUMAN)
@@ -459,7 +467,7 @@ impl ObservatoryService for AppServices {
         message: &str,
         end_line: i64,
     ) -> Result<Finding> {
-        rt!(self, workspace_id, file, line, message, end_line => |s| {
+        own!(self[workspace_id], workspace_id, file, line, message, end_line => |s| {
             s.create_finding_sync(&workspace_id, &file, line, &message, end_line)
         })
     }
@@ -470,7 +478,7 @@ impl ObservatoryService for AppServices {
         finding_id: &str,
         note_id: &str,
     ) -> Result<Finding> {
-        rt!(self, workspace_id, finding_id, note_id => |s| {
+        own!(self[workspace_id], workspace_id, finding_id, note_id => |s| {
             let f = s
                 .store()
                 .delete_finding_note(&workspace_id, &finding_id, &note_id)
@@ -490,7 +498,7 @@ impl ObservatoryService for AppServices {
         finding_id: &str,
         status: &str,
     ) -> Result<Finding> {
-        rt!(self, workspace_id, finding_id, status => |s| {
+        own!(self[workspace_id], workspace_id, finding_id, status => |s| {
             let f = s
                 .store()
                 .set_finding_status(&workspace_id, &finding_id, &status)

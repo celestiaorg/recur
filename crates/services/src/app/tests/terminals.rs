@@ -41,7 +41,7 @@ async fn wait_for_replay(s: &Services, id: &str, want: &str) {
 }
 
 /// Project `p` on a temp checkout and workspace `ws-1` with no worktree.
-fn ws1(fx: &Fx) -> String {
+pub(super) fn ws1(fx: &Fx) -> String {
     let repo = fx.temp();
     let pid = fx.add_project(&repo);
     add_ws(fx, "ws-1", &pid, "");

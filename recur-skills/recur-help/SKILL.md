@@ -30,6 +30,9 @@ training data on it.
 | Schedules | `references/concepts/schedules.mdx` |
 | Background processes, check-backs, shared todos | `references/concepts/background.mdx` |
 | Insights | `references/concepts/insights.mdx` |
+| Running Recur on another machine: pairing, ssh, headless hosts | `references/concepts/machines.mdx` |
+| Running a workspace in a sandbox: Docker, Vercel, profiles, limits | `references/concepts/sandboxes.mdx` |
+| Pairing a phone, notifications, what a phone may do | `references/concepts/phone.mdx` |
 | Providers and model endpoints | `references/reference/agents.mdx` |
 | Linear and MCP servers | `references/reference/integrations.mdx` |
 | Enabling and disabling skills | `references/reference/skills.mdx` |

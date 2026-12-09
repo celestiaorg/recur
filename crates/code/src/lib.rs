@@ -57,7 +57,9 @@ pub use fileindex::{
 pub use files::{list_files, match_files};
 pub use filesearch::{ExcludeSet, rank_files, rank_files_and_dirs, rank_hits};
 pub use langs::{is_source_ext, is_source_file};
-pub use open::{list_open_in_targets, open_in, open_in_editor, reveal_in_finder};
+pub use open::{
+    SSH_TARGETS, list_open_in_targets, open_in, open_in_editor, open_in_ssh, reveal_in_finder,
+};
 pub use ops::{abs_path, copy, create_file, mkdir, remove, rename};
 pub use outline::outline;
 pub use root::{rel_slash, resolve_root, resolve_root_info, safe_join};

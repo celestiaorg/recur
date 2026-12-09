@@ -331,6 +331,32 @@ fully-qualified ids with empty alias lists), so `sonnet`/`opus` are not valid
 there. Cursor's ids are fetched live into the model catalogue rather than
 hardcoded anywhere.
 
+## Sandboxes
+
+The bridge runs in the box with Cursor's own tools, as anywhere (`docs/places.md`,
+Native agents). The box has no bridge in its image: its first Cursor turn
+installs the pinned SDK with Recur's patch from PyPI. Its key is a stand-in
+(`providers/cursor/src/sandbox.rs`), and its model requests go through the
+Manager's model proxy:
+
+- The SDK trades its key for a bearer at `POST
+  api2.cursor.sh/auth/exchange_user_api_key`. The proxy answers that itself
+  with a stand-in bearer that expires in 2100, so the SDK never schedules
+  another exchange.
+- `RunSSE`, `BidiAppend` and the two team-policy calls
+  (`GetTeamAdminSettingsOrEmptyIfNotInTeam`, `GetTeamReposOrEmptyIfNotInTeam`:
+  refused, every file tool fails closed) of `api2.cursor.sh` are signed with
+  the bearer the Manager's key is exchanged for, kept until five minutes before
+  its end or a 401; `GET api.cursor.com/v1/models` with the key itself.
+- `GetServerConfig` is refused: its `http2Config` could move a run back to
+  HTTP/2, which `http2.connect` would make past the proxy. So are analytics and
+  `GetUserPrivacyMode` (the SDK then sends `x-ghost-mode: true`).
+- Under an HTTPS proxy (any, a box's among them) the bridge gets
+  `NODE_USE_ENV_PROXY=1`, so its Node's `fetch` takes the proxy, and
+  `CURSOR_SDK_USE_HTTP1_FOR_AGENT=1`, so agents run over `RunSSE` and
+  `BidiAppend` (HTTP/1.1) instead of the bidi `Run` (HTTP/2), which would not
+  go through it.
+
 ## Installing the bridge
 
 Recur does not vendor the bridge: it is ~50MB compressed and ~155MB unpacked

@@ -189,7 +189,7 @@ impl DockToolbar {
         };
         match pickers {
             Pickers::Loop => {
-                let settings = v.state.read(cx).settings.clone();
+                let settings = v.settings(cx).cloned();
                 let loops = enabled_loops(&v.catalog_loops, settings.as_ref());
                 let policies = enabled_policies(&v.catalog_policies, settings.as_ref());
                 let (l, p) = (v.dock_loop_id(cx), v.dock_policy_id(cx));
@@ -208,7 +208,7 @@ impl DockToolbar {
             Pickers::Pending | Pickers::None => {}
         }
         let simplify_on = v.simplify_on(cx);
-        let simplify_disabled = busy || v.state.read(cx).settings.is_none();
+        let simplify_disabled = busy || v.settings(cx).is_none();
         if (pickers, simplify_on, simplify_disabled, narrow)
             != (
                 self.pickers,

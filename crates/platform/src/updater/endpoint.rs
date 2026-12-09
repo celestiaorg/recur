@@ -20,7 +20,7 @@ const SCHEMA_VERSION_MAX: i64 = 1;
 /// A manifest is typically well under 100 KiB.
 const MAX_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
 
-const ARTIFACT_URL_KEY: &str = "endpoint.artifact.url";
+pub(super) const ARTIFACT_URL_KEY: &str = "endpoint.artifact.url";
 
 /// Endpoint provider configuration.
 #[derive(Debug, Clone, Default)]

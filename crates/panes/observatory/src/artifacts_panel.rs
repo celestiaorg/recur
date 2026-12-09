@@ -19,8 +19,8 @@ use recur_ui::style::anchored_at;
 use recur_ui::text::{LineHeight, TextStyled, text};
 use recur_ui::tooltip::titled;
 use recur_ui::{IconName, Theme, hex, icon, rgba};
-use recur_view_core::call;
 use recur_view_core::file_drag::ArtifactDrag;
+use recur_view_core::{call, call_read};
 use recur_view_review::style::hsla;
 
 use recur_view_core::file_drag::FileDragGhost;
@@ -158,7 +158,7 @@ impl ArtifactsPanel {
         let svc = self.services.clone();
         let ws = self.workspace_id.clone();
         self.load = Some(cx.spawn(async move |this, cx| {
-            let list = call(
+            let list = call_read(
                 cx,
                 svc.artifacts.list_artifacts(&ws),
                 "Could not list artifacts",
@@ -580,9 +580,14 @@ impl ArtifactsPanel {
             .child(btn("art-ctx-rename", "Rename…").on_click(
                 cx.guarded_listener(move |p, _, window, cx| p.start_rename(&r1, window, cx)),
             ))
-            .child(
-                btn("art-ctx-reveal", "Reveal in Finder")
-                    .on_click(cx.guarded_listener(move |p, _, _, cx| p.reveal(&r2, cx))),
+            .when(
+                self.services.machines.place(&self.workspace_id).is_none(),
+                |d| {
+                    d.child(
+                        btn("art-ctx-reveal", "Reveal in Finder")
+                            .on_click(cx.guarded_listener(move |p, _, _, cx| p.reveal(&r2, cx))),
+                    )
+                },
             )
             .child(div().h(px(1.)).mx(px(6.)).my(px(4.)).bg(hsla(t.line)))
             .child(

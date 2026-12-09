@@ -21,7 +21,7 @@ use crate::composer::raw::*;
 use crate::composer::skills::*;
 use crate::composer::terminals::*;
 use crate::composer::{ERR_EMPTY_PROMPT_ACTION, leading_prompt_slash, wrap_composer_dialect};
-use crate::permissions::{PERMISSION_SURFACE_CHAT, PERMISSION_SURFACE_LOOP, PERMISSION_TIMEOUT};
+use crate::permissions::{PERMISSION_SURFACE_CHAT, PERMISSION_SURFACE_LOOP};
 use crate::plan::*;
 use crate::renames::{sanitize_title, sanitize_workspace_title};
 use crate::terminals::TerminalSession;
@@ -144,7 +144,6 @@ fn constants_match_go() {
             crate::simplify::text::prompt().to_owned(),
         ),
         ("fileAtRe", FILE_AT_PATTERN.to_owned()),
-        ("permissionTimeout", go_duration(PERMISSION_TIMEOUT)),
         ("commitMessageTimeout", go_duration(COMMIT_MESSAGE_TIMEOUT)),
         ("prDescriptionTimeout", go_duration(PR_DESCRIPTION_TIMEOUT)),
         ("askUserParkDelay", go_duration(ASK_USER_PARK_DELAY)),

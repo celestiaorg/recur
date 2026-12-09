@@ -82,6 +82,12 @@ impl Shell {
         } else if cmd_or_ctrl(k) && key_is(k, "o") && !m.shift && !m.alt {
             state.update(cx, |s, cx| s.toggle_open_in(cx));
             true
+        } else if cmd_or_ctrl(k) && m.shift && !m.alt && key_is(k, "m") {
+            state.update(cx, |s, cx| {
+                let id = s.detail_workspace_id().to_owned();
+                s.open_move(&id, cx);
+            });
+            true
         } else if !crate::menu::NATIVE_MENU_ACCELERATORS
             && cmd_or_ctrl(k)
             && m.alt

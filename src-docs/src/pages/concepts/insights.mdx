@@ -82,11 +82,12 @@ The six commands with the most time, and the rest folded into one row: total tim
 
 ## Where the data comes from
 
-Insights reads `recur.db`, the database Recur keeps on this machine. Nothing is sent anywhere.
+Insights reads `recur.db`, the database Recur keeps on this machine, and adds the reports of the [other machines](/concepts/machines) it is connected to. Nothing is sent anywhere else.
 
-It can only show what that database holds:
+It can only show what those databases hold:
 
-- Agent sessions outside Recur, or in Recur on another machine, are not included.
+- Agent sessions outside Recur, or in Recur on a machine that is not connected, are not included.
+- Typical waits cannot be added up. With several machines they are those of the one with the most agent time.
 - Turns you removed with [Reset to here](/concepts/review#reset-to-here) and history wiped by **Clear all data** are gone from it too.
 - Tokens cover only the turns where the provider reported a total, and not turns from before Recur recorded it.
 - A command that was cut off, for example by quitting Recur, has no end time, so it adds no time.

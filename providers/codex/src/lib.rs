@@ -15,17 +15,19 @@ pub mod mcp;
 mod proc;
 pub mod rpc;
 pub mod runner;
+mod sandbox;
 pub mod server;
 pub mod status;
 pub mod types;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use parking_lot::Mutex;
 use recur_agent::{
     Availability, CredentialDraft, ErrorKind, Flags, HistoryMode, McpTransports, ModelChoice,
-    PermissionRoute, Provider, ProviderCaps, ProviderError, ProviderStatus, SteerSupport,
-    ToolDisplay, ToolTransport, TurnContext, TurnRequest, TurnResult,
+    ModelLogin, PermissionRoute, Provider, ProviderCaps, ProviderError, ProviderStatus,
+    SteerSupport, ToolDisplay, ToolTransport, TurnContext, TurnRequest, TurnResult,
 };
 use recur_domain::{PROVIDER_CODEX, Settings, provider_label};
 
@@ -55,6 +57,8 @@ pub struct CodexProvider {
     /// The last good `model/list` (offline fallback for slot remaps).
     last_models: Mutex<Option<Vec<types::Model>>>,
     logins: login::Logins,
+    /// One refresh of the login at a time, for a sandbox's requests.
+    refreshing: Arc<tokio::sync::Mutex<()>>,
 }
 
 const CAPS: ProviderCaps = ProviderCaps {
@@ -71,6 +75,7 @@ const CAPS: ProviderCaps = ProviderCaps {
         http: true,
         stdio: true,
     },
+    mcp_call_hold: None,
 };
 
 impl CodexProvider {
@@ -80,6 +85,7 @@ impl CodexProvider {
             cfg,
             last_models: Mutex::default(),
             logins: login::Logins::default(),
+            refreshing: Arc::default(),
         }
     }
 
@@ -259,8 +265,35 @@ impl Provider for CodexProvider {
             network_access: set.codex_network_access,
             env_scrub: env.env_scrub,
             seed_auth_from: env.seed_auth_from,
+            in_box: std::env::var_os("RECUR_SANDBOX").is_some(),
         };
         runner::run(rc, req, cx).await
+    }
+
+    /// The thread's rollout, `<CODEX_HOME>/sessions/<y>/<m>/<d>/rollout-<time>-<id>.jsonl`.
+    fn session_files(&self, handle: &str) -> Option<(PathBuf, Vec<PathBuf>)> {
+        if handle.contains(['/', '\\']) {
+            return None;
+        }
+        let root = self.probe_env().home.join("sessions");
+        let name = format!("-{handle}.jsonl");
+        let all = recur_agent::login::files_below(&root);
+        let files = all
+            .into_iter()
+            .filter(|f| !handle.is_empty() && f.to_string_lossy().ends_with(&name))
+            .collect();
+        Some((root, files))
+    }
+
+    /// This machine's Codex login, which signs a sandbox's model requests.
+    fn login(&self) -> Option<Arc<dyn ModelLogin>> {
+        let set = self.settings.lock().clone();
+        Some(Arc::new(sandbox::CodexLogin {
+            env: self.probe_env(),
+            bin: locate::locate(&set.codex_bin_path),
+            chatgpt: set.codex_chat_gpt_auth,
+            refreshing: Arc::clone(&self.refreshing),
+        }))
     }
 
     /// Codex and Claude both persist UUIDs; only Cursor's `agent-` ids are

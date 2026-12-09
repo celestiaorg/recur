@@ -114,6 +114,16 @@ The OpenAI preset is effort + verbosity. Unknown wires are dropped at save.
 | Chat fork | No provider-transcript inject; history is already in the store (cutoff cleared) |
 | MCP HTTP | Not registered for compatible slugs |
 
+## Sandboxes
+
+A sandbox's engine runs the harness itself, in the box (`docs/places.md`,
+Sandboxes). The box has the Manager's endpoints with `sk-recur-standin-<id>`
+as their key and none of their headers (`providers/compatible/src/sandbox.rs`);
+its requests go through the box's proxy to the Manager's model proxy, which
+swaps the stand-in for the endpoint's key and headers in the Manager's
+settings. Only an `https` endpoint on port 443 has a route: one on the
+Manager's loopback, or plain HTTP, is not reached from a box.
+
 ## What this is not
 
 This is **not** wrapping Claude, Cursor, or Codex. Those providers still spawn

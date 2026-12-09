@@ -3,6 +3,7 @@
 //! to `.recur/project.toml`); skills and MCP overrides save at once.
 
 mod sections;
+mod start_ready;
 
 use recur_ui::guard::Guarded;
 use recur_view_core::{ObserveState as _, Topics};
@@ -272,6 +273,9 @@ pub struct ProjectView {
     pub(crate) group_sel: Entity<Select>,
     pub(crate) icon_picker: Entity<IconPicker>,
     pub(crate) schedules: Option<(String, Entity<ScheduledPrompts>)>,
+    /// The Manager's sandboxes, for Start ready, and whether they are being read.
+    pub(crate) sandboxes: Option<recur_services::api::SandboxSettings>,
+    pub(crate) sandboxes_reading: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -392,6 +396,8 @@ impl ProjectView {
             group_sel,
             icon_picker,
             schedules: None,
+            sandboxes: None,
+            sandboxes_reading: false,
             _subs: subs,
         };
         v.sync(window, cx);

@@ -454,18 +454,22 @@ mod tests {
         ];
         let ids =
             |hits: Vec<MentionHit>| -> Vec<String> { hits.iter().map(MentionHit::key).collect() };
+        let own = |_: RefKind, id: &str| Some(id.to_owned());
         let m = crate::composer::matching_ref_hits;
         assert_eq!(
-            ids(m(&all, &projects, "login", false, "")),
+            ids(m(&all, &projects, "login", false, "", &own)),
             ["r:workspace:w2", "r:workspace:w1"]
         );
         assert_eq!(
-            ids(m(&all, &projects, "login", false, "w2")),
+            ids(m(&all, &projects, "login", false, "w2", &own)),
             ["r:workspace:w1"]
         );
-        assert_eq!(ids(m(&all, &projects, "api", false, "")), ["r:project:p1"]);
-        assert!(m(&all, &projects, "", false, "").is_empty());
-        assert_eq!(m(&all, &projects, "", true, "").len(), 4);
+        assert_eq!(
+            ids(m(&all, &projects, "api", false, "", &own)),
+            ["r:project:p1"]
+        );
+        assert!(m(&all, &projects, "", false, "", &own).is_empty());
+        assert_eq!(m(&all, &projects, "", true, "", &own).len(), 4);
     }
 
     #[test]

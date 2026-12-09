@@ -10,12 +10,14 @@ use gpui_kit::{
     AnyElement, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
+use recur_services::api::{SandboxAction, SandboxState};
 use recur_ui::fonts::Family;
 use recur_ui::style::{Tbtn, TbtnSize, button_label, tbtn};
 use recur_ui::text::{LineHeight, TextStyled, text};
 use recur_ui::{IconName, Theme, icon, motion};
 use recur_view_core::AppState;
 use recur_view_core::call;
+use recur_view_core::sandboxes::{now_ms, span_words};
 
 use crate::view::WorkspaceView;
 
@@ -73,7 +75,7 @@ impl MainOverlay {
             return div().into_any_element();
         };
         let setup_failed = ws.last_error.starts_with("setup command failed");
-        let copy = |title: &'static str, body: String| {
+        let copy = |title: String, body: String| {
             div()
                 .flex()
                 .flex_col()
@@ -164,14 +166,120 @@ impl MainOverlay {
                         )
                         .child(acts),
                 );
+        } else if let Some(m) = self.state.read(cx).moving(&self.ws_id).cloned() {
+            let s = self.state.read(cx);
+            let (title, detail) = (s.move_title(&m), s.move_detail(&m));
+            let button = |id: &'static str, label: &'static str| {
+                tbtn(id, Tbtn::Default, TbtnSize::BASE, None, cx)
+                    .debug_selector(move || id.into())
+                    .child(button_label(label, 12., 500.))
+            };
+            let mut acts = div().flex().gap(px(8.));
+            if m.can_cancel {
+                let (state, id) = (self.state.clone(), ws.id.clone());
+                acts = acts
+                    .child(button("move-cancel", "Cancel").on_click(move |_, _, cx| {
+                        state.update(cx, |s, cx| s.cancel_move(&id, cx))
+                    }));
+            }
+            if m.can_recover {
+                let (state, id) = (self.state.clone(), ws.id.clone());
+                acts = acts.child(
+                    button("recover-open", "Continue elsewhere…")
+                        .on_click(move |_, _, cx| state.update(cx, |s, cx| s.open_move(&id, cx))),
+                );
+            }
+            let sel = format!("moving={title}");
+            root = root
+                .child(spinner(self.started, window, cx))
+                .child(copy(format!("{title}…"), detail).debug_selector(move || sel))
+                .child(acts);
+        } else if let Some(b) = self.state.read(cx).sandbox(&self.ws_id).cloned() {
+            root = match b.state {
+                SandboxState::Failed => {
+                    let acts = [
+                        ("wsv-sandbox-retry", "Try again", SandboxAction::Retry),
+                        (
+                            "wsv-sandbox-remove",
+                            "Remove workspace",
+                            SandboxAction::Cancel,
+                        ),
+                    ];
+                    let acts = acts.map(|(id, label, action)| {
+                        let (state, ws) = (self.state.clone(), self.ws_id.clone());
+                        tbtn(id, Tbtn::Default, TbtnSize::BASE, None, cx)
+                            .child(button_label(label, 12., 500.))
+                            .on_click(move |_, _, cx| {
+                                state.update(cx, |s, cx| s.act_on_sandbox(&ws, action, cx))
+                            })
+                    });
+                    root.child(
+                        icon(IconName::CircleAlert)
+                            .size(px(22.))
+                            .color(hsla(t.amber)),
+                    )
+                    .child(copy("Sandbox failed to start".into(), b.why.clone()))
+                    .child(div().flex().gap(px(8.)).children(acts))
+                }
+                SandboxState::Starting if b.waking() => {
+                    let (state, ws) = (self.state.clone(), self.ws_id.clone());
+                    let since = state.read(cx).waking_since(&ws).unwrap_or_else(now_ms);
+                    let line = format!(
+                        "{} · {} · {}",
+                        b.profile_name,
+                        b.provider_name,
+                        span_words(now_ms() - since)
+                    );
+                    root.child(spinner(self.started, window, cx))
+                        .child(
+                            copy("Waking the sandbox…".into(), line)
+                                .debug_selector(|| "wsv-sandbox-waking".into()),
+                        )
+                        .child(
+                            tbtn("wsv-wake-cancel", Tbtn::Default, TbtnSize::BASE, None, cx)
+                                .debug_selector(|| "wsv-wake-cancel".into())
+                                .child(button_label("Cancel", 12., 500.))
+                                .on_click(move |_, _, cx| {
+                                    state.update(cx, |s, cx| {
+                                        s.act_on_sandbox(&ws, SandboxAction::Sleep, cx)
+                                    })
+                                }),
+                        )
+                }
+                SandboxState::Starting => {
+                    let (state, ws) = (self.state.clone(), self.ws_id.clone());
+                    root.child(spinner(self.started, window, cx))
+                        .child(copy("Starting the sandbox…".into(), b.line(now_ms())))
+                        .child(
+                            tbtn(
+                                "wsv-sandbox-cancel",
+                                Tbtn::Default,
+                                TbtnSize::BASE,
+                                None,
+                                cx,
+                            )
+                            .debug_selector(|| "wsv-sandbox-cancel".into())
+                            .child(button_label("Cancel", 12., 500.))
+                            .on_click(move |_, _, cx| {
+                                state.update(cx, |s, cx| {
+                                    s.act_on_sandbox(&ws, SandboxAction::Cancel, cx)
+                                })
+                            }),
+                        )
+                }
+                _ => root.child(spinner(self.started, window, cx)).child(copy(
+                    "Setting up the worktree…".into(),
+                    "Everything is in the sandbox. Safe to close Recur.".into(),
+                )),
+            };
         } else if ws.phase == "waiting for a slot" {
             root = root.child(spinner(self.started, window, cx)).child(copy(
-                "Waiting for a workflow slot…",
+                "Waiting for a workflow slot…".into(),
                 "Every workflow slot is busy; this starts when one frees.".into(),
             ));
         } else {
             root = root.child(spinner(self.started, window, cx)).child(copy(
-                "Creating workspace…",
+                "Creating workspace…".into(),
                 "Setting up the worktree.".into(),
             ));
         }

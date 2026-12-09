@@ -295,8 +295,11 @@ impl PrTitlebarActions {
         let github_open = github_open(pr);
         let agent_busy = !land_ws.is_empty() && s.workspaces_running.contains(&land_ws);
         let land_pending = github_open && !land_ws.is_empty() && !self.land_known;
-        let busy =
-            self.awaiting_update || !pr.updating_base.is_empty() || self.pulling || self.pushing;
+        let busy = self.awaiting_update
+            || !pr.updating_base.is_empty()
+            || self.pulling
+            || self.pushing
+            || s.offline(&pr.id);
         let remote_busy = busy || agent_busy || land_pending;
         let l = &self.land;
         let clean = github_open && !land_ws.is_empty() && !l.dirty && !l.unmerged;

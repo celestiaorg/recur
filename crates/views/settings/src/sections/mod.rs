@@ -5,14 +5,19 @@ pub mod bundles;
 pub mod data;
 pub mod editor;
 pub mod general;
-pub mod integrations;
+pub mod hosts;
+mod integrations;
 pub mod licenses;
 pub mod loops;
+pub mod machines;
+mod manager;
 pub mod mcp;
+pub(crate) mod modal;
 pub mod models;
 pub mod openai;
 pub mod providers;
 pub mod prs;
+pub mod sandboxes;
 pub mod skills;
 
 use gpui_kit::{AnyElement, Context, IntoElement, Window, div};
@@ -45,6 +50,8 @@ pub fn pane(
         Some(Section::Integrations) => v.integrations_pane(window, cx),
         Some(Section::Mcp) => v.mcp_pane(window, cx),
         Some(Section::Prs) => v.prs_pane(window, cx),
+        Some(Section::Machines) => v.machines_pane(window, cx),
+        Some(Section::Sandboxes) => v.sandboxes_pane(window, cx),
         Some(Section::Data) => v.data_pane(window, cx),
         Some(Section::Licenses) => v.licenses_pane(window, cx),
         None => div().into_any_element(),
@@ -63,8 +70,14 @@ pub fn on_field(
     match key {
         "nav-search" if ev == FieldEvent::Input => v.sync(window, cx),
         "codex-key" | "codex-bin" => v.codex_field(key, ev, value, cx),
-        "max-loops" | "max-agents" | "turn-timeout" | "sched-keep" | "branch-prefix"
-        | "new-projects-dir" => v.general_field(key, ev, value, cx),
+        "max-loops" | "max-agents" | "turn-timeout" | "permission-timeout" | "sched-keep"
+        | "branch-prefix" | "new-projects-dir" => v.general_field(key, ev, value, cx),
+        "remote-listen" | "relay-url" | "relay-token" | "pair-url" | "machine-link"
+        | "machine-target" | "machine-code" | "machine-name" | "machine-ssh" | "manager-target"
+        | "manager-code" => v.machines_field(key, ev, value, cx),
+        "sbx-l-once" | "sbx-l-month" => v.sandbox_limit_field(key, ev, &value, cx),
+        // The sentence under them reads them back.
+        "sbx-f-idle" | "sbx-f-run" | "sbx-f-cap" if ev == FieldEvent::Input => cx.notify(),
         "max-open-files" => v.editor_field(key, ev, value, cx),
         k if k.starts_with("exclude:") => v.editor_field(key, ev, value, cx),
         k if k.starts_with("bundle:") => v.bundle_field(&k["bundle:".len()..], ev, value, cx),

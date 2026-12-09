@@ -297,39 +297,54 @@ impl Engine {
         let hold = self.workspaces_pending_loop_auto_resume();
         self.launch_interrupted_chats_except(&hold).await;
         for l in self.store.workspaces() {
-            if l.archived {
-                continue;
-            }
-            if l.state == WorkspaceState::Paused && l.phase == PHASE_INTERRUPTED {
-                let Some(cp) = &l.checkpoint else {
-                    continue;
-                };
-                tracing::info!(
-                    "recur: auto-resuming loop {} from {} (iteration {})",
-                    l.id,
-                    cp.state.as_str(),
-                    cp.iteration
-                );
-                self.emit_workspace_event(
-                    &l.id,
-                    "MA",
-                    "Maestro",
-                    "Reloop restarted: resuming from the last checkpoint.",
-                );
-            } else if l.state == WorkspaceState::Queued {
-                // Nothing ran; without this it would sit queued forever (the
-                // drain only fires when another loop exits).
-                tracing::info!("recur: starting queued loop {} after restart", l.id);
-            } else {
-                continue;
-            }
-            self.resume(&l.id).await;
-            self.launch_interrupted_chats_for(&l.id).await;
+            self.auto_resume_one(l).await;
         }
         self.launch_remaining_interrupted_chats().await;
+        self.recover_openings();
+        self.resume_answered();
         // Subagent watchers re-arm only after interrupted chats launched.
         self.rearm_chat_children().await;
         self.rearm_app_reports();
+    }
+
+    async fn auto_resume_one(&self, l: Workspace) {
+        if l.archived || l.released.is_some() {
+            return;
+        }
+        if l.state == WorkspaceState::Paused && l.phase == PHASE_INTERRUPTED {
+            let Some(cp) = &l.checkpoint else {
+                return;
+            };
+            tracing::info!(
+                "recur: auto-resuming loop {} from {} (iteration {})",
+                l.id,
+                cp.state.as_str(),
+                cp.iteration
+            );
+            self.emit_workspace_event(
+                &l.id,
+                "MA",
+                "Maestro",
+                "Reloop restarted: resuming from the last checkpoint.",
+            );
+        } else if l.state == WorkspaceState::Queued {
+            // Nothing ran; without this it would sit queued forever (the
+            // drain only fires when another loop exits).
+            tracing::info!("recur: starting queued loop {} after restart", l.id);
+        } else {
+            return;
+        }
+        self.resume(&l.id).await;
+        self.launch_interrupted_chats_for(&l.id).await;
+    }
+
+    /// AutoResume of a workspace that just came in.
+    pub(crate) async fn auto_resume_workspace(&self, id: &str) {
+        if let Some(l) = self.store.workspace(id) {
+            self.auto_resume_one(l).await;
+        }
+        self.launch_interrupted_chats_for(id).await;
+        self.rearm_chat_children().await;
     }
 
     /// The workspaces AutoResume will call Resume on.
@@ -339,6 +354,7 @@ impl Engine {
             .into_iter()
             .filter(|l| {
                 !l.archived
+                    && l.released.is_none()
                     && ((l.state == WorkspaceState::Paused
                         && l.phase == PHASE_INTERRUPTED
                         && l.checkpoint.is_some())

@@ -96,7 +96,7 @@ pub async fn probe(
     let out = async {
         let client = Client::new(srv.conn().clone());
         let acct = client
-            .account_read(&ctx)
+            .account_read(&ctx, false)
             .await
             .map_err(|e| format!("account/read: {e}"))?;
         let Some(account) = acct.account else {
@@ -115,6 +115,16 @@ pub async fn probe(
     .await;
     srv.close().await;
     out
+}
+
+/// Has a throwaway app-server refresh the ChatGPT login in Recur's `CODEX_HOME`.
+pub async fn refresh(env: &ProbeEnv, bin: &str) -> Result<(), String> {
+    let ctx = Ctx::new(CancellationToken::new()).with_timeout(PROBE_TIMEOUT);
+    let srv = start(env, bin, "", true, &ctx).await?;
+    let client = Client::new(srv.conn().clone());
+    let out = client.account_read(&ctx, true).await;
+    srv.close().await;
+    out.map(drop).map_err(|e| format!("account/read: {e}"))
 }
 
 /// The status card without touching settings, plus the models the probe listed.

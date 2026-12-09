@@ -5,22 +5,32 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
     App, AppContext, AsyncApp, Context, Entity, EventEmitter, Global, SharedString, Task,
 };
 use recur_domain::{
-    BriefingSnapshot, DiffStat, InboxItem, OpenPathResult, PermissionRequest, Policy, Pr, Project,
-    ProjectGroup, Resource, RunCommand, ScheduledPrompt, Settings, UserQuestion, Workspace,
+    BriefingSnapshot, DiffStat, InboxItem, OpenPathResult, PermissionRequest, Place, Policy, Pr,
+    Project, ProjectGroup, Released, Resource, RunCommand, ScheduledPrompt, Settings, UserQuestion,
+    Workspace,
 };
 use recur_services::Services;
-use recur_services::api::{Snapshot, TerminalDockChrome, TerminalThemeInfo, ThemeInfo};
+use recur_services::api::{
+    PromptActionInfo, Snapshot, TerminalDockChrome, TerminalThemeInfo, ThemeInfo,
+};
+use recur_services::api::{
+    SandboxAction, SandboxState, Sandboxes, SaveStatus, WorkspaceMove, sandbox_of, sandbox_place,
+};
 use recur_services::events::MenuState;
+use recur_services::machines::{Known, Machine, MachineState};
 use recur_ui::theme::{Appearance, SystemSync};
 use recur_ui::widgets::{ToastKind, ToastOptions, push_toast};
 
 use crate::local_storage::LocalStorage;
+use crate::models::{CatalogModel, flatten_model_catalog};
 use crate::modes::ws_main_blocked;
 use crate::nav::{Crumb, CrumbStyle, ViewName, seg};
 use crate::prefs::{
@@ -159,6 +169,10 @@ pub struct Overlays {
     pub open_in: bool,
     pub run_menu: bool,
     pub stop_menu: bool,
+    /// The "Move to…" picker.
+    pub move_to: Option<crate::moves::MoveTo>,
+    /// The panel of this workspace's sandbox.
+    pub sandbox: Option<String>,
     pub syntax_mode: bool,
     pub new_task: bool,
     pub new_project: bool,
@@ -192,6 +206,7 @@ impl Overlays {
             || self.open_in
             || self.run_menu
             || self.stop_menu
+            || self.move_to.is_some()
             || self.syntax_mode
             || self.shortcuts
             || self.new_task
@@ -210,12 +225,14 @@ impl Overlays {
             || self.syntax_mode
             || self.run_menu
             || self.stop_menu
+            || self.move_to.is_some()
             || self.keybinding_menu
             || self.chat_overlay_open()
             || self.pr_review.is_some()
     }
 
-    fn close_palettes(&mut self) {
+    pub(crate) fn close_palettes(&mut self) {
+        self.move_to = None;
         self.palette = false;
         self.commands = false;
         self.shortcuts = false;
@@ -268,11 +285,56 @@ pub type DropHook = std::rc::Rc<dyn Fn(&[String])>;
 /// Writes the pending editor session now (`flushEditorSessionNow`).
 pub type SessionFlusher = std::rc::Rc<dyn Fn(&mut App)>;
 
+/// "just now", "2 min ago", "3 hours ago", "5 days ago".
+pub(crate) fn saved_ago(at: i64, now: i64) -> String {
+    let n = |n: i64, unit: &str| format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" });
+    match (now - at).max(0) / 60_000 {
+        0 => "just now".to_owned(),
+        m if m < 60 => format!("{m} min ago"),
+        m if m < 24 * 60 => n(m / 60, "hour"),
+        m => n(m / (24 * 60), "day"),
+    }
+}
+
+/// A machine a project's new work can run on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunPlace {
+    /// Empty is this machine.
+    pub key: String,
+    pub name: String,
+    /// It has the project; else Recur sets it up there.
+    pub there: bool,
+}
+
 pub struct AppState {
     pub(crate) services: Services,
     pub(crate) storage: LocalStorage,
 
     // ---- data (seeded from the backend, updated by events) ----
+    /// The other machines, whose rows the lists below also hold.
+    pub machines: Vec<Machine>,
+    /// Where each project's new workspaces run, as last picked: a machine key.
+    pub(crate) runs_on: BTreeMap<String, String>,
+    /// The projects whose ports on other machines are forwarded by themselves.
+    pub(crate) forwarded: BTreeSet<String>,
+    /// The newest saves of workspaces of other machines that were looked at.
+    pub(crate) saves: BTreeMap<String, SaveStatus>,
+    /// Workspaces on their way between machines, and the moves that failed.
+    pub moves: Vec<WorkspaceMove>,
+    pub sandboxes: Sandboxes,
+    /// Sandboxes that may be left alone, not said yet.
+    pub(crate) newly_safe: Vec<String>,
+    /// When each waking sandbox was first seen waking, by workspace, in Unix ms.
+    pub(crate) waking: BTreeMap<String, i64>,
+    /// The workspace whose terminal a person last opened.
+    terminal_asked: Option<String>,
+    /// What the next press does to the sandbox whose panel is open.
+    pub(crate) armed_sandbox: Option<SandboxAction>,
+    pub(crate) sandbox_menu: bool,
+    /// The copy the next press discards, by workspace and machine.
+    pub(crate) armed_copy: Option<(String, String)>,
+    /// What each of them last said it offers.
+    pub(crate) known: HashMap<String, MachineKnown>,
     pub project_groups: Vec<ProjectGroup>,
     pub projects: Vec<Project>,
     pub workspaces: Vec<Workspace>,
@@ -311,7 +373,8 @@ pub struct AppState {
     pub(crate) running_agent_ids: BTreeMap<String, BTreeSet<String>>,
     pub(crate) agent_event_seq: u64,
     pub(crate) workspace_agent_event_seq: HashMap<String, u64>,
-    pub(crate) agents_running_seed_gen: u64,
+    /// By machine key; "" is this one.
+    pub(crate) agents_running_seed_gen: BTreeMap<String, u64>,
     pub(crate) briefing_refresh: Option<Task<()>>,
     pub(crate) git_warned: bool,
     pub(crate) last_github_pr_sync: Option<std::time::Instant>,
@@ -401,6 +464,62 @@ pub struct AppState {
 
 impl EventEmitter<ShellEvent> for AppState {}
 
+fn place_name(p: &Place) -> &str {
+    if p.name.is_empty() {
+        &p.machine
+    } else {
+        &p.name
+    }
+}
+
+fn moved_reason(r: &Released) -> String {
+    format!(
+        "This workspace is now on {}. This copy is read-only.",
+        place_name(&r.to)
+    )
+}
+
+/// What a row says about where it is, when that is not this machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaceMark {
+    pub name: String,
+    pub title: String,
+    pub offline: bool,
+    /// On its way there.
+    pub moving: bool,
+    /// A sandbox's state, and whether it runs.
+    pub sandbox: Option<(SandboxState, bool)>,
+}
+
+impl PlaceMark {
+    pub fn icon(&self) -> recur_ui::IconName {
+        if let Some((state, runs)) = self.sandbox {
+            return crate::sandboxes::sandbox_icon(state, runs);
+        }
+        match (self.moving, self.offline) {
+            (true, _) => recur_ui::IconName::ArrowRightLeft,
+            (_, true) => recur_ui::IconName::ServerOff,
+            (_, false) => recur_ui::IconName::Server,
+        }
+    }
+}
+
+/// An id that is only a place: this machine's is empty.
+pub fn place_id(key: &str) -> String {
+    match key {
+        "" => String::new(),
+        key => format!("{key}{}", recur_domain::MACHINE_SEP),
+    }
+}
+
+/// What a machine said it offers, as views use it.
+#[derive(Clone)]
+pub struct MachineKnown {
+    pub known: Arc<Known>,
+    pub models: Arc<[CatalogModel]>,
+    pub prompts: Rc<Vec<PromptActionInfo>>,
+}
+
 /// `call()`: await a service call; on failure push `"{fail}: {message}"` as an error toast and
 /// return `None`.
 pub async fn call<T>(
@@ -418,6 +537,18 @@ pub async fn call<T>(
     }
 }
 
+/// [`call`] for a read a view makes on its own: a machine out of reach already has its strip.
+pub async fn call_read<T>(
+    cx: &mut AsyncApp,
+    fut: impl Future<Output = recur_services::Result<T>>,
+    fail: &str,
+) -> Option<T> {
+    match fut.await {
+        Err(e) if e.kind == recur_services::ErrorKind::Unreached => None,
+        done => call(cx, async { done }, fail).await,
+    }
+}
+
 /// Push a toast from anywhere with an app context.
 pub fn toast(kind: ToastKind, text: impl Into<SharedString>, cx: &mut App) {
     push_toast(kind, text, ToastOptions::default(), cx);
@@ -430,6 +561,19 @@ impl AppState {
         let appearance = prefs::load_appearance(&storage);
         let native_dark = prefs::load_system_dark(&storage);
         let mut state = Self {
+            machines: services.machines.list(),
+            runs_on: BTreeMap::new(),
+            forwarded: BTreeSet::new(),
+            saves: BTreeMap::new(),
+            moves: Vec::new(),
+            sandboxes: Sandboxes::default(),
+            newly_safe: Vec::new(),
+            waking: BTreeMap::new(),
+            armed_sandbox: None,
+            sandbox_menu: false,
+            terminal_asked: None,
+            armed_copy: None,
+            known: HashMap::new(),
             services,
             project_groups: Vec::new(),
             projects: Vec::new(),
@@ -459,7 +603,7 @@ impl AppState {
             running_agent_ids: BTreeMap::new(),
             agent_event_seq: 0,
             workspace_agent_event_seq: HashMap::new(),
-            agents_running_seed_gen: 0,
+            agents_running_seed_gen: BTreeMap::new(),
             briefing_refresh: None,
             git_warned: false,
             last_github_pr_sync: None,
@@ -524,7 +668,348 @@ impl AppState {
             storage,
         };
         state.init_themes();
+        state.read_known();
+        state.read_moves();
+        state.read_sandboxes();
         state
+    }
+
+    /// Takes over what the machines last said; true when that changed.
+    pub(crate) fn read_known(&mut self) -> bool {
+        let old = std::mem::take(&mut self.known);
+        let mut changed = false;
+        for m in &self.machines {
+            let Some(known) = self.services.machines.known(&m.key) else {
+                continue;
+            };
+            let kept = old.get(&m.key).filter(|k| Arc::ptr_eq(&k.known, &known));
+            changed |= kept.is_none();
+            let entry = kept.cloned().unwrap_or_else(|| MachineKnown {
+                models: flatten_model_catalog(&known.models).into(),
+                prompts: Rc::new(known.prompts.clone()),
+                known,
+            });
+            self.known.insert(m.key.clone(), entry);
+        }
+        changed
+    }
+
+    /// The machine `id` is on; `None` is this one.
+    pub fn place(&self, id: &str) -> Option<String> {
+        if self.machines.is_empty() {
+            return recur_domain::machine_of(id).map(str::to_owned);
+        }
+        self.services.machines.place(id)
+    }
+
+    /// Every workspace but the working copies that are not their project row's own: those of
+    /// the other machines that have the project.
+    pub fn listed_workspaces(&self) -> Vec<&Workspace> {
+        let own = |w: &&Workspace| !w.is_main || self.place(&w.id) == self.place(&w.project_id);
+        self.workspaces.iter().filter(own).collect()
+    }
+
+    /// What the machine `id` is on offers; `None` for this machine, and for one that has not
+    /// said yet.
+    pub fn known(&self, id: &str) -> Option<&MachineKnown> {
+        self.known.get(&self.place(id)?)
+    }
+
+    /// The settings of the machine `id` is on, for what its agents run with.
+    pub fn settings_on(&self, id: &str) -> Option<&Settings> {
+        match self.place(id) {
+            None => self.settings.as_ref(),
+            Some(_) => self.known(id).map(|k| &k.known.settings),
+        }
+    }
+
+    /// Open In has something to offer: the folder is here, or ssh reaches it.
+    pub fn can_open_in(&self, id: &str) -> bool {
+        self.place(id).is_none() || self.machine(id).is_some_and(|m| !m.ssh.is_empty())
+    }
+
+    /// Says why a change at `id` cannot be made while its machine is out of reach; false when it
+    /// can.
+    pub fn refuse_offline(&self, id: &str, cx: &mut App) -> bool {
+        let why = self.offline_reason(id);
+        if let Some(why) = &why {
+            toast(ToastKind::Error, why.clone(), cx);
+        }
+        why.is_some()
+    }
+
+    /// Parked items that need the human, per workspace whose machine is in reach.
+    pub fn parked_needs_you(&self) -> BTreeMap<String, usize> {
+        let mut parked = crate::modes::parked_needs_you_by_workspace(
+            &self.workspaces,
+            &self.user_questions,
+            &self.permission_requests,
+        );
+        parked.retain(|id, _| !self.offline(id));
+        parked
+    }
+
+    /// Another machine's workspace, of which only a copy is left here.
+    pub fn released(&self, id: &str) -> Option<&Released> {
+        // While it is under way it is shown as what it will be again.
+        match self.moving(id) {
+            Some(_) => None,
+            None => self.workspace(id)?.released.as_ref(),
+        }
+    }
+
+    /// Why nothing can be changed at `id`: its machine is out of reach, or it moved.
+    pub fn offline_reason(&self, id: &str) -> Option<String> {
+        let moved = self.released(id).map(moved_reason);
+        let held = || self.moving(id).filter(|m| m.held());
+        moved
+            .or_else(|| held().map(|m| self.move_line(m)))
+            .or_else(|| self.machine_reason(id))
+    }
+
+    fn machine_reason(&self, id: &str) -> Option<String> {
+        if !self.out_of_reach(id) {
+            return None;
+        }
+        if let Some(b) = self.sandbox(id) {
+            return Some(self.sandbox_line(b));
+        }
+        Some(match self.machine(id) {
+            None => "This machine was removed from Recur.".to_owned(),
+            Some(m) => match &m.state {
+                MachineState::Connecting => format!("Connecting to {}…", m.name),
+                MachineState::Refused(why) => format!("{} refused this device: {why}", m.name),
+                _ => format!("{} is offline.", m.name),
+            },
+        })
+    }
+
+    /// The machine `id` is on; `None` for this one.
+    pub fn machine(&self, id: &str) -> Option<&Machine> {
+        let key = self.place(id)?;
+        self.machines.iter().find(|m| m.key == key)
+    }
+
+    /// The name of the machine `id` is on, for rows that mix machines.
+    pub fn machine_name(&self, id: &str) -> Option<&str> {
+        self.machine(id).map(|m| m.name.as_str())
+    }
+
+    /// `label`, saying which machine it is on when that is not this one.
+    pub fn on_machine_label(&self, id: &str, label: &str) -> String {
+        match self.machine_name(id) {
+            Some(m) if label.is_empty() => m.to_string(),
+            Some(m) => format!("{label} on {m}"),
+            None => label.to_string(),
+        }
+    }
+
+    /// The machines that have a project: key and name, this one (an empty key) first.
+    pub fn project_places(&self, project_id: &str) -> Vec<(String, String)> {
+        let name = |key: &str| self.machines.iter().find(|m| m.key == key);
+        let places = self.services.machines.project_places(project_id);
+        let named = places.into_iter().filter_map(|(key, _)| match key {
+            None => Some((String::new(), "This machine".to_owned())),
+            Some(key) => {
+                let m = name(&key).filter(|m| !m.sandbox)?;
+                Some((key.clone(), m.name.clone()))
+            }
+        });
+        named.collect()
+    }
+
+    /// Where a project's new work can run: the machines that have it, then those it would be set
+    /// up on first.
+    pub fn run_places(&self, project_id: &str) -> Vec<RunPlace> {
+        let place =
+            |there: bool| move |(key, name): (String, String)| RunPlace { key, name, there };
+        let has = self.project_places(project_id);
+        let others = std::iter::once((String::new(), "This machine".to_owned()))
+            .chain(
+                self.machines
+                    .iter()
+                    .filter(|m| !m.sandbox)
+                    .map(|m| (m.key.clone(), m.name.clone())),
+            )
+            .filter(|(key, _)| !has.iter().any(|(k, _)| k == key));
+        let others: Vec<_> = others.map(place(false)).collect();
+        // One a sandbox provider, with the profile last picked when it has it: profiles are
+        // the same everywhere.
+        let choices = &self.sandboxes.choices;
+        let picked = self.runs_on.get(project_id).and_then(|k| sandbox_of(k));
+        let picked = picked.map(|(_, profile)| profile);
+        let mut boxes: Vec<RunPlace> = Vec::new();
+        for c in choices {
+            let of = |k: &str| sandbox_of(k).is_some_and(|(p, _)| p == c.provider);
+            if boxes.iter().any(|b| of(&b.key)) {
+                continue;
+            }
+            let offers = |f: &str| {
+                choices
+                    .iter()
+                    .any(|x| x.provider == c.provider && x.profile == f)
+            };
+            let profile = picked.filter(|f| offers(f)).unwrap_or(&c.profile);
+            boxes.push(RunPlace {
+                key: sandbox_place(&c.provider, profile),
+                name: c.provider_name.clone(),
+                there: true,
+            });
+        }
+        let all = has.into_iter().map(place(true)).chain(others);
+        all.chain(boxes).collect()
+    }
+
+    /// The machine a project's new workspaces run on: the one last picked while there is one,
+    /// else the project's own.
+    pub fn runs_on(&self, project_id: &str) -> String {
+        let picked = self.runs_on.get(project_id);
+        let is = |key: &str| {
+            key.is_empty()
+                || self.sandbox_choice(key).is_some()
+                || self.machines.iter().any(|m| m.key == key && !m.sandbox)
+        };
+        match picked.filter(|key| is(key)) {
+            Some(key) => key.clone(),
+            None => self.place(project_id).unwrap_or_default(),
+        }
+    }
+
+    pub fn set_runs_on(&mut self, project_id: &str, key: &str, cx: &mut Context<Self>) {
+        self.runs_on.insert(project_id.to_owned(), key.to_owned());
+        cx.notify();
+        let services = self.services.clone();
+        let (project, key) = (project_id.to_owned(), key.to_owned());
+        cx.background_spawn(async move {
+            let _ = services.shell.set_runs_on(&project, &key).await;
+        })
+        .detach();
+    }
+
+    /// Asks the Manager how recent the newest save of a workspace on another machine is.
+    pub fn refresh_save(&mut self, id: &str, cx: &mut Context<Self>) {
+        let here = self.place(id).is_none() && self.workspace(id).is_some();
+        if self.machines.is_empty() || here {
+            return;
+        }
+        let (manager, id) = (self.services.manager.clone(), id.to_owned());
+        cx.spawn(async move |this, cx| {
+            let Ok(status) = manager.save_status(&id).await else {
+                return;
+            };
+            let _ = this.update(cx, |s, cx| {
+                if s.saves.get(&id) != Some(&status) {
+                    s.saves.insert(id, status);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// "Backed up 2 min ago on Mac mini.", or why there is no backup of a workspace.
+    pub fn saved_line(&self, id: &str) -> Option<String> {
+        let s = self.saves.get(id)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let saved = match s.saved_at {
+            0 if s.why.is_empty() => return None,
+            0 => "Not backed up.".to_owned(),
+            at => format!("Backed up {} on {}.", saved_ago(at, now), s.keeper),
+        };
+        Some(format!("{saved} {}", s.why).trim().to_owned())
+    }
+
+    /// What the newest save of a workspace lacks.
+    pub fn save_left(&self, id: &str) -> Vec<String> {
+        self.saves
+            .get(id)
+            .map(|s| s.left.clone())
+            .unwrap_or_default()
+    }
+
+    /// Where `id` is, for its row; `None` on this machine.
+    pub fn place_mark(&self, id: &str) -> Option<PlaceMark> {
+        match self.workspace(id) {
+            Some(w) => self.workspace_mark(w),
+            None => self.machine_mark(id),
+        }
+    }
+
+    /// [`Self::place_mark`] of a row at hand.
+    pub fn workspace_mark(&self, w: &Workspace) -> Option<PlaceMark> {
+        if let Some(m) = self.moving(&w.id) {
+            return Some(PlaceMark {
+                name: self.move_place(&m.to, &m.to_name),
+                title: self.move_line(m),
+                offline: false,
+                moving: true,
+                sandbox: None,
+            });
+        }
+        match &w.released {
+            Some(r) => Some(PlaceMark {
+                name: place_name(&r.to).to_owned(),
+                title: moved_reason(r),
+                offline: true,
+                moving: false,
+                sandbox: None,
+            }),
+            None => match self.sandbox(&w.id) {
+                Some(b) => Some(self.sandbox_mark(b)),
+                None => self.machine_mark(&w.id),
+            },
+        }
+    }
+
+    fn machine_mark(&self, id: &str) -> Option<PlaceMark> {
+        if self.machines.is_empty() {
+            return None;
+        }
+        let name = match (self.place(id)?, self.machine(id)) {
+            (_, Some(m)) => m.name.clone(),
+            _ => "a machine that was removed".to_owned(),
+        };
+        let why = self.machine_reason(id);
+        Some(PlaceMark {
+            moving: false,
+            sandbox: None,
+            offline: why.is_some(),
+            title: {
+                let place =
+                    why.map_or_else(|| format!("On {name}"), |w| w.trim_end_matches('.').into());
+                match self.saves.get(id) {
+                    Some(s) if s.saved_at != 0 => {
+                        format!(
+                            "{place} · Backed up {}",
+                            saved_ago(s.saved_at, crate::sandboxes::now_ms())
+                        )
+                    }
+                    Some(s) if !s.why.is_empty() => format!("{place} · Not backed up"),
+                    _ => place,
+                }
+            },
+            name,
+        })
+    }
+
+    /// `id` is on a machine that is not connected: its rows are the last known ones and take
+    /// no changes.
+    pub fn offline(&self, id: &str) -> bool {
+        self.out_of_reach(id)
+            || self.released(id).is_some()
+            || self.moving(id).is_some_and(WorkspaceMove::held)
+    }
+
+    /// Nothing that could run anything of `id` is connected, whatever its rows last said.
+    pub fn runs_nothing(&self, id: &str) -> bool {
+        self.place(id).is_some() && self.machine(id).is_none_or(|m| !m.connected())
+    }
+
+    pub(crate) fn out_of_reach(&self, id: &str) -> bool {
+        // What sleeps wakes for what a person does.
+        !self.sandbox_wakes(id) && self.runs_nothing(id)
     }
 
     /// Creates the entity and installs it as the app's global.
@@ -616,6 +1101,7 @@ impl AppState {
             || o.syntax_mode
             || o.run_menu
             || o.stop_menu
+            || o.move_to.is_some()
             || o.keybinding_menu
             || o.chat_overlay_open()
             || !self.permission_requests.is_empty()
@@ -634,6 +1120,7 @@ impl AppState {
             || o.open_in
             || o.run_menu
             || o.stop_menu
+            || o.move_to.is_some()
             || o.syntax_mode
             || o.shortcuts
             || !self.permission_requests.is_empty()
@@ -697,6 +1184,7 @@ impl AppState {
             if self.view != ViewName::Detail
                 || self.selected_workspace_id.is_empty()
                 || ws_main_blocked(self.selected_workspace())
+                || !self.can_open_in(&self.selected_workspace_id)
             {
                 return;
             }
@@ -989,6 +1477,7 @@ impl AppState {
         if id.is_empty() {
             return;
         }
+        self.terminal_asked = on.then(|| id.to_owned());
         self.dock.set_open(id, on);
         self.show_center_terminal(id, on);
         self.persist_dock_chrome(id, cx);
@@ -1002,9 +1491,12 @@ impl AppState {
         }
     }
 
-    /// The terminal is open, and not a view of a hidden center.
+    /// The terminal is open, and not a view of a hidden center. One that was open when its
+    /// sandbox went to sleep shows when a person asks for it: that wakes the sandbox, and
+    /// looking at the workspace does not.
     pub fn terminal_shown(&self, id: &str) -> bool {
         self.dock.is_open(id)
+            && (!self.sandbox_wakes(id) || self.terminal_asked.as_deref() == Some(id))
             && !(self.center_hidden(id)
                 && self.terminal_placement(id) == prefs::TerminalPlacement::Center)
     }
@@ -1349,7 +1841,7 @@ impl AppState {
             TermEvent::Open { workspace_id, .. } => {
                 self.chat.opened_terminals.insert(workspace_id.clone());
             }
-            TermEvent::Data { .. } => return,
+            TermEvent::Data { .. } | TermEvent::Detached { .. } => return,
         }
         self.changed(crate::topics::Topics::RUN, cx);
     }

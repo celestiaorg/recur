@@ -126,8 +126,61 @@ off, Codex `request_permissions` and sandbox exceptions
 (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`,
 `item/permissions/requestApproval`) pause the turn until the human answers in
 Recur’s permission UI: the same cards as Claude Code’s `permission_request`
-tool. Codex does not use that MCP tool. MCP elicitations still auto-accept so
+tool. Codex does not use that MCP tool, and waits on an approval as long as it
+takes; Recur's own tools get `tool_timeout_sec` for the same reason. MCP elicitations still auto-accept so
 Recur’s own tools do not double-prompt.
+
+## Its own tools, everywhere
+
+Codex runs natively (`Provider::native`): with its own tools, in the worktree,
+reading `AGENTS.md` and its project config itself, on this Mac, on another
+machine and in a sandbox alike (`docs/places.md`, Sandboxes).
+
+## Sandboxes
+
+A sandbox's Codex turn runs in the box, as anywhere. Only its model requests
+leave it, through the Manager's model proxy, which signs them with the Manager's
+login (`sandbox.rs`, `CodexLogin`):
+
+- **Stand-in.** At its start and every wake the box gets `~/.codex/auth.json`
+  in ChatGPT mode, which Recur's `CODEX_HOME` in the box seeds from: unsigned
+  (`alg: none`) id and access tokens with placeholder user and email, `exp` in
+  2100, and the real `chatgpt_account_id` and plan, which are identifiers that
+  routing needs (without the account id Codex stops with "selected workspace
+  missing from routing discovery"). The refresh token is a placeholder. With a
+  near `exp` Codex would try `auth.openai.com/oauth/token` again and again and
+  never run the turn, so the stand-in never expires.
+- **Routes.** `chatgpt.com`: `POST /backend-api/codex/responses` and its
+  WebSocket (`GET` with an upgrade), `GET /backend-api/wham/accounts/check`
+  (routing discovery; the turn fails without it) and `GET
+  /backend-api/codex/models`. Plugins, `ps/mcp`, analytics, user settings and
+  `ab.chatgpt.com` are refused without effect. `Authorization` and
+  `chatgpt-account-id` are swapped. A plain-HTTP base URL does not work (Codex
+  refuses one: "workspace backend must use an HTTPS origin"), so the proxy is
+  transparent: `HTTPS_PROXY` and the Manager's CA in `SSL_CERT_FILE`.
+- **The Manager's login** is Recur's `CODEX_HOME` there (seeded from
+  `~/.codex/auth.json` as for any turn, or a Recur browser sign-in), read at
+  each request. Within five minutes of its expiry, or after a 401, a throwaway
+  app-server refreshes it with `account/read` and `refreshToken: true`, one at a
+  time; when that fails, the token it has is used. `codex login status` does
+  not refresh. A Manager whose Codex uses an API key cannot sign for a box: the
+  model request is refused with words that say to turn on ChatGPT sign-in
+  there. OpenCode in a box signs in to ChatGPT with this same stand-in (the
+  same OAuth client), so this login signs its requests too
+  (`docs/acp-provider.md`).
+- **Sandbox mode**: `danger-full-access` (`RunConfig::in_box`, from
+  `RECUR_SANDBOX`). Codex's `workspace-write` and `read-only` start bubblewrap,
+  which needs user namespaces; an unprivileged box (no capabilities, Docker's
+  default seccomp) has none, so every command failed (tested with 0.170.0;
+  `use_legacy_landlock` did not help). The box is the sandbox. A read-only turn
+  (Ask, Plan, Review) gets `approval_policy=untrusted` instead, so anything but
+  a known-safe read asks first.
+- **Sessions** are the box's (`<dataDir>/codex-home/sessions`). A save carries
+  the rollout of each chat (`Provider::session_files`), so a box made again from
+  a save resumes its threads.
+- An npm install's binary is found behind its Node wrapper
+  (`node_modules/@openai/codex-<platform>/vendor/<target>/bin/codex`), as the
+  box image installs it.
 
 ## Limitations
 

@@ -50,10 +50,13 @@ use recur_engine::view::subagent::{
     parse_list_agents, parse_send_message_args, parse_subagent_args, send_message_label,
     send_message_meta,
 };
+use recur_services::machines::IdKind;
 use recur_view_widgets::findings_ui::{
     ListedFinding, ListedFindings, finding_loc_suffix, finding_matches_ref, listed_from_store,
     parse_listed_finding, resolve_list_findings,
 };
+
+use crate::chat::HostIds;
 
 /// What the per-tool presentation reads beyond the row itself.
 #[derive(Clone, Copy, Default)]
@@ -66,6 +69,8 @@ pub struct ToolCx<'a> {
     pub findings: &'a [Finding],
     pub prs: &'a [Pr],
     pub workspace_id: &'a str,
+    /// The machine that wrote the ids in the calls and results, when it is not this one.
+    pub host: Option<&'a HostIds>,
     /// The overview briefs and the workspace / project lists `present_workspace` hydrates from.
     pub briefs: &'a [WorkspaceBrief],
     pub workspaces: &'a [HydrateWorkspace],
@@ -1434,7 +1439,42 @@ impl<'a> ToolView<'a> {
     }
 
     pub fn child_tool_id(&self) -> String {
-        self.arg_str("workspace_id").unwrap_or("").to_string()
+        let id = self.arg_str("workspace_id").unwrap_or("");
+        self.host_id(IdKind::Workspace, id)
+    }
+
+    fn host_id(&self, kind: IdKind, id: &str) -> String {
+        match self.cx.host {
+            Some(h) if !id.is_empty() => h.machines.shown(&h.key, kind, id),
+            _ => id.to_string(),
+        }
+    }
+
+    fn host_target(&self, target: &str) -> String {
+        let Some((kind, rest)) = target.split_once(':').filter(|(k, _)| *k != "view") else {
+            return target.to_string();
+        };
+        let (id, after) = rest.split_at(rest.find(':').unwrap_or(rest.len()));
+        let of = match kind {
+            "workspace" | "loop" | "chat" => IdKind::Workspace,
+            "pr" => IdKind::Pr,
+            _ => IdKind::Other,
+        };
+        format!("{kind}:{}{after}", self.host_id(of, id))
+    }
+
+    fn host_brief(&self, mut b: WorkspaceBrief) -> WorkspaceBrief {
+        for (kind, id) in [
+            (IdKind::Workspace, &mut b.workspace_id),
+            (IdKind::Project, &mut b.project_id),
+            (IdKind::Pr, &mut b.pr_id),
+        ] {
+            *id = self.host_id(kind, id);
+        }
+        for a in std::iter::once(&mut b.primary).chain(&mut b.secondary) {
+            a.target = self.host_target(&a.target);
+        }
+        b
     }
 
     /// Engine refusals come back as "merge_child: …" text, not tool errors.
@@ -1597,14 +1637,22 @@ impl<'a> ToolView<'a> {
         if self.m.result_error {
             return None;
         }
-        parse_list_workspace_briefs(&self.m.result)
+        let mut list = parse_list_workspace_briefs(&self.m.result)?;
+        list.workspaces = list
+            .workspaces
+            .into_iter()
+            .map(|b| self.host_brief(b))
+            .collect();
+        Some(list)
     }
 
     pub fn workspace_context_result(&self) -> Option<WorkspaceContextView> {
         if self.m.result_error {
             return None;
         }
-        parse_workspace_context(&self.m.result)
+        let mut context = parse_workspace_context(&self.m.result)?;
+        context.brief = self.host_brief(context.brief);
+        Some(context)
     }
 
     pub fn present_workspace_input_id(&self) -> String {
@@ -1618,7 +1666,9 @@ impl<'a> ToolView<'a> {
     /// `presentWorkspaceResult`.
     pub fn present_workspace_result(&self) -> Option<PresentWorkspaceView> {
         let target = parse_present_workspace_target(&self.null_input());
-        let hydrate = |card: PresentWorkspaceView| {
+        let hydrate = |mut card: PresentWorkspaceView| {
+            card.target = self.host_target(&card.target);
+            card.brief = card.brief.map(|b| self.host_brief(b));
             hydrate_present_brief(&card, self.cx.briefs, self.cx.workspaces, self.cx.projects)
         };
         if self.m.result_pending {

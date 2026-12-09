@@ -18,4 +18,4 @@ pub mod tabs;
 pub mod wakeups;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

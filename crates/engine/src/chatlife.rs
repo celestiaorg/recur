@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use parking_lot::{Mutex, MutexGuard};
 use recur_agent::{Steer, SteerInbox};
+use recur_domain::Refusal;
 use tokio::sync::{Notify, OwnedMutexGuard, mpsc};
 use tokio::task::AbortHandle;
 use tokio_util::sync::CancellationToken;
@@ -33,6 +34,8 @@ use crate::codes::{
 #[derive(Default)]
 struct TurnFlags {
     armed: Duration,
+    /// The human is deciding this many of the turn's permission requests.
+    holds: usize,
     timer: Option<AbortHandle>,
     parked: bool,
     /// User Stop (CancelChat); a park must not override it.
@@ -186,6 +189,16 @@ impl ChatTurn {
         self.rearm_locked(&mut f);
     }
 
+    /// Stops the deadline until the guard drops; it then starts over.
+    pub(crate) fn hold_deadline(self: &Arc<Self>) -> DeadlineHold {
+        let mut f = self.flags.lock();
+        f.holds += 1;
+        if let Some(t) = f.timer.take() {
+            t.abort();
+        }
+        DeadlineHold(Arc::clone(self))
+    }
+
     /// Stops a pending deadline (the turn is ending).
     pub fn disarm(&self) {
         let mut f = self.flags.lock();
@@ -196,7 +209,7 @@ impl ChatTurn {
     }
 
     fn rearm_locked(self: &Arc<Self>, f: &mut TurnFlags) {
-        if f.armed.is_zero() {
+        if f.armed.is_zero() || f.holds > 0 {
             return;
         }
         if let Some(t) = f.timer.take() {
@@ -216,6 +229,16 @@ impl ChatTurn {
             }
         });
         f.timer = Some(h.abort_handle());
+    }
+}
+
+pub(crate) struct DeadlineHold(Arc<ChatTurn>);
+
+impl Drop for DeadlineHold {
+    fn drop(&mut self) {
+        let mut f = self.0.flags.lock();
+        f.holds -= 1;
+        self.0.rearm_locked(&mut f);
     }
 }
 
@@ -553,6 +576,7 @@ impl Engine {
         turn.close_ended();
         self.compare_and_delete_chat(&chat_turn_key(workspace_id, code), turn);
         self.forget_child_wave(turn);
+        self.mark_save(workspace_id, "turn");
         // A send holds the life lock across continuation setup and hoist
         // waits for those refs, so retrying here would deadlock.
         if self.chat_life_busy(workspace_id) {
@@ -594,6 +618,12 @@ impl Engine {
         if self.deleting.lock().contains(id) {
             return true;
         }
+        match self.refusal(id) {
+            Some(Refusal::Moved(_)) => return true,
+            // A switch_mode remount is the rest of the turn a move waits for.
+            Some(Refusal::Moving) if !self.workspace_has_live_continue(id) => return true,
+            _ => {}
+        }
         self.store.workspace(id).is_none_or(|ws| ws.archived)
     }
 
@@ -606,7 +636,9 @@ impl Engine {
         if self.deleting.lock().contains(id) || self.hoisting.lock().contains(id) {
             return true;
         }
-        self.store.workspace(id).is_some_and(|ws| ws.archived)
+        self.store
+            .workspace(id)
+            .is_some_and(|ws| ws.archived || ws.released.is_some())
     }
 
     /// Marks `id` as tearing down. False when a hoist covers it or another

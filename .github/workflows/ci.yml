@@ -188,6 +188,7 @@ jobs:
             target/package/recur-linux-amd64.deb
             target/package/recur-linux-amd64.rpm
             target/package/recur-linux-amd64.pkg.tar.zst
+            target/package/recur-host-linux-amd64.deb
           retention-days: 14
 
   ci-success:

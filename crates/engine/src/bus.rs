@@ -17,7 +17,7 @@ use parking_lot::RwLock;
 use recur_domain::{
     AgentStep, Artifact, AttentionCounts, ConvPoint, DiffStat, Escalation, FeedItem, Group,
     PendingLineComment, PermissionRequest, Plan, Pr, PrComment, PrParticipant, PrReviewer,
-    PrSource, Resource, UserQuestion, UserQuestionAnswer, Workspace, WorkspaceState,
+    PrSource, Resource, SaveMark, UserQuestion, UserQuestionAnswer, Workspace, WorkspaceState,
 };
 use serde::Serialize;
 use tokio::sync::mpsc;
@@ -37,8 +37,8 @@ pub enum EngineEvent {
     WorkspaceDeleted(WorkspaceRef),
     /// `workspace.removed` (archived).
     WorkspaceRemoved(WorkspaceRef),
-    /// `workspace.watched` (`workspaceId` "" = none).
-    WorkspaceWatched(WorkspaceRef),
+    /// `workspace.watched`: every workspace some client watches.
+    WorkspaceWatched(WatchedWorkspaces),
     /// `workspace.fs_changed`.
     WorkspaceFsChanged(FsChanged),
     /// `workspace.chat_tab`.
@@ -117,6 +117,8 @@ pub enum EngineEvent {
     PrsSynced(PrsSynced),
     /// `github.branch_rules` (name kept; the payload is forge neutral).
     BranchRules(BranchRules),
+    /// `save.due`: a workspace has come further than its last save.
+    SaveDue(SaveMark),
 }
 
 impl EngineEvent {
@@ -168,6 +170,7 @@ impl EngineEvent {
             E::PrRemoved(_) => "pr.removed",
             E::PrsSynced(_) => "prs.synced",
             E::BranchRules(_) => "github.branch_rules",
+            E::SaveDue(_) => "save.due",
         }
     }
 
@@ -179,6 +182,13 @@ impl EngineEvent {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+/// `workspace.watched`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct WatchedWorkspaces {
+    #[serde(rename = "workspaceIds")]
+    pub workspace_ids: Vec<String>,
 }
 
 /// `{workspaceId}`.

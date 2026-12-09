@@ -455,6 +455,7 @@ impl TestEngine {
             data_dir.clone(),
             opts.mcp_addr,
         );
+        engine.register_window();
         Self {
             engine,
             store,
@@ -496,7 +497,7 @@ impl TestEngine {
 
     /// [`Self::reopen`] over `store` (a store reopened from disk).
     pub fn reopen_on(&self, store: Arc<Store>, provider: Option<Arc<dyn Provider>>) -> Arc<Engine> {
-        Engine::build(
+        let engine = Engine::build(
             store,
             Arc::new(Bus::new()),
             GitSetup {
@@ -510,7 +511,9 @@ impl TestEngine {
             TrackerRegistry::new(Vec::new()),
             self.data_dir.clone(),
             None,
-        )
+        );
+        engine.register_window();
+        engine
     }
 
     /// Joins the engine's tasks before the temp dirs go.

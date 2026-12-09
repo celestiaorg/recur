@@ -60,7 +60,8 @@ fn no_chatgpt_auth(sd: &mut Seed) {
 }
 
 /// An override whose answers stay pending for the rest of the test.
-fn held<T: Send + 'static>() -> impl Fn(&mut Seed, String) -> Answer<Result<T>> + Send + Sync {
+pub(super) fn held<T: Send + 'static>()
+-> impl Fn(&mut Seed, String) -> Answer<Result<T>> + Send + Sync {
     let kept: Arc<Mutex<Vec<Release<Result<T>>>>> = Arc::default();
     move |_, _| {
         let (answer, release) = hold();

@@ -37,6 +37,22 @@ run = [
   "node scripts/check-splash.mjs",
 ]
 
+["test:phone"]
+description = "Browser-checks the phone page against fake services (SHOTS=<dir> writes screenshots)"
+run = [
+  "pnpm --dir src-web install --frozen-lockfile",
+  "cargo build -p recur-remote --example phone",
+  "node scripts/check-phone.mjs",
+]
+
+["test:phone:site"]
+description = "Browser-checks the website's phone page (`mise run site:phone` first) against two hosts through n0's relays; needs the network"
+run = [
+  "pnpm --dir src-web install --frozen-lockfile",
+  "cargo build -p recur-remote --example phone",
+  "node scripts/check-phone-site.mjs",
+]
+
 ["version:set"]
 description = "Sets the release version everywhere (Cargo.toml, Cargo.lock, package.json files): `mise run version:set X.Y.Z`"
 usage = 'arg "<version>" help="X.Y.Z, matching the vX.Y.Z tag to cut"'

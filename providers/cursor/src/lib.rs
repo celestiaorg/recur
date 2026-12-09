@@ -21,6 +21,7 @@ mod pool;
 mod projectdirs;
 mod provider;
 mod runner;
+mod sandbox;
 mod status;
 mod steer;
 mod tools;

@@ -23,6 +23,7 @@ use crate::chat::switch_mode::{
     is_mode_switch_resume_dead_end, switch_mode_allowed,
 };
 use crate::chatlife::ChatTurn;
+use crate::clients::ClientId;
 use crate::turn::transcript::is_mode_switch_continue_display;
 
 #[test]
@@ -361,8 +362,8 @@ async fn a_model_that_stops_before_the_park_still_remounts() {
 async fn a_dead_end_flags_the_tab_unseen_when_unfocused() {
     let (fx, ws) = sent(CHAT_MODE_AGENT).await;
     let eng = fx.eng();
-    eng.set_workspace_chat_focus(&ws, "PA");
-    eng.set_app_focused(false);
+    eng.set_workspace_chat_focus(ClientId::IN_PROCESS, &ws, "PA");
+    eng.set_app_focused(ClientId::IN_PROCESS, false);
     eng.persist_chat_failure(
         &ws,
         "PA",
@@ -386,11 +387,15 @@ async fn the_last_unseen_event_matches_the_store() {
     let ws = fx.workspace("unseen-race").await;
     fx.eng().list_workspace_chats(&ws.id);
     for i in 0..50 {
-        fx.eng().set_workspace_chat_focus("", "");
+        fx.eng()
+            .set_workspace_chat_focus(ClientId::IN_PROCESS, "", "");
         let (e1, e2) = (Arc::clone(fx.eng()), Arc::clone(fx.eng()));
         let (w1, w2) = (ws.id.clone(), ws.id.clone());
         let a = tokio::spawn(async move { e1.flag_chat_unseen(&w1, "PA", false) });
-        let b = tokio::spawn(async move { e2.set_workspace_chat_focus(&w2, "PA") });
+        let b =
+            tokio::spawn(
+                async move { e2.set_workspace_chat_focus(ClientId::IN_PROCESS, &w2, "PA") },
+            );
         a.await.unwrap();
         b.await.unwrap();
         assert!(!fx.te.store.agent(&ws.id, "PA").unwrap().unseen, "iter {i}");
@@ -410,7 +415,8 @@ async fn a_focus_recheck_publishes_the_clear() {
     fx.eng().list_workspace_chats(&ws.id);
     let row = chat_inbox_id(&ws.id, "PA");
     for i in 0..50 {
-        fx.eng().set_workspace_chat_focus("", "");
+        fx.eng()
+            .set_workspace_chat_focus(ClientId::IN_PROCESS, "", "");
         fx.eng().flag_chat_unseen(&ws.id, "PA", false);
         assert!(fx.te.store.agent(&ws.id, "PA").unwrap().unseen);
         assert!(inbox_has(&fx.te, &row));
@@ -419,7 +425,10 @@ async fn a_focus_recheck_publishes_the_clear() {
         let (e1, e2) = (Arc::clone(fx.eng()), Arc::clone(fx.eng()));
         let (w1, w2) = (ws.id.clone(), ws.id.clone());
         let a = tokio::spawn(async move { e1.flag_chat_unseen(&w1, "PA", true) });
-        let b = tokio::spawn(async move { e2.set_workspace_chat_focus(&w2, "PA") });
+        let b =
+            tokio::spawn(
+                async move { e2.set_workspace_chat_focus(ClientId::IN_PROCESS, &w2, "PA") },
+            );
         a.await.unwrap();
         b.await.unwrap();
         assert!(!fx.te.store.agent(&ws.id, "PA").unwrap().unseen, "iter {i}");

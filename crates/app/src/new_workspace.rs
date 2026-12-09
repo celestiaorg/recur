@@ -75,6 +75,9 @@ async fn resolve_base_branch(
         "" => "main".to_string(),
         b => b.to_string(),
     };
+    let Ok(services) = services.on(&project.id) else {
+        return fallback;
+    };
     match services
         .projects
         .list_branches_for_path(&project.repo_path, &fallback)

@@ -7,32 +7,40 @@
 pub mod agent;
 pub mod launch;
 pub mod rpc;
+mod sandbox;
 pub mod turn;
+
+pub use sandbox::ChatGptLogin;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use recur_agent::{
-    Availability, ErrorKind, Flags, HistoryMode, McpTransports, ModelChoice, PermissionRoute,
-    Provider, ProviderCaps, ProviderError, ProviderStatus, SteerSupport, ToolDisplay,
-    ToolTransport, TurnContext, TurnRequest, TurnResult,
+    Availability, ErrorKind, Flags, HistoryMode, McpTransports, ModelChoice, ModelLogin,
+    PermissionRoute, Provider, ProviderCaps, ProviderError, ProviderStatus, SteerSupport,
+    ToolDisplay, ToolTransport, TurnContext, TurnRequest, TurnResult,
 };
-use recur_domain::{AcpAgent, PERMISSION_MODE_ASK, Settings};
+use recur_domain::{
+    AcpAgent, AcpToolBlock, PERMISSION_MODE_ASK, PROVIDER_ANTIGRAVITY, PROVIDER_OPENCODE, Settings,
+};
 
 /// How long `models()` reuses a probe, so picker refreshes do not spawn the
 /// agent (and create a session) every time.
 const MODELS_TTL: Duration = Duration::from_secs(5 * 60);
 
 /// What every ACP provider shares.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct AcpConfig {
     /// Recur's data dir; probes run in `<data_dir>/acp-probe/<id>`.
     pub data_dir: PathBuf,
     /// Environment variables spawned agents must not inherit (tracker
     /// secrets); turns add `TurnRequest::env_scrub`.
     pub env_scrub: Vec<String>,
+    /// This machine's ChatGPT login, which OpenCode in a sandbox signs in with.
+    pub chatgpt: Option<ChatGptLogin>,
 }
 
 /// One ACP agent as a Recur provider.
@@ -42,6 +50,8 @@ pub struct AcpProvider {
     /// The last good model probe and when it ran (offline fallback for slot
     /// remaps).
     last_models: Mutex<Option<(Instant, Vec<ModelChoice>)>>,
+    /// One refresh of a sandbox's login at a time.
+    refreshing: Arc<tokio::sync::Mutex<()>>,
 }
 
 const CAPS: ProviderCaps = ProviderCaps {
@@ -58,6 +68,13 @@ const CAPS: ProviderCaps = ProviderCaps {
         http: true,
         stdio: true,
     },
+    mcp_call_hold: None,
+};
+
+/// Antigravity's limit on an MCP call is not known.
+const ANTIGRAVITY_CAPS: ProviderCaps = ProviderCaps {
+    mcp_call_hold: Some(recur_agent::SHORT_CALL_HOLD),
+    ..CAPS
 };
 
 impl AcpProvider {
@@ -66,6 +83,7 @@ impl AcpProvider {
             agent,
             cfg,
             last_models: Mutex::default(),
+            refreshing: Arc::default(),
         }
     }
 
@@ -120,6 +138,7 @@ impl AcpProvider {
             &data_dir,
             self.scrub(&[]),
             PERMISSION_MODE_ASK,
+            "",
         )?;
         let p = agent::probe(self.agent, &launch, &data_dir).await?;
         if let Ok(info) = &p.session {
@@ -144,7 +163,10 @@ impl Provider for AcpProvider {
     }
 
     fn caps(&self) -> &ProviderCaps {
-        &CAPS
+        match self.agent.tool_block {
+            AcpToolBlock::OpenCodeConfig => &CAPS,
+            AcpToolBlock::GeminiDirHook => &ANTIGRAVITY_CAPS,
+        }
     }
 
     fn availability(&self, settings: &Settings) -> Availability {
@@ -252,9 +274,26 @@ impl Provider for AcpProvider {
             &self.data_dir(),
             self.scrub(&req.env_scrub),
             &req.permission_mode,
+            &req.model,
         )
         .map_err(|e| ProviderError::new(ErrorKind::Unavailable, e))?;
         turn::run(self.agent, &launch, req, cx).await
+    }
+
+    /// This machine's login, which signs a sandbox's model requests.
+    fn login(&self) -> Option<Arc<dyn ModelLogin>> {
+        match self.agent.id {
+            PROVIDER_OPENCODE => Some(Arc::new(sandbox::OpenCodeLogin {
+                chatgpt: self.cfg.chatgpt.clone(),
+                auth: sandbox::opencode_auth(),
+            })),
+            PROVIDER_ANTIGRAVITY => Some(Arc::new(sandbox::AntigravityLogin {
+                bin: self.locate(),
+                home: self.data_dir().join("acp-home").join(self.agent.id),
+                refreshing: Arc::clone(&self.refreshing),
+            })),
+            _ => None,
+        }
     }
 
     /// Handles are stored as `<agent id>:<ACP session id>`.

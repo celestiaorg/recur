@@ -14,6 +14,7 @@
 //! | cancel | `turn/interrupt` + process-group kill |
 //! | read-only allowlist or reviewer | `read-only` sandbox with network (`gh pr view`) |
 //! | `bypassPermissions` | `danger-full-access`, approvals `never` |
+//! | in a sandbox (`RunConfig::in_box`) | `danger-full-access`; a read-only turn asks (`untrusted`) |
 //!
 //! ## Allowlist translation
 //!
@@ -68,6 +69,8 @@ pub struct RunConfig {
     pub network_access: bool,
     pub env_scrub: Vec<String>,
     pub seed_auth_from: Option<std::path::PathBuf>,
+    /// Runs in a sandbox, which is the sandbox of its tools ([`sandbox_for`]).
+    pub in_box: bool,
 }
 
 pub async fn run(
@@ -86,7 +89,7 @@ pub async fn run(
     overrides.extend(network_overrides(rc.network_access));
     overrides.push(format!(
         r#"approval_policy="{}""#,
-        approval_policy(&req.permission_mode)
+        approval_for(&req, rc.in_box)
     ));
     // ChatGPT login wins: a leftover key must not while the toggle is on.
     let api_key = if rc.chatgpt_auth {
@@ -136,6 +139,7 @@ async fn drive(
     cx: TurnContext,
 ) -> Result<TurnResult, ProviderError> {
     let client = Client::new(srv.conn().clone());
+    let ctx = Ctx::new(cx.cancel.clone());
     let file_items = FileItems::default();
     if routes_to_human(&req.permission_mode, cx.permissions.is_some()) {
         let target = TurnTarget {
@@ -164,17 +168,19 @@ async fn drive(
             })));
     }
 
-    let (sandbox, turn_sandbox) = sandbox_for(req, rc.network_access);
+    let (sandbox, turn_sandbox) = match rc.in_box {
+        true => full_access(),
+        false => sandbox_for(req, rc.network_access),
+    };
     let thread_params = ThreadStartParams {
         model: req.model.clone(),
         cwd: req.worktree.to_string_lossy().into_owned(),
-        approval_policy: approval_policy(&req.permission_mode).into(),
+        approval_policy: approval_for(req, rc.in_box).into(),
         sandbox: sandbox.into(),
         developer_instructions: req.system_prompt.clone(),
         service_name: "recur".into(),
         ..Default::default()
     };
-    let ctx = Ctx::new(cx.cancel.clone());
     let mut resumed = false;
     let thread = if req.resume_session.is_empty() {
         client.thread_start(&ctx, thread_params).await
@@ -217,7 +223,7 @@ async fn drive(
         &client,
         req,
         &thread.id,
-        turn_sandbox,
+        (turn_sandbox, approval_for(req, rc.in_box)),
         prompt,
         cx,
         emitter,
@@ -297,7 +303,7 @@ async fn consume_turn(
     client: &Client,
     req: &TurnRequest,
     thread_id: &str,
-    turn_sandbox: SandboxPolicy,
+    (turn_sandbox, approval): (SandboxPolicy, &'static str),
     prompt: String,
     cx: TurnContext,
     emitter: Arc<Emitter>,
@@ -392,7 +398,7 @@ async fn consume_turn(
                 input: vec![UserInput::text(prompt)],
                 model: req.model.clone(),
                 cwd: req.worktree.to_string_lossy().into_owned(),
-                approval_policy: approval_policy(&req.permission_mode).into(),
+                approval_policy: approval.into(),
                 sandbox_policy: Some(turn_sandbox),
                 effort: req.flags.get("effort").cloned().unwrap_or_default(),
                 service_tier: service_tier_from_flags(&req.flags),
@@ -415,7 +421,7 @@ async fn consume_turn(
     let turn_cancel = cx.cancel.child_token();
     let steer_task = cx.steer.map(|mut inbox| {
         let (client, emitter, cancel) = (client.clone(), Arc::clone(&emitter), turn_cancel.clone());
-        let thread_id = thread_id.to_owned();
+        let (thread_id, turn_id) = (thread_id.to_owned(), turn.id.clone());
         tokio::spawn(async move {
             loop {
                 let s = tokio::select! {
@@ -442,6 +448,7 @@ async fn consume_turn(
                         &ctx,
                         &TurnSteerParams {
                             thread_id: thread_id.clone(),
+                            expected_turn_id: turn_id.clone(),
                             input: vec![UserInput::text(text)],
                         },
                     )
@@ -588,8 +595,12 @@ pub fn mcp_servers_for(req: &TurnRequest) -> Vec<McpServer> {
 /// through the allowlist even though they are coder turns; read-only still
 /// gets network so `gh pr view` / `gh pr diff` work (injected diffs
 /// truncate). Bypass on a write role is `danger-full-access`.
+///
+/// In a sandbox, Codex's own cannot start: its bubblewrap needs user
+/// namespaces, which an unprivileged box does not have. The box is the
+/// sandbox there, so a turn gets [`full_access`] in it ([`approval_for`]).
 pub fn sandbox_for(req: &TurnRequest, network: bool) -> (&'static str, SandboxPolicy) {
-    if read_only_allowlist(req.allowed_tools.as_deref()) || role_is_read_only(&req.role) {
+    if read_only(req) {
         return (
             "read-only",
             SandboxPolicy {
@@ -599,13 +610,7 @@ pub fn sandbox_for(req: &TurnRequest, network: bool) -> (&'static str, SandboxPo
         );
     }
     if req.permission_mode == PERMISSION_MODE_BYPASS {
-        return (
-            "danger-full-access",
-            SandboxPolicy {
-                typ: "dangerFullAccess".into(),
-                network_access: false,
-            },
-        );
+        return full_access();
     }
     (
         "workspace-write",
@@ -614,6 +619,29 @@ pub fn sandbox_for(req: &TurnRequest, network: bool) -> (&'static str, SandboxPo
             network_access: network,
         },
     )
+}
+
+pub fn full_access() -> (&'static str, SandboxPolicy) {
+    (
+        "danger-full-access",
+        SandboxPolicy {
+            typ: "dangerFullAccess".into(),
+            network_access: false,
+        },
+    )
+}
+
+fn read_only(req: &TurnRequest) -> bool {
+    read_only_allowlist(req.allowed_tools.as_deref()) || role_is_read_only(&req.role)
+}
+
+/// The approval policy. A read-only turn in a sandbox, which has full access
+/// there, asks before anything that is not a known-safe read.
+pub fn approval_for(req: &TurnRequest, in_box: bool) -> &'static str {
+    match in_box && read_only(req) {
+        true => "untrusted",
+        false => approval_policy(&req.permission_mode),
+    }
 }
 
 /// A non-empty allowlist without edit tools.

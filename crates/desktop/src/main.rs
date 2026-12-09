@@ -12,11 +12,11 @@
 // that would avoid it (`-no_compact_unwind`) break unwinding on arm64.
 #![cfg_attr(debug_assertions, allow(linker_messages))]
 
+mod host_running;
 mod image_http;
 mod macro_runtime;
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,14 +25,15 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::{App, AsyncApp};
-use recur_domain::OpenPathResult;
 use recur_platform::open_boot::{
     Claimed, IpcGate, OpenHub, apply_cold_opens, attach_open_ipc, claim_or_handoff, peel_open_args,
     revoke_open_ui, start_open_ipc,
 };
-use recur_platform::openipc::{Response, SettingsRequest};
+use recur_platform::openipc::SettingsRequest;
 use recur_platform::updater::{Host, RecurUpdater, UpdaterEvent, UserAction};
 use recur_platform::{cliinstall, dock, notify, running_in_app_bundle};
+use recur_remote::{ClientHooks, PassThrough, RemoteHost, Router, RouterOptions, ShippedDrivers};
+use recur_services::boot::{self, Opened};
 use recur_services::{AppEvent, AppServices, Services};
 use recur_view_core::{LOCAL_STORAGE_FILE, LocalStorage, ViewRegistry};
 use recur_view_observatory::lsp::problems;
@@ -88,25 +89,6 @@ fn registry() -> ViewRegistry {
     r
 }
 
-/// An OpenPath result as the IPC wire reply.
-#[derive(Clone)]
-struct Opened(OpenPathResult);
-
-impl From<Opened> for Response {
-    fn from(o: Opened) -> Response {
-        let r = o.0;
-        Response {
-            path: r.path,
-            project_id: r.project_id,
-            workspace_id: r.workspace_id,
-            file: r.file,
-            created: r.created,
-            loose: r.loose,
-            ..Response::default()
-        }
-    }
-}
-
 /// Work posted to the GPUI main thread from other threads.
 type MainJob = Box<dyn FnOnce(&mut App) + Send>;
 
@@ -132,36 +114,6 @@ fn fatal(msg: impl std::fmt::Display) -> ! {
     std::process::exit(1);
 }
 
-fn init_logging(data_dir: &Path) -> recur_store::applog::AppLogGuard {
-    let (writer, guard) = recur_store::applog::tee_app_log(data_dir);
-    let fmt = tracing_subscriber::fmt().event_format(recur_store::applog::GoLogFormat);
-    let _ = match writer {
-        Some(w) => fmt.with_writer(w).try_init(),
-        None => fmt.with_writer(std::io::stderr).try_init(),
-    };
-    guard
-}
-
-fn seed_shipped() {
-    let seed = |dir: std::io::Result<PathBuf>, src: &dyn recur_bundles::SeedSource, what: &str| {
-        let Ok(dir) = dir else { return };
-        if let Err(err) = recur_bundles::seed_defaults(&dir.to_string_lossy(), src, ".") {
-            tracing::warn!("seed {what}: {err}");
-        }
-    };
-    // User bundles live in ~/.recur/bundles; project and user skills win on name collision.
-    seed(
-        recur_store::paths::bundles_dir(),
-        &recur_bundles::SHIPPED_BUNDLES,
-        "default bundles",
-    );
-    seed(
-        recur_store::paths::recur_skills_dir(),
-        &recur_bundles::SHIPPED_SKILLS,
-        "recur skills",
-    );
-}
-
 fn main() {
     // The updater re-execs this binary as the swap helper while the instance lock is held.
     recur_platform::updater::handle_helper_mode();
@@ -176,24 +128,18 @@ fn main() {
     let mut inst = match claim_or_handoff(&data_dir, &cold_opens) {
         Ok(Claimed::Owner(inst)) => inst,
         Ok(Claimed::HandedOff) => return,
+        Ok(Claimed::Headless) => return host_running::show(data_dir, args),
         Err(err) => fatal(err),
     };
     let gate = Arc::new(IpcGate::default());
     let hub: Arc<OpenHub<Opened>> = OpenHub::new();
 
-    let _log = init_logging(&data_dir);
-
-    // A Dock-launched app inherits launchd's PATH: probe the login shell before anything
-    // looks up claude, gh, git… and before any thread exists (it sets the environment).
-    cliinstall::ensure_path();
-    recur_platform::raise_fd_limit();
+    let _log = boot::process(&data_dir);
     std::thread::spawn(recur_ui::file_icons::prewarm);
 
     let store = recur_store::Store::new().unwrap_or_else(|err| fatal(format!("open store: {err}")));
 
-    // Files dropped last run stay readable (transcript chips, restored tabs).
-    recur_code::load_external_allow_file(&data_dir.join("external-allow.json").to_string_lossy());
-    seed_shipped();
+    boot::shipped(&data_dir);
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -213,31 +159,53 @@ fn main() {
     };
     let settings_ipc = {
         let (services, handle) = (services.clone(), rt.handle().clone());
-        move |req: SettingsRequest| {
-            handle.block_on(async {
-                let mut set = services
-                    .settings
-                    .get_settings()
-                    .await
-                    .map_err(|e| e.to_string())?;
-                if let Some(value) = req.value {
-                    let next = set.with_config_value(&req.key, value)?;
-                    set = services
-                        .settings
-                        .set_settings(&next)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    services.emit(AppEvent::SettingsUpdated);
-                }
-                Ok(set
-                    .config_values()
-                    .into_iter()
-                    .map(|(k, v)| (k.to_owned(), v))
-                    .collect())
-            })
+        move |req: SettingsRequest| handle.block_on(boot::settings_request(&services, req))
+    };
+    let hooks: Arc<dyn ClientHooks> = match &real {
+        Some(svc) => Arc::new(svc.clients()),
+        None => Arc::new(PassThrough(services.clone())),
+    };
+    let remote = RemoteHost::open(services.clone(), hooks, &data_dir)
+        .inspect_err(|err| tracing::error!("remote control: {err}"))
+        .ok();
+    // From here on `services` is every machine's; what serves this one keeps the local ones.
+    let (router, mut services) = Router::start(
+        services,
+        rt.handle(),
+        RouterOptions {
+            data_dir: data_dir.clone(),
+            tokens: Arc::new(recur_store::TokenVault::new(&data_dir, true)),
+            machine_id: remote.as_ref().map(|r| r.devices().machine_id()),
+            device_name: recur_remote::host_name(),
+        },
+    );
+    let cache = data_dir.join("host-cache");
+    router.serve_sandboxes(Arc::new(ShippedDrivers { cache }));
+    if let Some(svc) = &real {
+        router.run_sandbox_agents(svc.engine().clone());
+    }
+    if let Some(remote) = &remote {
+        {
+            let _enter = rt.enter();
+            remote.serve_all(&router);
+        }
+        rt.spawn(remote.clone().follow_settings());
+        services.this_machine = remote.clone();
+    }
+    let host_ipc = {
+        let (remote, handle) = (remote.clone(), rt.handle().clone());
+        move |req| match &remote {
+            Some(r) => handle.block_on(r.request(req)),
+            None => Err("remote control could not start; see recur.log".to_string()),
         }
     };
-    attach_open_ipc(&gate, hub.clone(), open_path.clone(), settings_ipc);
+    attach_open_ipc(
+        &gate,
+        hub.clone(),
+        open_path.clone(),
+        settings_ipc,
+        host_ipc,
+    );
     apply_cold_opens(&hub, &cold_opens, open_path);
 
     let (main_tx, mut main_rx) = unbounded::<MainJob>();
@@ -274,7 +242,9 @@ fn main() {
                             notify::send_os_notification(&n.title, &n.body, &n.target)
                         });
                     }
-                    AppEvent::InboxUpdated(_) | AppEvent::AttentionUpdated(_) => {
+                    AppEvent::InboxUpdated(_)
+                    | AppEvent::AttentionUpdated(_)
+                    | AppEvent::MachinesChanged(_) => {
                         if dock_live.load(Ordering::SeqCst)
                             && let Ok(c) = services.workspaces.attention_counts().await
                         {
@@ -336,13 +306,20 @@ fn main() {
                 conductor_import: real.as_ref().is_some_and(|s| s.conductor_db().is_some()),
                 native_title_bar,
                 on_window_active: real.clone().map(|svc| {
-                    Rc::new(move |active: bool| svc.set_app_focused(active)) as Rc<dyn Fn(bool)>
+                    let machines = services.machines.clone();
+                    Rc::new(move |active: bool| {
+                        svc.set_app_focused(active);
+                        machines.set_app_focused(active);
+                    }) as Rc<dyn Fn(bool)>
                 }),
                 ..Default::default()
             },
         };
         let (window, state) = recur_app::open_main_window(main, cx)
             .unwrap_or_else(|err| fatal(format!("open window: {err}")));
+        if let Some(svc) = &real {
+            svc.clients().register_window();
+        }
         let macros = macro_runtime::MacroRuntime::new(rt.clone());
         state.update(cx, |s, _| {
             s.set_drop_hook(Rc::new(|files: &[String]| {
@@ -451,21 +428,26 @@ fn main() {
             }
         })
         .detach();
-        // Quit: drop the UI, stop accepting IPC and join in-flight opens, then cancel and join
+        // Quit: drop the UI, stop accepting IPC and join in-flight opens, close remote
+        // connections, then cancel and join
         // every loop and chat, persist terminals and stop language servers and the usage
         // poller before the store closes. The flock is released when the instance drops, after
         // the run loop.
-        let (hub, gate, ipc, real, handle) = (
+        let (hub, gate, ipc, real, remote, handle) = (
             hub.clone(),
             gate.clone(),
             ipc.clone(),
             real.clone(),
+            remote.clone(),
             rt.clone(),
         );
         cx.on_app_quit(move |_| {
             revoke_open_ui(&hub, &gate);
             if let Some(ipc) = ipc.borrow_mut().take() {
                 ipc.stop();
+            }
+            if let Some(remote) = &remote {
+                handle.block_on(remote.stop());
             }
             if let Some(svc) = &real {
                 handle.block_on(svc.shutdown());

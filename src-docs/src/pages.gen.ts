@@ -15,13 +15,18 @@ type Page =
   | { path: '/bundles/typescript'; render: 'static' }
   | { path: '/bundles/workflows'; render: 'static' }
   | { path: '/changelog'; render: 'static' }
+  | { path: '/concepts/background'; render: 'static' }
   | { path: '/concepts/chat-context'; render: 'static' }
   | { path: '/concepts/inbox'; render: 'static' }
+  | { path: '/concepts/insights'; render: 'static' }
   | { path: '/concepts/issues'; render: 'static' }
+  | { path: '/concepts/machines'; render: 'static' }
   | { path: '/concepts/modes'; render: 'static' }
+  | { path: '/concepts/phone'; render: 'static' }
   | { path: '/concepts/project-toml'; render: 'static' }
   | { path: '/concepts/pull-requests'; render: 'static' }
   | { path: '/concepts/review'; render: 'static' }
+  | { path: '/concepts/sandboxes'; render: 'static' }
   | { path: '/concepts/schedules'; render: 'static' }
   | { path: '/concepts/workflows'; render: 'static' }
   | { path: '/concepts/workspaces'; render: 'static' }

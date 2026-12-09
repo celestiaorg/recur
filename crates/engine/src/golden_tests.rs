@@ -183,11 +183,6 @@ fn literal_payloads_match_go() {
     );
     check(&g, "deleted", &EngineEvent::WorkspaceDeleted(wr()));
     check(&g, "removed", &EngineEvent::WorkspaceRemoved(wr()));
-    check(
-        &g,
-        "watched",
-        &EngineEvent::WorkspaceWatched(WorkspaceRef::new("")),
-    );
     check(&g, "findings", &EngineEvent::FindingsUpdated(wr()));
     check(
         &g,

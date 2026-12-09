@@ -11,6 +11,7 @@ mod keys;
 mod land;
 pub mod menu;
 mod new_workspace;
+mod sandbox_panel;
 mod shell;
 mod titlebar;
 mod zoom;
@@ -50,6 +51,13 @@ pub fn init(registry: &ViewRegistry, cx: &mut App) {
     ]);
     recur_ui::init(cx);
     menu::bind_menu_keys(cx);
+    recur_content::links::set_opener(
+        |href, workspace, cx| match recur_view_core::AppState::try_global(cx) {
+            Some(state) => state.update(cx, |s, cx| s.open_link(href, workspace, cx)),
+            None => cx.open_url(href),
+        },
+        cx,
+    );
     for init in &registry.inits {
         init(cx);
     }

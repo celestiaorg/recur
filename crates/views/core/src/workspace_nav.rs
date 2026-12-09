@@ -54,6 +54,30 @@ impl NavWorkspace for Workspace {
     }
 }
 
+impl<T: NavWorkspace> NavWorkspace for &T {
+    fn id(&self) -> &str {
+        (**self).id()
+    }
+    fn project_id(&self) -> &str {
+        (**self).project_id()
+    }
+    fn archived(&self) -> bool {
+        (**self).archived()
+    }
+    fn is_main(&self) -> bool {
+        (**self).is_main()
+    }
+    fn host_pr_id(&self) -> &str {
+        (**self).host_pr_id()
+    }
+    fn parent_id(&self) -> &str {
+        (**self).parent_id()
+    }
+    fn schedule_id(&self) -> &str {
+        (**self).schedule_id()
+    }
+}
+
 /// Anything keyed by an id (`uniqueById`).
 pub trait HasId {
     fn key(&self) -> &str;
@@ -220,13 +244,16 @@ impl Status {
 /// The by-status sidebar's non-empty sections in paint order: the shown projects' task
 /// workspaces (no working copies, PR hosts or scheduled runs), each in store order.
 pub fn status_sections<'a>(
-    workspaces: &'a [Workspace],
+    workspaces: &[&'a Workspace],
     projects: &[&Project],
     prs: &[Pr],
 ) -> Vec<(Status, Vec<&'a Workspace>)> {
     let shown: HashSet<&str> = projects.iter().map(|p| p.id.as_str()).collect();
-    let tasks: Vec<&Workspace> = unique_refs(workspaces)
-        .into_iter()
+    let mut seen = HashSet::new();
+    let tasks: Vec<&Workspace> = workspaces
+        .iter()
+        .copied()
+        .filter(|w| seen.insert(w.id.as_str()))
         .filter(|w| {
             !w.archived
                 && !w.is_main
@@ -252,7 +279,7 @@ pub fn status_sections<'a>(
 /// Each shown project with its live working copy (None before one exists), in sidebar
 /// project order.
 pub fn working_copies<'a>(
-    workspaces: &'a [Workspace],
+    workspaces: &[&'a Workspace],
     projects: &[&'a Project],
     groups: &[ProjectGroup],
 ) -> Vec<(&'a Project, Option<&'a Workspace>)> {
@@ -262,6 +289,7 @@ pub fn working_copies<'a>(
             let p = projects.iter().copied().find(|p| &p.id == pid)?;
             let main = workspaces
                 .iter()
+                .copied()
                 .find(|w| w.is_main && !w.archived && &w.project_id == pid);
             Some((p, main))
         })
@@ -270,7 +298,7 @@ pub fn working_copies<'a>(
 
 /// The by-status sidebar's cycle order: the status sections, then the working copies.
 pub fn status_workspace_ids(
-    workspaces: &[Workspace],
+    workspaces: &[&Workspace],
     projects: &[&Project],
     groups: &[ProjectGroup],
     prs: &[Pr],

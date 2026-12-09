@@ -9,6 +9,10 @@ depends = ["generate:licenses"]
 env = { RECUR_LICENSES_MD = "target/licenses.md" }
 run = "cargo run -p recur-desktop --profile human"
 
+["dev:hosts"]
+description = "`mise run dev` with RECUR_HOST_ARTIFACTS set, so Settings > Machines can install the host that `mise run linux:host-artifacts` built"
+run = 'RECUR_HOST_ARTIFACTS="$PWD/target/host-artifacts" mise run dev'
+
 [smoke]
 description = "Boots the desktop on a sandbox built from a Recur data dir (read only) and drives every view: `mise run smoke -- <data dir> [sandbox dir]`"
 run = "cargo run -p recur-desktop --example real_data_smoke --"
@@ -20,6 +24,10 @@ run = ["pnpm --dir src-web install --frozen-lockfile", "pnpm --dir src-web run d
 ["dev:docs"]
 description = "Runs the user docs (src-docs) with Vocs on http://localhost:5175/docs/"
 run = ["pnpm --dir src-docs install --frozen-lockfile", "pnpm --dir src-docs run dev"]
+
+["site:phone"]
+description = "Builds the phone page as Recur's website serves it into src-web/dist/pair: the host's page files and recur-phone-link in wasm (OUT=<dir> writes elsewhere; on macOS needs `brew install llvm`)"
+run = "node scripts/build-phone-site.mjs"
 
 ["capture:splash"]
 description = "Recaptures the website screenshots (src-web/public/screenshots) from the desktop app on the demo dataset (macOS with a Retina display; `-- <dir>` writes elsewhere)"

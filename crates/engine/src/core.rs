@@ -25,7 +25,7 @@
 //! store write that caused them, outside engine locks, except where an
 //! event is published under a lock to keep order (documented at the call site).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -45,6 +45,7 @@ use crate::ask_user::AskUserBroker;
 use crate::attention::ChatFocus;
 use crate::bus::{Bus, EngineEvent, Notify};
 use crate::chatlife::{ChatTabSlot, ChatTurn, ContinueGens, LifeSlot};
+use crate::clients::ClientId;
 use crate::fswatch::WatchState;
 use crate::governor::Governor;
 use crate::host::EngineHost;
@@ -140,6 +141,8 @@ pub(crate) struct TestHooks {
     pub before_chat_claim: Option<AsyncHook>,
     /// While the tab slot is released for the fork inject.
     pub before_apply_chat_fork: Option<AsyncHook>,
+    /// Stops for good at the named point of a move when it says so.
+    pub fault: Option<Arc<dyn Fn(&'static str) -> bool + Send + Sync>>,
 }
 
 impl Default for TestHooks {
@@ -154,6 +157,7 @@ impl Default for TestHooks {
             fs_poll_backstop: Duration::from_secs(7),
             before_chat_claim: None,
             before_apply_chat_fork: None,
+            fault: None,
         }
     }
 }
@@ -180,6 +184,9 @@ pub struct Engine {
     /// `mcpMu` + `mcpStarted`: a failed start is retried, not cached.
     pub(crate) mcp: McpServer,
     pub(crate) mcp_started: tokio::sync::Mutex<bool>,
+    /// A sandbox's own engine: whether its Manager signs model requests now
+    /// ([`Engine::in_sandbox`]).
+    pub(crate) sandbox: std::sync::OnceLock<crate::turn::ModelTunnel>,
 
     /// Live loop walks keyed by workspace id (or workspace + `\x1e` + chat
     /// for a second walk on one workspace).
@@ -214,7 +221,8 @@ pub struct Engine {
     pub(crate) ws_upstream_cache: Mutex<HashMap<String, String>>,
 
     pub(crate) watch: Mutex<WatchState>,
-    pub(crate) chat_focus: Mutex<ChatFocus>,
+    /// Every connected client's focus.
+    pub(crate) chat_focus: Mutex<BTreeMap<ClientId, ChatFocus>>,
     pub(crate) chat_unseen_mu: Mutex<()>,
 
     pub(crate) diff_sync: Mutex<DiffSync>,
@@ -228,6 +236,9 @@ pub struct Engine {
 
     /// Human permission prompts.
     pub(crate) perms: PermissionBroker,
+    /// How long the CLI of each tab's current turn holds a Recur tool call,
+    /// where that is limited (chat turn key).
+    pub(crate) mcp_call_holds: Mutex<HashMap<String, Duration>>,
     /// Parked ask_user questions.
     pub(crate) ask_users: AskUserBroker,
     /// Serializes `ensure_agent_session`'s lookup-then-create.
@@ -258,6 +269,10 @@ pub struct Engine {
     pub(crate) procs: Mutex<crate::chat::procs::Procs>,
     /// Chat turn keys AutoResume relaunched whose resumed turn is not done.
     pub(crate) resuming_chats: Mutex<HashSet<String>>,
+    /// Answers whose turn had not begun when the last process ended.
+    pub(crate) answered: Mutex<Vec<recur_store::ParkedQuestion>>,
+    /// Workspaces whose first message is being sent.
+    pub(crate) openings: Mutex<HashSet<String>>,
     /// The model picker's catalog as services last built it, for
     /// create_workspace's `model`.
     pub(crate) model_catalog: Mutex<Vec<recur_agent::catalog::ModelGroup>>,
@@ -271,6 +286,7 @@ pub struct Engine {
     /// Scheduled workspaces whose first turn settled into "waiting".
     pub(crate) schedule_wait: Mutex<HashSet<String>>,
     pub(crate) watchers: Mutex<crate::schedules::watch::Watchers>,
+    pub(crate) own: crate::saves::Ownership,
 
     pub tasks: Tasks,
     pub(crate) hooks: Mutex<TestHooks>,
@@ -338,6 +354,7 @@ impl Engine {
                     None => McpServer::new(Some(host)),
                 },
                 mcp_started: tokio::sync::Mutex::new(false),
+                sandbox: std::sync::OnceLock::new(),
                 loops: Mutex::new(HashMap::new()),
                 chats: Mutex::new(HashMap::new()),
                 chat_tabs: Mutex::new(HashMap::new()),
@@ -353,9 +370,10 @@ impl Engine {
                 pr_head_checkout: Mutex::new(HashMap::new()),
                 ws_upstream_cache: Mutex::new(HashMap::new()),
                 watch: Mutex::new(WatchState::default()),
-                // Assume key until the window loses focus; false would
-                // suppress every "seen".
-                chat_focus: Mutex::new(ChatFocus::new()),
+                chat_focus: Mutex::new(BTreeMap::from([(
+                    ClientId::IN_PROCESS,
+                    ChatFocus::default(),
+                )])),
                 chat_unseen_mu: Mutex::new(()),
                 diff_sync: Mutex::new(DiffSync::default()),
                 diff_refresh_all: Mutex::new(RefreshAll::default()),
@@ -364,6 +382,7 @@ impl Engine {
                 id_mu: tokio::sync::Mutex::new(()),
                 stream_seq: Mutex::new(HashMap::new()),
                 perms: broker_for(weak),
+                mcp_call_holds: Mutex::default(),
                 ask_users: ask_broker_for(weak),
                 session_ensure_mu: Mutex::new(()),
                 keep_awake: Keeper::new(),
@@ -379,12 +398,15 @@ impl Engine {
                 merge_child_locks: Mutex::new(HashMap::new()),
                 procs: Mutex::default(),
                 resuming_chats: Mutex::new(HashSet::new()),
+                answered: Mutex::default(),
+                openings: Mutex::default(),
                 model_catalog: Mutex::default(),
                 last_chat_surfaces: Mutex::new(HashMap::new()),
                 prs: crate::prs::PrState::default(),
                 interrupted_chats: Mutex::new(Vec::new()),
                 schedule_wait: Mutex::new(HashSet::new()),
                 watchers: Mutex::default(),
+                own: crate::saves::Ownership::default(),
                 tasks: Tasks::default(),
                 hooks: Mutex::new(TestHooks::default()),
             }
@@ -601,6 +623,11 @@ impl Engine {
         let mut h = self.hooks.lock();
         h.fs_event_latency = latency;
         h.fs_poll_backstop = poll;
+    }
+
+    /// Stops the process, as far as a move can tell, at the points `f` picks.
+    pub fn set_fault_hook(&self, f: impl Fn(&'static str) -> bool + Send + Sync + 'static) {
+        self.hooks.lock().fault = Some(Arc::new(f));
     }
 
     /// Runs after a send takes its FIFO ticket.

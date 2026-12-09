@@ -6,11 +6,10 @@ use std::sync::Arc;
 
 use recur_agent::{ToolCallMeta, ToolHost, ToolOutcome, ToolSpec, TurnRequest};
 use recur_agent_tools::{
-    Call, Host, HostError, PermissionAsk, PermissionVerdict, Permitter, Registry, Tool,
-    advertised_name, bare_name, coding_tools, halt_after, host_tools,
+    Call, Host, HostPermitter, Registry, Tool, advertised_name, bare_name, coding_tools,
+    halt_after, host_tools,
 };
 use recur_domain::PERMISSION_MODE_BYPASS;
-use tokio_util::sync::CancellationToken;
 
 const PERMISSION_REQUEST: &str = "permission_request";
 
@@ -112,9 +111,7 @@ impl ToolHost for InProcessTools {
             args: args.to_owned(),
             bypass_perms: self.req.permission_mode == PERMISSION_MODE_BYPASS,
             host: self.host.clone(),
-            permitter: Some(Arc::new(HostPermitter {
-                host: self.host.clone(),
-            })),
+            permitter: Some(Arc::new(HostPermitter(self.host.clone()))),
         };
         match t.execute(call).await {
             Ok(text) => ToolOutcome {
@@ -132,41 +129,6 @@ fn error_outcome(text: String) -> ToolOutcome {
         text,
         is_error: true,
         halt: false,
-    }
-}
-
-/// Bash prompts go to the host's permission broker.
-struct HostPermitter {
-    host: Option<Arc<dyn Host>>,
-}
-
-#[async_trait::async_trait]
-impl Permitter for HostPermitter {
-    async fn request_permission(
-        &self,
-        cancel: &CancellationToken,
-        ws: &str,
-        agent: &str,
-        tool: &str,
-        input: &str,
-    ) -> Result<PermissionVerdict, HostError> {
-        let Some(host) = &self.host else {
-            return Ok(PermissionVerdict {
-                allow: false,
-                reason: "no permission broker".into(),
-            });
-        };
-        host.request_permission(
-            cancel,
-            ws,
-            agent,
-            PermissionAsk {
-                tool: tool.to_owned(),
-                input: input.to_owned(),
-                tool_use_id: String::new(),
-            },
-        )
-        .await
     }
 }
 

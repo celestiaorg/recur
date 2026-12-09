@@ -1,15 +1,18 @@
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 
 /// One served file: what an asset route answers a `GET` with.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Asset {
     pub content_type: String,
     pub cache_control: String,
+    #[serde(with = "super::serde_util::base64_bytes")]
     pub body: Vec<u8>,
 }
 
 /// A refused request: the HTTP status and the error body the handler wrote.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 #[error("{status}: {message}")]
 pub struct AssetError {
     pub status: u16,

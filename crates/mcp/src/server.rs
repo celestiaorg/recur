@@ -1,5 +1,7 @@
 //! Recur's MCP HTTP server: hand-rolled JSON-RPC 2.0 over the MCP
 //! "streamable HTTP" transport (`POST /<token>/mcp`), request/response only.
+//! A tool call still running after a few seconds (it waits on a human) is
+//! answered as an event stream with keepalives, so clients do not give up.
 //!
 //! Each agent turn gets a URL whose token is bound to a workspace and agent,
 //! so a tool call is attributed by the server, never by ids in the request
@@ -10,22 +12,25 @@
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::body::Incoming;
-use hyper::header::{ALLOW, CONTENT_TYPE, HeaderValue, LOCATION};
+use http_body_util::{BodyExt, Either, Full};
+use hyper::body::{Body, Frame, Incoming};
+use hyper::header::{ACCEPT, ALLOW, CONTENT_TYPE, HeaderValue, LOCATION};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::graceful::GracefulShutdown;
 use parking_lot::{Mutex, RwLock};
 use recur_agent_tools::json::{Shape, Ty, field, unmarshal, unmarshal_ignoring_errors};
-use recur_agent_tools::{Call, Host, NoopHost};
+use recur_agent_tools::{Block, Call, Host, NoopHost};
 use recur_domain::path::clean;
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -37,6 +42,10 @@ use crate::tools::{ToolSpec, all_tools, new_token};
 const MAX_BODY: usize = 32 << 20;
 const READ_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+/// A tool call that takes longer is answered as an event stream, with a
+/// keepalive this often. Claude gives up after 60 s without headers, OpenCode
+/// after 60 s without progress.
+const KEEPALIVE: Duration = Duration::from_secs(15);
 
 /// Server start/stop failures.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -318,8 +327,33 @@ async fn serve(listener: TcpListener, inner: Arc<Inner>, stop: CancellationToken
     graceful.shutdown().await;
 }
 
-fn text_response(status: StatusCode, body: &str) -> Response<Full<Bytes>> {
-    let mut r = Response::new(Full::new(Bytes::from(format!("{body}\n"))));
+type ResponseBody = Either<Full<Bytes>, EventStream>;
+
+/// The frames of a call's event stream; dropped with the connection.
+struct EventStream(mpsc::Receiver<Bytes>);
+
+impl Body for EventStream {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.0.poll_recv(cx).map(|b| b.map(|b| Ok(Frame::data(b))))
+    }
+}
+
+fn full(body: impl Into<Bytes>) -> ResponseBody {
+    Either::Left(Full::new(body.into()))
+}
+
+fn sse(json: &str) -> Bytes {
+    format!("event: message\ndata: {json}\n\n").into()
+}
+
+fn text_response(status: StatusCode, body: &str) -> Response<ResponseBody> {
+    let mut r = Response::new(full(format!("{body}\n")));
     *r.status_mut() = status;
     let h = r.headers_mut();
     h.insert(
@@ -333,15 +367,15 @@ fn text_response(status: StatusCode, body: &str) -> Response<Full<Bytes>> {
     r
 }
 
-fn json_response(resp: &RpcResponse) -> Response<Full<Bytes>> {
-    let mut r = Response::new(Full::new(Bytes::from(resp.encode() + "\n")));
+fn json_response(resp: &RpcResponse) -> Response<ResponseBody> {
+    let mut r = Response::new(full(resp.encode() + "\n"));
     r.headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     r
 }
 
 /// A 307 redirect to the canonical path.
-fn redirect(method: &Method, url: &str) -> Response<Full<Bytes>> {
+fn redirect(method: &Method, url: &str) -> Response<ResponseBody> {
     let body = if method == Method::GET {
         format!(
             "<a href=\"{}\">Temporary Redirect</a>.\n\n",
@@ -350,7 +384,7 @@ fn redirect(method: &Method, url: &str) -> Response<Full<Bytes>> {
     } else {
         String::new()
     };
-    let mut r = Response::new(Full::new(Bytes::from(body)));
+    let mut r = Response::new(full(body));
     *r.status_mut() = StatusCode::TEMPORARY_REDIRECT;
     if let Ok(v) = HeaderValue::from_str(url) {
         r.headers_mut().insert(LOCATION, v);
@@ -433,13 +467,26 @@ fn token_from_path(p: &str) -> Option<&str> {
     }
 }
 
+/// A progress notification for a client that asked for them, else a comment.
+fn keepalive(token: Option<&serde_json::Value>, beats: u64) -> Bytes {
+    let Some(token) = token else {
+        return Bytes::from_static(b": keepalive\n\n");
+    };
+    sse(&serde_json::json!({
+        "jsonrpc": JSONRPC_VERSION,
+        "method": "notifications/progress",
+        "params": {"progressToken": token, "progress": beats + 1},
+    })
+    .to_string())
+}
+
 static INITIALIZE_PARAMS: Shape = Shape::anon(&[field("protocolVersion", Ty::Str)]);
 
 static CALL_TOOL_PARAMS: Shape =
     Shape::anon(&[field("name", Ty::Str), field("arguments", Ty::Raw)]);
 
 impl Inner {
-    async fn handle(&self, req: Request<Incoming>) -> Response<Full<Bytes>> {
+    async fn handle(self: Arc<Self>, req: Request<Incoming>) -> Response<ResponseBody> {
         let method = req.method().clone();
         let Some(path) = unescape_path(req.uri().path()) else {
             return text_response(StatusCode::BAD_REQUEST, "400 Bad Request");
@@ -469,10 +516,11 @@ impl Inner {
                 .insert(ALLOW, HeaderValue::from_static("POST"));
             return r;
         }
-        // The request's lifetime: hyper drops this future when the client goes
-        // away, which cancels a pending permission wait.
-        let cancel = CancellationToken::new();
-        let _guard = cancel.clone().drop_guard();
+        let streams = req
+            .headers()
+            .get(ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("text/event-stream"));
         let body = match read_body(req.into_body()).await {
             Ok(b) => b,
             Err(e) => return json_response(&new_error("", CODE_PARSE, format!("read body: {e}"))),
@@ -487,12 +535,54 @@ impl Inner {
                 "jsonrpc must be \"2.0\"",
             ));
         }
-        match self.dispatch(&cancel, &rpc, &binding).await {
-            Some(resp) => json_response(&resp),
-            None => {
+        let streams = streams && rpc.method == "tools/call";
+        let progress_token = streams
+            .then(|| serde_json::from_str::<serde_json::Value>(&rpc.params).ok())
+            .flatten()
+            .and_then(|p| p.get("_meta")?.get("progressToken").cloned());
+        // The request's lifetime: hyper drops this future (or the event
+        // stream) when the client goes away, which cancels a pending
+        // permission wait.
+        let cancel = CancellationToken::new();
+        let guard = cancel.clone().drop_guard();
+        let mut call = Box::pin(async move { self.dispatch(&cancel, &rpc, &binding).await });
+        let done = if streams {
+            tokio::time::timeout(KEEPALIVE, &mut call).await.ok()
+        } else {
+            Some((&mut call).await)
+        };
+        match done {
+            Some(Some(resp)) => json_response(&resp),
+            Some(None) => {
                 // JSON-RPC notifications get no body.
-                let mut r = Response::new(Full::new(Bytes::new()));
+                let mut r = Response::new(full(""));
                 *r.status_mut() = StatusCode::ACCEPTED;
+                r
+            }
+            None => {
+                let (tx, rx) = mpsc::channel(1);
+                tokio::spawn(async move {
+                    let _guard = guard;
+                    let mut beat = tokio::time::interval(KEEPALIVE);
+                    let mut beats = 0u64;
+                    loop {
+                        let frame = tokio::select! {
+                            () = tx.closed() => return,
+                            resp = &mut call => {
+                                if let Some(resp) = resp {
+                                    let _ = tx.send(sse(&resp.encode())).await;
+                                }
+                                return;
+                            }
+                            _ = beat.tick() => keepalive(progress_token.as_ref(), beats),
+                        };
+                        beats += 1;
+                        let _ = tx.send(frame).await;
+                    }
+                });
+                let mut r = Response::new(Either::Right(EventStream(rx)));
+                r.headers_mut()
+                    .insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
                 r
             }
         }
@@ -595,7 +685,7 @@ impl Inner {
             .note_tool_args(&b.workspace_id, &b.agent_code, name, args);
         let result = spec
             .tool
-            .execute(Call {
+            .execute_blocks(Call {
                 cancel: cancel.clone(),
                 workspace_id: b.workspace_id.clone(),
                 agent_code: b.agent_code.clone(),
@@ -607,7 +697,19 @@ impl Inner {
             .await;
         // Bad arguments are a tool-level error the model can self-correct from.
         let out = match result {
-            Ok(text) => tool_text(text),
+            Ok(blocks) => CallToolResult {
+                content: blocks
+                    .into_iter()
+                    .map(|b| match b {
+                        Block::Text(text) => Content::Text { text },
+                        Block::Image { mime, base64 } => Content::Image {
+                            data: base64,
+                            mime_type: mime,
+                        },
+                    })
+                    .collect(),
+                is_error: false,
+            },
             Err(e) => tool_error(e.0),
         };
         new_result(&req.id, RpcResult::CallTool(out))

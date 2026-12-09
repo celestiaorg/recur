@@ -159,13 +159,16 @@ impl Observatory {
                 false,
                 move |o, _, cx| o.copy_rel_path(&b, cx),
             ));
-            v.push(btn(
-                "reveal",
-                "Reveal in Finder",
-                "⌥⌘R",
-                false,
-                move |o, _, cx| o.reveal_path(&c, cx),
-            ));
+            let local = self.local_files();
+            if local {
+                v.push(btn(
+                    "reveal",
+                    "Reveal in Finder",
+                    "⌥⌘R",
+                    false,
+                    move |o, _, cx| o.reveal_path(&c, cx),
+                ));
+            }
             if !m.dir {
                 let (a, b, c) = (p.clone(), p.clone(), p.clone());
                 let diff =
@@ -175,13 +178,15 @@ impl Observatory {
                     o.open_path(OpenRequest::new(a.clone()).prefer_diff(diff), w, cx)
                         .detach();
                 }));
-                v.push(btn(
-                    "open-external",
-                    "Open in Editor",
-                    "",
-                    false,
-                    move |o, _, cx| o.open_external(&b, cx),
-                ));
+                if local {
+                    v.push(btn(
+                        "open-external",
+                        "Open in Editor",
+                        "",
+                        false,
+                        move |o, _, cx| o.open_external(&b, cx),
+                    ));
+                }
                 v.push(btn(
                     "open-split",
                     "Open in Split",

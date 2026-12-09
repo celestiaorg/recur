@@ -256,6 +256,7 @@ impl AgentChat {
         let key = key.into();
         self.markdown_seen.insert(key.clone());
         let created = !self.markdown.contains_key(&key);
+        let workspace = self.props.workspace_id.clone();
         let entry = self.markdown.entry(key.clone()).or_insert_with(|| {
             cx.new(|cx| {
                 let mut v = recur_content::MarkdownView::new(
@@ -264,6 +265,7 @@ impl AgentChat {
                     demote_images,
                     cx,
                 );
+                v.set_workspace(workspace);
                 if let Some(s) = sheet.clone() {
                     v.set_sheet(s, cx);
                 }
@@ -293,6 +295,7 @@ impl AgentChat {
         let key = key.into();
         self.markdown_seen.insert(key.clone());
         let active = self.props.shell_active && self.props.presentation_active;
+        let workspace = self.props.workspace_id.clone();
         let entry = self.streams.entry(key).or_insert_with(|| {
             cx.new(|cx| {
                 // The markdown host's parse thread is outside the test scheduler.
@@ -308,6 +311,7 @@ impl AgentChat {
                 );
                 #[cfg(not(test))]
                 let mut s = recur_content::StreamingMarkdown::new(cx);
+                s.set_workspace(workspace, cx);
                 if let Some(sh) = sheet.clone() {
                     s.set_sheet(sh, cx);
                 }
@@ -2449,6 +2453,7 @@ impl AgentChat {
             return tip.into_any_element();
         }
         let href = href.to_string();
+        let workspace = self.props.workspace_id.clone();
         div()
             .id(SharedString::from(format!("{idk}-url")))
             .flex_none()
@@ -2457,7 +2462,7 @@ impl AgentChat {
             .child(tip)
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                recur_content::links::open_external_url(&href, cx);
+                recur_content::links::open_url_of(&href, &workspace, cx);
             })
             .into_any_element()
     }

@@ -103,6 +103,9 @@ impl Provider for AsyncProvider {
     fn defers_prompt(&self) -> bool {
         self.defers
     }
+    fn session_files(&self, h: &str) -> Option<(std::path::PathBuf, Vec<std::path::PathBuf>)> {
+        self.inner.session_files(h)
+    }
     fn resume_handle_fits(&self, h: &str) -> bool {
         self.inner.resume_handle_fits(h)
     }
@@ -770,8 +773,24 @@ impl CaptureScript {
     }
 
     pub fn provider(self: &Arc<Self>) -> Arc<dyn Provider> {
+        self.provider_over(claude())
+    }
+
+    /// [`Self::provider`] around a Claude Code whose sessions are in `projects`.
+    pub fn provider_with_sessions(
+        self: &Arc<Self>,
+        projects: &std::path::Path,
+    ) -> Arc<dyn Provider> {
+        let cfg = recur_provider_claude::ClaudeConfig {
+            projects_dir: projects.to_owned(),
+            ..Default::default()
+        };
+        self.provider_over(Arc::new(recur_provider_claude::ClaudeProvider::new(cfg)))
+    }
+
+    fn provider_over(self: &Arc<Self>, inner: Arc<dyn Provider>) -> Arc<dyn Provider> {
         let me = Arc::clone(self);
-        AsyncProvider::wrap(move |req, cx| {
+        let run = AsyncProvider::wrap(move |req, cx| {
             let me = Arc::clone(&me);
             async move {
                 let call = {
@@ -784,6 +803,14 @@ impl CaptureScript {
                     recur_provider_claude::testing::NdjsonScript::new(lines).imitating(claude());
                 p.run_turn(req, cx).await
             }
+        });
+        Arc::new(AsyncProvider {
+            inner,
+            run: Arc::new(move |req, cx| {
+                let run = Arc::clone(&run);
+                Box::pin(async move { run.run_turn(req, cx).await })
+            }),
+            defers: false,
         })
     }
 

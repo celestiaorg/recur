@@ -170,6 +170,23 @@ impl WorkspaceView {
                     self.touch(cx);
                 }
             }
+            AppEvent::MachinesChanged(m) => {
+                let missed = m.missed
+                    && self.services.machines.place(&self.ws_id).as_ref() == Some(&m.machine);
+                let moved = m.workspace_id == self.ws_id;
+                if missed || moved {
+                    self.refetch_tabs(cx);
+                    let (id, code) = (self.ws_id.clone(), self.active_code());
+                    self.resync_chat(&id, &code, cx);
+                }
+                // What was held back by a machine that was away, or by a move.
+                if missed || moved || m.moves {
+                    let keys: Vec<String> = self.pending_by_key.keys().cloned().collect();
+                    for key in keys {
+                        self.try_flush_pending(&key, cx);
+                    }
+                }
+            }
             AppEvent::AttentionUpdated(a) => self.on_attention_tab(
                 &a.workspace_id,
                 &a.code,

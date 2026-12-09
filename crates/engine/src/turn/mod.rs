@@ -18,6 +18,7 @@ pub mod stream;
 pub(crate) mod test_support;
 pub mod tools;
 pub mod transcript;
+pub mod workspace;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -26,14 +27,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use parking_lot::Mutex;
 use recur_agent::error::ErrorKind;
 use recur_agent::{
-    AgentEvent, Availability, EventSink, Flags, HistoryMode, HistorySource, PermissionAbandoned,
-    PermissionAsker, PermissionRoute, Provider, ProviderError, Ready, SteerInbox, ToolTransport,
-    TurnContext, TurnRequest, TurnResult,
+    AgentEvent, Availability, EventSink, Flags, HistoryMode, HistorySource, ModelLogin,
+    PermissionAbandoned, PermissionAsker, PermissionRoute, Provider, ProviderError, Ready,
+    SteerInbox, ToolTransport, TurnContext, TurnRequest, TurnResult,
 };
 use recur_domain::{Message, PermissionDecision, PermissionRequest, parse_model_ref};
 use tokio_util::sync::CancellationToken;
 
 use crate::bus::SessionRoute as BusRoute;
+use crate::codes::chat_turn_key;
 use crate::composer::skills::{apply_comment_hygiene, apply_skill_guidance};
 use crate::host::EngineHost;
 use crate::mcp_attach::tracker_mode_for;
@@ -44,6 +46,9 @@ use mirror::{SessionMirror, resolve_session_user_message_id, user_bubble_text};
 
 /// A caller's view of a turn's events, after the mirror and the broadcast.
 pub type Emit = Arc<dyn Fn(&AgentEvent) + Send + Sync>;
+
+/// In a sandbox: why its Manager cannot sign its model requests now, `None` while it can.
+pub type ModelTunnel = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 /// One agent turn as the engine dispatches it. `req.model` is the qualified
 /// model ref until routing strips it to the provider's bare id.
@@ -162,17 +167,8 @@ struct TurnPermissions {
 
 #[async_trait::async_trait]
 impl PermissionAsker for TurnPermissions {
-    async fn ask(
-        &self,
-        mut req: PermissionRequest,
-    ) -> Result<PermissionDecision, PermissionAbandoned> {
-        if req.surface.is_empty() {
-            req.surface = self
-                .eng
-                .permission_surface_for(&req.workspace_id, &req.agent_code)
-                .to_owned();
-        }
-        self.eng.perms.request(&self.cancel, req).await
+    async fn ask(&self, req: PermissionRequest) -> Result<PermissionDecision, PermissionAbandoned> {
+        self.eng.ask_permission(&self.cancel, req).await
     }
 }
 
@@ -202,17 +198,30 @@ impl HistorySource for StoreHistory {
 }
 
 impl Engine {
+    /// This engine is a sandbox's: its model requests go through its Manager, and `away` says
+    /// why they cannot now (`None` while they can).
+    pub fn in_sandbox(&self, away: ModelTunnel) {
+        let _ = self.sandbox.set(away);
+    }
+
+    /// The logins of this engine's providers, which a sandbox's model requests are signed with.
+    pub fn model_logins(&self) -> Vec<Arc<dyn ModelLogin>> {
+        let all = self.providers.lifecycle();
+        all.iter().filter_map(|p| p.login()).collect()
+    }
+
     /// The provider a turn routes to. Never falls back to another provider:
     /// quietly running a different model than the one chosen is worse than
     /// a visible failure. A test pin wins (and skips availability).
     pub fn resolve_provider(&self, provider_id: &str) -> Result<Arc<dyn Provider>, ProviderError> {
         if self.providers.is_pinned() {
-            return self.providers.for_model("").ok_or_else(|| {
+            let p = self.providers.for_model("").ok_or_else(|| {
                 ProviderError::new(
                     ErrorKind::Unavailable,
                     "engine: agent runner was explicitly set to nil; no turn can run",
                 )
-            });
+            })?;
+            return Ok(p);
         }
         let Some(p) = self.providers.get(provider_id) else {
             return Err(ProviderError::new(
@@ -246,6 +255,13 @@ impl Engine {
             emit,
             ready,
         } = spec;
+        let workspace = match req.workspace_id.as_str() {
+            "" => req.route.workspace_id.clone(),
+            id => id.to_owned(),
+        };
+        let _turn = self
+            .agent_turn(&workspace)
+            .map_err(|r| ProviderError::new(ErrorKind::Unavailable, r.to_string()))?;
         apply_skill_guidance(&mut req);
         apply_comment_hygiene(&mut req);
         if !req.skip_thinking {
@@ -255,13 +271,25 @@ impl Engine {
         }
         let r = parse_model_ref(&req.model);
         let provider = self.resolve_provider(&r.provider)?;
+        if let Some(why) = self.sandbox.get().and_then(|away| away()) {
+            return Err(ProviderError::new(ErrorKind::Transient, why));
+        }
         req.model = r.id;
         if !req.skip_thinking {
             req.include_partials = true;
         }
         req.env_scrub = self.trackers.secret_env();
-        self.run_mirrored(cancel, provider, &r.provider, req, steer, emit, ready)
-            .await
+        let turn = self.run_mirrored(cancel, provider, &r.provider, req, steer, emit, ready);
+        let out = self.marked(&workspace, turn).await;
+        // A sandbox's agent that lost its Manager mid-turn says so, not its broken connection.
+        match (out, self.sandbox.get().and_then(|away| away())) {
+            (Err(mut e), Some(why)) if !e.is_canceled() => {
+                e.kind = ErrorKind::Transient;
+                e.message = why;
+                Err(e)
+            }
+            (out, _) => out,
+        }
     }
 
     /// One turn under the session mirror and the live broadcast.
@@ -321,6 +349,7 @@ impl Engine {
                 r.await;
             }
         }
+        self.workspace_turn(&mut req, provider.as_ref()).await;
         let out = provider.run_turn(req, cx).await;
         if let Some(m) = sink.mirror.lock().as_mut() {
             m.finish();
@@ -436,6 +465,11 @@ impl Engine {
     ) -> Result<(String, String), EngineError> {
         let provider = self.providers.for_model(model);
         let caps = provider.as_ref().map(|p| *p.caps());
+        let key = chat_turn_key(workspace_id, agent_code);
+        match caps.and_then(|c| c.mcp_call_hold) {
+            Some(hold) => self.mcp_call_holds.lock().insert(key, hold),
+            None => self.mcp_call_holds.lock().remove(&key),
+        };
         if caps.is_some_and(|c| c.tool_transport == ToolTransport::InProcess) {
             return Ok((compat_turn_token(workspace_id, agent_code), String::new()));
         }

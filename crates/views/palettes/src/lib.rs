@@ -10,6 +10,7 @@
 
 mod chrome;
 pub mod command;
+pub mod move_to;
 pub mod open_in;
 pub mod run;
 pub mod run_command;
@@ -63,6 +64,11 @@ pub fn register(r: &mut ViewRegistry) {
     r.overlay(OverlaySlot::StopPalette, |vcx: &ViewContext, window, cx| {
         let state = vcx.state.clone();
         cx.new(|cx| stop::StopPalette::new(state, window, cx))
+            .into()
+    });
+    r.overlay(OverlaySlot::MovePalette, |vcx: &ViewContext, window, cx| {
+        let state = vcx.state.clone();
+        cx.new(|cx| move_to::MovePalette::new(state, window, cx))
             .into()
     });
     r.overlay(

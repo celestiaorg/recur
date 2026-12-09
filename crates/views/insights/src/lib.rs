@@ -17,8 +17,8 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, Global, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
-use recur_services::Services;
 use recur_services::api::InsightsReport;
+use recur_services::{AppEvent, Services};
 use recur_ui::guard::Guarded;
 use recur_ui::widgets::select::{Select, SelectEvent, SelectOption, TriggerStyle};
 use recur_ui::{IconName, Theme, icon};
@@ -196,6 +196,17 @@ impl Insights {
             load: None,
         });
         cx.set_global(InsightsGlobal(e.clone()));
+        let (mut events, model) = (services.subscribe(), e.downgrade());
+        cx.spawn(async move |cx| {
+            while let Some(ev) = events.recv().await {
+                if matches!(ev, AppEvent::MachinesChanged(m) if m.report)
+                    && model.update(cx, |m, cx| m.reload(cx)).is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
         let shell = services.shell.clone();
         let model = e.downgrade();
         cx.spawn(async move |cx| {

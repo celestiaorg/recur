@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 
 use super::{IssuesView, ShellState};
@@ -28,6 +30,12 @@ pub trait ShellService: Send + Sync {
     /// exists or the file is corrupt.
     async fn get_issues_view(&self) -> Result<IssuesView>;
 
+    /// The machine each project's last new workspace was made on, by project; empty is this one.
+    async fn get_runs_on(&self) -> Result<BTreeMap<String, String>>;
+
+    /// The projects whose ports on other machines are forwarded by themselves.
+    async fn get_forwarded_projects(&self) -> Result<Vec<String>>;
+
     /// GetShellState returns the last persisted shell, or a zero value when none
     /// exists (first run / corrupt file). The UI treats an empty View as
     /// "stay on the default Inbox" unless first-run routing sends Welcome.
@@ -45,6 +53,12 @@ pub trait ShellService: Send + Sync {
 
     /// SetIssuesView records the Issues view next to shell.json.
     async fn set_issues_view(&self, v: &IssuesView) -> Result<()>;
+
+    /// Whether a project's ports on other machines are forwarded by themselves.
+    async fn set_forwarded_project(&self, project_id: &str, on: bool) -> Result<()>;
+
+    /// Remembers the machine a project's new workspaces are made on.
+    async fn set_runs_on(&self, project_id: &str, machine: &str) -> Result<()>;
 
     /// SetShellState records the current shell. Unknown views (including welcome)
     /// are ignored so a future client cannot wipe a good shell.json. The disk write

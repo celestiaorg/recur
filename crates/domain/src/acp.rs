@@ -60,6 +60,7 @@ pub const ACP_AGENTS: &[AcpAgent] = &[
             ("send_message", "mcp__recur__message_child"),
             ("manage_task", "mcp__recur__run_background"),
             ("schedule", "mcp__recur__schedule_wakeup"),
+            ("update_steps", "mcp__recur__update_todos"),
         ],
         tool_block: AcpToolBlock::GeminiDirHook,
     },

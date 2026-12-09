@@ -12,6 +12,7 @@ pub mod file_index;
 pub mod findings_ui;
 pub mod keybinding_menu;
 pub mod list_chrome;
+pub mod offline;
 pub mod people;
 pub mod pill;
 pub mod schedule_expanded;

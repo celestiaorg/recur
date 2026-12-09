@@ -100,7 +100,7 @@ pub struct TurnResult {
 }
 
 /// A tool call.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolStep {
     /// The provider's tool-use id; the mirror mints Recur's own.
     pub id: String,
@@ -114,7 +114,7 @@ pub struct ToolStep {
 }
 
 /// A tool result.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolResultEvent {
     /// The provider tool-use id this answers.
     pub id: String,
@@ -132,7 +132,7 @@ pub struct ToolResultEvent {
 }
 
 /// One normalized event of a running turn.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentEvent {
     Init {
         session_id: String,

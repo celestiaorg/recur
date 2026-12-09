@@ -8,13 +8,15 @@ use std::sync::Arc;
 
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable, Image, ImageFormat,
-    InteractiveElement, IntoElement, KeystrokeEvent, MouseMoveEvent, ObjectFit, ParentElement,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Subscription, Window, div, img, px,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, Focusable, Image,
+    ImageFormat, InteractiveElement, IntoElement, KeystrokeEvent, MouseMoveEvent, ObjectFit,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Subscription, Window, div, img, px,
 };
+use recur_services::machines::Machine;
 use recur_ui::logic::hover_gate::HoverGate;
 use recur_ui::style::{palette_empty, palette_row, style_text_input};
+use recur_ui::widgets::ToastKind;
 use recur_ui::{IconName, TextStyled, Theme, icon};
 use recur_view_core::AppState;
 use recur_view_core::open_in_pref::{open_in_default, order_open_in_targets, set_open_in_default};
@@ -22,6 +24,7 @@ use recur_view_core::open_in_pref::{open_in_default, order_open_in_targets, set_
 use crate::chrome::{self, Kind, cmd_or_ctrl, plain, row_digit, step};
 
 pub const COPY_PATH: &str = "copy-path";
+pub const COPY_SSH: &str = "copy-ssh";
 
 /// One installed target (`apps`).
 #[derive(Clone)]
@@ -47,15 +50,17 @@ pub fn icon_for(id: &str) -> IconName {
         "cursor" | "vscode" | "zed" | "xcode" | "sublime" => IconName::Code,
         "ghostty" | "iterm" | "terminal" | "warp" => IconName::Terminal,
         "kaleidoscope" => IconName::FileDiff,
-        COPY_PATH => IconName::Copy,
+        COPY_PATH | COPY_SSH => IconName::Copy,
         _ => IconName::Box,
     }
 }
 
-/// `all`: the apps with the default first, then Copy path.
-pub fn rows(apps: &[Target], default_id: &str) -> Vec<Row> {
+/// `all`: the apps with the default first, then Copy path. A folder on another machine opens
+/// only in what connects over ssh.
+pub fn rows(apps: &[Target], default_id: &str, ssh: bool) -> Vec<Row> {
     let mut out: Vec<Row> = order_open_in_targets(apps, default_id, |a| &a.id)
         .into_iter()
+        .filter(|a| !ssh || recur_code::SSH_TARGETS.contains(&a.id.as_str()))
         .map(|a| Row {
             icon: icon_for(&a.id),
             id: a.id,
@@ -69,6 +74,14 @@ pub fn rows(apps: &[Target], default_id: &str) -> Vec<Row> {
         icon: IconName::Copy,
         image: None,
     });
+    if ssh {
+        out.push(Row {
+            id: COPY_SSH.into(),
+            label: "Copy ssh command".into(),
+            icon: IconName::Copy,
+            image: None,
+        });
+    }
     out
 }
 
@@ -163,9 +176,18 @@ impl OpenInPalette {
         open_in_default(self.state.read(cx).storage())
     }
 
+    /// The selected workspace's machine, when that is not this one, and its folder there.
+    fn remote(&self, cx: &App) -> Option<(Machine, String)> {
+        let s = self.state.read(cx);
+        let m = s.machine(&s.selected_workspace_id)?.clone();
+        let path = s.selected_workspace()?.worktree_path.clone();
+        Some((m, path))
+    }
+
     fn flat(&self, cx: &App) -> Vec<Row> {
+        let ssh = self.remote(cx).is_some();
         filter(
-            &rows(&self.apps, &self.default_id(cx)),
+            &rows(&self.apps, &self.default_id(cx), ssh),
             &self.input.read(cx).value(),
         )
     }
@@ -230,7 +252,7 @@ impl OpenInPalette {
     }
 
     fn make_default(&mut self, id: &str, cx: &mut Context<Self>) {
-        if id.is_empty() || id == COPY_PATH {
+        if id.is_empty() || id == COPY_PATH || id == COPY_SSH {
             return;
         }
         self.state.update(cx, |s, cx| {
@@ -256,6 +278,22 @@ impl OpenInPalette {
             (s.services().clone(), s.selected_workspace_id.clone())
         };
         if ws.is_empty() {
+            return;
+        }
+        if let Some((machine, path)) = self.remote(cx) {
+            if r.id == COPY_SSH {
+                let Some(command) = machine.ssh_command(&path) else {
+                    return;
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string(command));
+                recur_view_core::toast(ToastKind::Success, "ssh command copied", cx);
+                return;
+            }
+            cx.spawn(async move |_, cx| {
+                let open = services.workspaces.open_ssh_in(&machine.ssh, &path, &r.id);
+                recur_view_core::call(cx, open, "Open failed").await;
+            })
+            .detach();
             return;
         }
         cx.spawn(async move |_, cx| {
@@ -377,7 +415,7 @@ impl OpenInPalette {
                 if is_default {
                     row = row.child(stretch_sub("default", cx));
                 }
-                let has_pin = r.id != COPY_PATH;
+                let has_pin = r.id != COPY_PATH && r.id != COPY_SSH;
                 if has_pin {
                     let pin_id = id.clone();
                     let hovered = self.pin_hover.as_deref() == Some(id.as_str());
@@ -430,6 +468,21 @@ impl OpenInPalette {
                 self.scroll.scroll_to_item(self.sel);
             }
             self.revealed = Some(key);
+        }
+        let saved = {
+            let s = self.state.read(cx);
+            s.saved_line(&s.selected_workspace_id)
+        };
+        if let Some(line) = saved.filter(|_| !filtered) {
+            let sel = format!("oi-saved:{line}");
+            rows.push(
+                div()
+                    .debug_selector(move || sel.clone())
+                    .px(px(12.))
+                    .py(px(8.))
+                    .child(recur_ui::text(line).size(11.5).color(t.faint))
+                    .into_any_element(),
+            );
         }
         let list = chrome::list("oi-list", Kind::OpenIn, &self.scroll, rows);
         let foot = chrome::footer(
@@ -496,18 +549,26 @@ mod tests {
     fn copy_path_trails_and_the_default_leads() {
         let apps = [app("finder", "Finder"), app("cursor", "Cursor")];
         let ids = |r: &[Row]| r.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(&rows(&apps, "")), ["finder", "cursor", "copy-path"]);
         assert_eq!(
-            ids(&rows(&apps, "cursor")),
+            ids(&rows(&apps, "", false)),
+            ["finder", "cursor", "copy-path"]
+        );
+        assert_eq!(
+            ids(&rows(&apps, "cursor", false)),
             ["cursor", "finder", "copy-path"]
         );
-        assert_eq!(rows(&apps, "")[2].label, "Copy path");
+        assert_eq!(
+            ids(&rows(&apps, "finder", true)),
+            ["cursor", "copy-path", "copy-ssh"],
+            "another machine's folder opens only over ssh"
+        );
+        assert_eq!(rows(&apps, "", false)[2].label, "Copy path");
     }
 
     #[test]
     fn filters_by_label_or_id() {
         let apps = [app("vscode", "Visual Studio Code"), app("finder", "Finder")];
-        let r = rows(&apps, "");
+        let r = rows(&apps, "", false);
         let ids = |q: &str| filter(&r, q).into_iter().map(|r| r.id).collect::<Vec<_>>();
         assert_eq!(ids("VSC"), ["vscode"]);
         assert_eq!(ids("studio"), ["vscode"]);

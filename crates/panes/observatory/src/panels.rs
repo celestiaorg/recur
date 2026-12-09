@@ -12,7 +12,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Task, Window};
 use recur_domain::Finding;
 use recur_ui::widgets::ToastKind;
 use recur_view_core::prefs::{CodePanelKey, PanelSide, TerminalPlacement};
-use recur_view_core::{call, toast};
+use recur_view_core::{call_read, toast};
 use recur_view_review::files_changed::CommitFoot;
 use recur_view_review::review_diff::{ReviewTab, write_review_tab};
 use recur_view_review::surface::{ReviewSurface, SurfaceEvent, SurfaceProps};
@@ -740,7 +740,7 @@ impl Observatory {
         }
         let svc = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let f = call(cx, svc.observatory.list_findings(&id), "Findings failed").await;
+            let f = call_read(cx, svc.observatory.list_findings(&id), "Findings failed").await;
             this.update(cx, |o, cx| {
                 if let Some(f) = f
                     && o.props.workspace_id == id

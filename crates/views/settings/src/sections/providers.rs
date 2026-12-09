@@ -8,7 +8,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use recur_code::view::skills::toggle_disabled_name;
-use recur_domain::{ACP_AGENTS, AcpAgent, CompatibleProvider};
+use recur_domain::{ACP_AGENTS, AcpAgent, CompatibleProvider, REDACTED};
 use recur_services::api::AcpStatus;
 use recur_ui::guard::Guarded;
 use recur_ui::style::progress;
@@ -18,6 +18,7 @@ use recur_ui::{IconName, icon};
 use recur_view_core::models::provider_enabled;
 use recur_view_core::{call, toast};
 
+use crate::compatible::card::STORED;
 use crate::field::{FieldEvent, FieldOpts};
 use crate::rules::{
     PROVIDER_CHATGPT, PROVIDER_CLAUDE, PROVIDER_CODEX, PROVIDER_CURSOR, can_disable_provider,
@@ -168,7 +169,7 @@ impl SettingsView {
                 vec![
                     span("To switch accounts, run "),
                     code("claude auth login", cx),
-                    span(" in your terminal."),
+                    span(self.in_terminal(cx)),
                 ],
                 cx,
             ));
@@ -197,7 +198,10 @@ impl SettingsView {
                 vec![
                     span("Run "),
                     code("claude auth login", cx),
-                    span(" in your terminal, then reopen Settings."),
+                    span(format!(
+                        "{}, then reopen Settings.",
+                        self.in_terminal(cx).trim_end_matches('.')
+                    )),
                 ]
             } else {
                 vec![
@@ -489,11 +493,7 @@ impl SettingsView {
         } else {
             "Install"
         };
-        let (strict, commits, prs) = (
-            s.cursor_strict_config,
-            s.cursor_attribute_commits,
-            s.cursor_attribute_prs,
-        );
+        let (commits, prs) = (s.cursor_attribute_commits, s.cursor_attribute_prs);
         let list = vec![
             Row::stack().child(acct_col),
             Row::new().child(sdk_copy).child(ctrl().child(
@@ -501,28 +501,6 @@ impl SettingsView {
                     .debug_selector(move || format!("btn:SDK {sdk_label}"))
                     .when(!installing, |d| d.on_click(cx.guarded_listener(|this, _, _, cx| this.install_bridge(cx)))),
             )),
-            Row::new()
-                .child(copy(
-                    "strict",
-                    "Ignore project Cursor config",
-                    Some(vec![
-                        span("Skip this repo’s "),
-                        code(".cursor/rules", cx),
-                        span(" and "),
-                        code("AGENTS.md", cx),
-                        span(", and your "),
-                        code("~/.cursor", cx),
-                        span(" settings, when running Cursor agents"),
-                    ]),
-                    cx,
-                ))
-                .child(ctrl().child(
-                    tog("tog-strict", "toggle strict cursor config", strict, false, cx).on_click(
-                        cx.guarded_listener(move |this, _, _, cx| {
-                            this.patch(false, |s| s.cursor_strict_config = !strict, cx).detach()
-                        }),
-                    ),
-                )),
             Row::new()
                 .child(copy(
                     "attr-commits",
@@ -727,7 +705,21 @@ impl SettingsView {
         }
 
         let chatgpt = s.codex_chat_gpt_auth;
-        let login_row = self.codex_login_row(cx);
+        let login_row = match self.machine_name(cx) {
+            Some(name) => Row::new().child(copy(
+                "codex-login",
+                "ChatGPT account",
+                Some(vec![
+                    span("Codex signs in through a browser on its own machine. Run "),
+                    code("codex login --device-auth", cx),
+                    span(format!(
+                        " in a terminal on {name}, then turn on Use ChatGPT login."
+                    )),
+                ]),
+                cx,
+            )),
+            None => self.codex_login_row(cx),
+        };
         let mut list = vec![
             Row::stack().child(status),
             login_row,
@@ -738,7 +730,10 @@ impl SettingsView {
                     Some(vec![
                         span("Use the account signed in above, or reuse an existing "),
                         code("codex login", cx),
-                        span(" on this machine."),
+                        span(match self.machine_name(cx) {
+                            Some(name) => format!(" on {name}."),
+                            None => " on this machine.".to_string(),
+                        }),
                     ]),
                     cx,
                 ))
@@ -766,9 +761,11 @@ impl SettingsView {
             if let Some(f) = self.fields.get("codex-key") {
                 f.set_masked(!visible, window, cx);
             }
+            let stored = s.codex_api_key == REDACTED;
             let draft = self.field_value("codex-key", cx);
             let testing = self.codex_key_testing;
-            let dirty = self.codex_key_dirty;
+            let dirty = self.codex_key_dirty && !(stored && draft.is_empty());
+            let no_key = draft.is_empty() && !stored;
             let mut key_row = Row::stack()
                 .child(copy(
                     "codex-key",
@@ -792,7 +789,13 @@ impl SettingsView {
                                 .min_w_0()
                                 .flex()
                                 .debug_selector(|| "inp:Codex API key".into())
-                                .child(inp(&input, &"sk-…".into(), InpStyle::BASE, window, cx)),
+                                .child(inp(
+                                    &input,
+                                    &if stored { STORED } else { "sk-…" }.into(),
+                                    InpStyle::BASE,
+                                    window,
+                                    cx,
+                                )),
                         )
                         .child(recur_ui::tooltip::titled(
                             "codex-eye-tip",
@@ -822,25 +825,29 @@ impl SettingsView {
                                 }),
                         ))
                         .child(
-                            tbtn_label(
-                                "codex-test",
-                                "Test",
-                                signing_in || testing || draft.is_empty(),
-                                cx,
-                            )
-                            .h_auto()
-                            .debug_selector(|| "btn:Test".into())
-                            .when(
-                                !(signing_in || testing || draft.is_empty()),
-                                |d| {
+                            tbtn_label("codex-test", "Test", signing_in || testing || no_key, cx)
+                                .h_auto()
+                                .debug_selector(|| "btn:Test".into())
+                                .when(!(signing_in || testing || no_key), |d| {
                                     d.on_click(
                                         cx.guarded_listener(|this, _, _, cx| {
                                             this.test_codex_key(cx)
                                         }),
                                     )
-                                },
-                            ),
+                                }),
                         )
+                        .when(stored && !signing_in, |d| {
+                            d.child(
+                                tbtn_label("codex-key-remove", "Remove key", false, cx)
+                                    .h_auto()
+                                    .debug_selector(|| "btn:Remove key".into())
+                                    .on_click(cx.guarded_listener(|this, _, _, cx| {
+                                        let save =
+                                            this.patch(true, |s| s.codex_api_key.clear(), cx);
+                                        this.refresh_codex_after(save, cx);
+                                    })),
+                            )
+                        })
                         .child(
                             tbtn_label("codex-save", "Save", signing_in || !dirty || testing, cx)
                                 .h_auto()
@@ -981,10 +988,9 @@ impl SettingsView {
             move |s| s.disabled_providers = toggle_disabled_name(&s.disabled_providers, &slug, on),
             cx,
         );
-        let state = self.vcx.state.clone();
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             save.await;
-            cx.update(|cx| state.update(cx, |s, cx| s.refresh_provider_usage(cx).detach()));
+            let _ = this.update(cx, |this, cx| this.load_usage(true, cx).detach());
         })
         .detach();
     }
@@ -993,8 +999,7 @@ impl SettingsView {
     /// auth error after a good login.
     pub(crate) fn probe_claude(&mut self, g: u64, cx: &mut Context<Self>) {
         self.claude_busy = true;
-        let state = self.vcx.state.clone();
-        let painted = state.update(cx, |s, cx| s.prefetch_provider_usage(cx));
+        let painted = self.load_usage(false, cx);
         let services = self.vcx.services.clone();
         cx.spawn(async move |this, cx| {
             let res = services.settings.get_claude_status().await;
@@ -1010,18 +1015,13 @@ impl SettingsView {
                 .update(cx, |this, _| this.fx.live("claude", g))
                 .unwrap_or(false);
             if live && authed {
-                cx.update(|cx| {
-                    let s = state.read(cx);
-                    let disabled = s
-                        .settings
-                        .as_ref()
-                        .map(|s| s.disabled_providers.clone())
-                        .unwrap_or_default();
+                let _ = this.update(cx, |this, cx| {
+                    let disabled = this.disabled_providers(cx);
                     if recur_view_core::provider_usage::snapshot_has_provider_error(
-                        s.provider_usage.as_ref(),
+                        this.usage(cx),
                         &disabled,
                     ) {
-                        state.update(cx, |s, cx| s.refresh_provider_usage(cx).detach());
+                        this.load_usage(true, cx).detach();
                     }
                 });
             }
@@ -1039,7 +1039,6 @@ impl SettingsView {
     /// stored key changed.
     pub(crate) fn probe_cursor(&mut self, prev: String, g: u64, cx: &mut Context<Self>) {
         let services = self.vcx.services.clone();
-        let state = self.vcx.state.clone();
         cx.spawn(async move |this, cx| {
             let res = services.settings.get_cursor_status().await;
             let ok = res.is_ok();
@@ -1061,7 +1060,7 @@ impl SettingsView {
                     .update(cx, |this, _| this.fx.live("cursor", g))
                     .unwrap_or(false);
                 if live && next.cursor_api_key != prev {
-                    cx.update(|cx| state.update(cx, |s, cx| s.set_settings(next, cx)));
+                    let _ = this.update(cx, |this, cx| this.saved(next, false, cx));
                 }
             }
         })
@@ -1140,7 +1139,6 @@ impl SettingsView {
         self.cursor_usage_busy = true;
         cx.notify();
         let services = self.vcx.services.clone();
-        let state = self.vcx.state.clone();
         cx.spawn(async move |this, cx| {
             let res = async {
                 services.settings.disconnect_cursor_usage().await?;
@@ -1155,11 +1153,9 @@ impl SettingsView {
                     cx.notify();
                 });
                 let next = services.settings.get_settings().await?;
-                cx.update(|cx| {
-                    state.update(cx, |s, cx| {
-                        s.set_settings(next, cx);
-                        s.prefetch_provider_usage(cx).detach();
-                    })
+                let _ = this.update(cx, |this, cx| {
+                    this.saved(next, false, cx);
+                    this.load_usage(false, cx).detach();
                 });
                 Ok::<_, recur_services::Error>(())
             }
@@ -1237,6 +1233,9 @@ impl SettingsView {
         self.codex_key_dirty = false;
         self.codex_key_test = None;
         self.codex_busy = true;
+        if self.scope.is_some() {
+            self.field_rewrite("codex-key", String::new());
+        }
         let save = self.patch(true, move |s| s.codex_api_key = draft, cx);
         self.refresh_codex_after(save, cx);
     }
@@ -1269,7 +1268,14 @@ impl SettingsView {
         self.codex_key_testing = true;
         self.codex_key_test = None;
         cx.notify();
-        let draft = self.field_value("codex-key", cx);
+        let mut draft = self.field_value("codex-key", cx);
+        if draft.is_empty()
+            && self
+                .settings(cx)
+                .is_some_and(|s| s.codex_api_key == REDACTED)
+        {
+            draft = REDACTED.to_string();
+        }
         let chatgpt = self.settings(cx).is_some_and(|s| s.codex_chat_gpt_auth);
         let services = self.vcx.services.clone();
         cx.spawn(async move |this, cx| {

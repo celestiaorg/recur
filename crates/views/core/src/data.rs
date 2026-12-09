@@ -10,7 +10,8 @@ use recur_domain::{
     AttentionCounts, Group, OpenPathResult, Pr, Project, Workspace, WorkspaceState,
 };
 use recur_services::AppEvent;
-use recur_services::events::{AttentionUpdated, PrUpdated, WorkspaceUpdated};
+use recur_services::api::{SandboxAction, SandboxState};
+use recur_services::events::{AttentionUpdated, MachinesChanged, PrUpdated, WorkspaceUpdated};
 use recur_ui::widgets::ToastKind;
 
 use crate::pr::{PrLifecycle, keep_merged_pr, pr_lifecycle};
@@ -84,6 +85,9 @@ fn clean_counts(m: Option<BTreeMap<String, i64>>) -> BTreeMap<String, i64> {
         .filter(|(_, v)| *v > 0)
         .collect()
 }
+
+/// A save is taken soon after a turn.
+const SAVE_LOOK: std::time::Duration = std::time::Duration::from_secs(6);
 
 impl AppState {
     fn note_git_warning(&mut self, warning: &str, cx: &mut Context<Self>) {
@@ -393,17 +397,24 @@ impl AppState {
         unless_scan_moved: Option<u64>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
+        let home = self.place(project_id).unwrap_or_default();
+        self.open_main_workspace_at(&home, project_id, unless_scan_moved, cx)
+    }
+
+    /// The working copy on the machine `key` (empty is this one).
+    pub fn open_main_workspace_at(
+        &mut self,
+        key: &str,
+        project_id: &str,
+        unless_scan_moved: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         self.refresh_projects(cx).detach();
-        let services = self.services.clone();
+        let services = self.services.at(key, project_id);
         let pid = project_id.to_string();
         cx.spawn(async move |this, cx| {
-            let Some(ws) = call(
-                cx,
-                services.workspaces.open_main_workspace(&pid),
-                "Could not open the main working copy",
-            )
-            .await
-            else {
+            let opened = async { services?.workspaces.open_main_workspace(&pid).await };
+            let Some(ws) = call(cx, opened, "Could not open the main working copy").await else {
                 return;
             };
             let _ = this.update(cx, |s, cx| {
@@ -511,6 +522,10 @@ impl AppState {
     /// stay; pending comments are client-only.
     pub fn set_prs_from_sync(&mut self, list: Vec<Pr>, cx: &mut Context<Self>) {
         self.last_github_pr_sync = Some(Instant::now());
+        self.set_prs_from_list(list, cx);
+    }
+
+    fn set_prs_from_list(&mut self, list: Vec<Pr>, cx: &mut Context<Self>) {
         let prev: BTreeMap<&str, &Pr> = self.prs.iter().map(|p| (p.id.as_str(), p)).collect();
         let next: Vec<Pr> = list
             .into_iter()
@@ -714,17 +729,19 @@ impl AppState {
     // ---- agents running ----
 
     fn publish_agents_running(&mut self) {
-        self.workspaces_running = self
+        // What a machine last said is over once nothing of it is connected.
+        let live: Vec<(&String, _)> = self
             .running_agent_ids
             .iter()
+            .filter(|(ws, _)| *ws == APP_AGENTS_BUCKET || !self.runs_nothing(ws))
+            .collect();
+        let workspaces = live
+            .iter()
             .filter(|(ws, agents)| !agents.is_empty() && *ws != APP_AGENTS_BUCKET)
-            .map(|(ws, _)| ws.clone())
+            .map(|(ws, _)| (*ws).clone())
             .collect();
-        self.agents_running = self
-            .running_agent_ids
-            .values()
-            .flat_map(|a| a.iter().cloned())
-            .collect();
+        let agents = live.iter().flat_map(|(_, a)| a.iter().cloned()).collect();
+        (self.workspaces_running, self.agents_running) = (workspaces, agents);
     }
 
     fn set_agent_running(&mut self, workspace_id: &str, agent_id: &str, running: bool) {
@@ -764,14 +781,26 @@ impl AppState {
     /// `seedAgentsRunning`: hydrate the running dots from persisted agent status so a reload
     /// mid-turn shows them before the next event.
     fn seed_agents_running(&mut self, list: &[Workspace], cx: &mut Context<Self>) {
-        self.agents_running_seed_gen += 1;
-        let gen_ = self.agents_running_seed_gen;
+        let mut ids: BTreeMap<String, Vec<String>> = BTreeMap::from([(String::new(), Vec::new())]);
+        for w in list.iter().filter(|w| !w.archived) {
+            let key = self.place(&w.id).unwrap_or_default();
+            ids.entry(key).or_default().push(w.id.clone());
+        }
+        for (machine, ids) in ids {
+            self.seed_machine_agents(&machine, ids, cx);
+        }
+    }
+
+    /// One machine's, so a slow one holds up no other.
+    fn seed_machine_agents(&mut self, machine: &str, ids: Vec<String>, cx: &mut Context<Self>) {
+        let machine = machine.to_string();
+        let gen_ = self
+            .agents_running_seed_gen
+            .entry(machine.clone())
+            .or_default();
+        *gen_ += 1;
+        let gen_ = *gen_;
         let started_at = self.agent_event_seq;
-        let ids: Vec<String> = list
-            .iter()
-            .filter(|w| !w.archived)
-            .map(|w| w.id.clone())
-            .collect();
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
             let mut snaps = Vec::with_capacity(ids.len());
@@ -784,7 +813,7 @@ impl AppState {
                 snaps.push((id, agents));
             }
             let _ = this.update(cx, |s, cx| {
-                if gen_ != s.agents_running_seed_gen {
+                if s.agents_running_seed_gen.get(&machine) != Some(&gen_) {
                     return;
                 }
                 for (id, agents) in snaps {
@@ -923,10 +952,15 @@ impl AppState {
                     .get_instance_label()
                     .await
                     .unwrap_or_default();
-                Ok::<_, recur_services::Error>((pj, pg, lp, pr, ib, pol, st, res, att, dock, label))
+                let on = services.shell.get_runs_on().await.unwrap_or_default();
+                let forwarded = services.shell.get_forwarded_projects().await;
+                let forwarded = forwarded.unwrap_or_default();
+                Ok::<_, recur_services::Error>((
+                    pj, pg, lp, pr, ib, pol, st, res, att, dock, label, on, forwarded,
+                ))
             }
             .await;
-            let (pj, pg, lp, pr, ib, pol, st, res, att, dock, label) = match loaded {
+            let (pj, pg, lp, pr, ib, pol, st, res, att, dock, label, on, forwarded) = match loaded {
                 Ok(v) => v,
                 Err(err) => {
                     let msg = format!("Failed to load Recur: {}", err.message);
@@ -957,6 +991,8 @@ impl AppState {
                 s.settings = Some(st);
                 s.on_settings_changed(cx);
                 s.instance_label = label.trim().to_string();
+                s.runs_on = on;
+                s.forwarded = forwarded.into_iter().collect();
                 s.note_git_warning(&res.git_warning, cx);
                 s.resource = Some(res);
                 s.dock.apply(&dock);
@@ -972,6 +1008,82 @@ impl AppState {
             });
             Ok(())
         })
+    }
+
+    /// `machines.changed`: a machine's state, and the merged lists when its rows changed too.
+    fn machines_changed(&mut self, m: &MachinesChanged, cx: &mut Context<Self>) {
+        self.machines = self.services.machines.list();
+        self.read_moves();
+        let rows = self.read_sandboxes();
+        self.tell_safe(cx);
+        self.publish_agents_running();
+        if m.moves || m.sandboxes {
+            cx.notify();
+            if rows {
+                self.reload_sandbox_rows(cx);
+            }
+            return;
+        }
+        if self.read_known() {
+            self.chat.catalog.rev += 1;
+        }
+        cx.notify();
+        let shown = self.selected_workspace_id.clone();
+        self.refresh_save(&shown, cx);
+        if !m.rows {
+            // The counts leave a machine out while it is out of reach.
+            self.schedule_briefing_load(cx);
+            return;
+        }
+        let services = self.services.clone();
+        let key = m.machine.clone();
+        self.schedules_version += 1;
+        cx.spawn(async move |this, cx| {
+            let loaded = async {
+                let pj = services.projects.list_projects().await?;
+                let pg = services.projects.list_project_groups().await?;
+                let lp = services.workspaces.list_workspaces().await?;
+                let pr = services.prs.list_prs().await?;
+                let ib = services.inbox.get_inbox().await?;
+                let att = services.workspaces.attention_counts().await?;
+                let dock = services.terminal.list_terminal_dock_chrome().await?;
+                Ok::<_, recur_services::Error>((pj, pg, lp, pr, ib, att, dock))
+            }
+            .await;
+            let Ok((pj, pg, lp, pr, ib, att, dock)) = loaded else {
+                return;
+            };
+            let _ = this.update(cx, |s, cx| {
+                s.projects = unique_by_id(&pj, true);
+                s.project_groups = unique_by_id(&pg, true);
+                let theirs = |id: &str| s.place(id).as_ref() == Some(&key);
+                let ids = lp.iter().filter(|w| !w.archived && theirs(&w.id));
+                let ids = ids.map(|w| w.id.clone()).collect();
+                s.set_workspaces_from_list(lp, cx);
+                s.set_prs_from_list(pr, cx);
+                s.set_inbox(ib, cx);
+                s.apply_attention(att);
+                s.changed(Topics::ATTENTION, cx);
+                let theirs = |id: &str| s.place(id).as_ref() == Some(&key);
+                let dock: Vec<_> = dock
+                    .into_iter()
+                    .filter(|d| theirs(&d.workspace_id))
+                    .collect();
+                s.dock.apply(&dock);
+                s.schedule_briefing_load(cx);
+                s.reload_pending_prompts(cx);
+                if s.machines.iter().any(|m| m.key == key) {
+                    s.seed_machine_agents(&key, ids, cx);
+                } else if !s.selected_workspace_id.is_empty()
+                    && s.workspace(&s.selected_workspace_id).is_none()
+                {
+                    s.go(crate::ViewName::Briefing, None, cx);
+                    s.selected_workspace_id.clear();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn sync_github_prs(&mut self, cx: &mut Context<Self>) {
@@ -1001,7 +1113,7 @@ impl AppState {
 
     /// Permission and ask_user prompts only arrive as events, so a reload mid-turn rebuilds
     /// the queues.
-    fn reload_pending_prompts(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reload_pending_prompts(&mut self, cx: &mut Context<Self>) {
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
             if let Ok(q) = services.permissions.list_pending_permissions().await {
@@ -1083,6 +1195,14 @@ impl AppState {
                     || (d.workspace_id.is_empty() && d.agent_id.starts_with("app-"));
                 if d.workspace_id.is_empty() && !app {
                     return;
+                }
+                if d.status == "idle" && d.workspace_id == self.selected_workspace_id {
+                    let id = d.workspace_id.clone();
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(SAVE_LOOK).await;
+                        let _ = this.update(cx, |s, cx| s.refresh_save(&id, cx));
+                    })
+                    .detach();
                 }
                 let bucket = if app {
                     APP_AGENTS_BUCKET
@@ -1256,6 +1376,7 @@ impl AppState {
                 })
                 .detach();
             }
+            AppEvent::MachinesChanged(m) => self.machines_changed(&m, cx),
             AppEvent::SystemTheme(dark) => self.set_native_dark(dark, cx),
             AppEvent::AppOpen(res) => self.apply_open_path_result(res, cx),
             AppEvent::MenuAction(action) => self.dispatch_menu_action(action, cx),
@@ -1407,6 +1528,34 @@ async fn finish_remove(
     pending: &[String],
     cx: &mut AsyncApp,
 ) -> bool {
+    // One whose box is gone is only a row here, and its saves.
+    let row_only = this.read_with(cx, |s, _| {
+        s.sandbox(id).map(|b| b.state).filter(|state| {
+            s.sandbox(id).is_some_and(|b| b.deleted)
+                || matches!(
+                    state,
+                    SandboxState::Lost | SandboxState::Failed | SandboxState::Starting
+                )
+        })
+    });
+    if let Ok(Some(state)) = row_only {
+        let action = match state {
+            SandboxState::Failed | SandboxState::Starting => SandboxAction::Cancel,
+            _ => SandboxAction::Remove,
+        };
+        let done = services.manager.sandbox_action(id, action);
+        let done = call(cx, done, "Remove failed").await.is_some();
+        let _ = this.update(cx, |s, cx| match done {
+            true => {
+                s.prune_workspace_client_state(id, cx);
+                if !silent {
+                    toast(ToastKind::Success, "Workspace removed", cx);
+                }
+            }
+            false => s.reload_sandbox_rows(cx),
+        });
+        return done;
+    }
     if let Some(removed) = call(
         cx,
         services.workspaces.remove_workspace(id),

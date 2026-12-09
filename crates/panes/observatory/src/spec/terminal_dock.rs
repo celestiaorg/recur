@@ -12,8 +12,9 @@ use base64::Engine as _;
 use gpui::TestAppContext;
 use parking_lot::Mutex;
 use recur_domain::RunCommand;
-use recur_services::api::{TermInfo, TerminalDockChrome};
+use recur_services::api::{TermInfo, TerminalDockChrome, WorkspacePort};
 use recur_services::fake::{Overrides, Seed};
+use recur_services::machines::MachineState;
 use recur_services::{AppEvent, Error};
 
 use super::harness::*;
@@ -260,6 +261,8 @@ fn term_lit(h: &mut H) -> bool {
 fn term_out(h: &mut H, id: &str, text: &str) {
     h.event(AppEvent::Term(recur_term::Event::Data {
         id: id.into(),
+        viewer: 0,
+        answer: true,
         data: text.as_bytes().to_vec(),
     }));
 }
@@ -720,6 +723,171 @@ async fn hidden_background_processes_reopen_or_stop_from_the_dock(cx: &mut TestA
     assert_eq!(t.calls("CloseTerminal"), [vec!["sess-bg2".to_string()]]);
     assert!(!h.has("term-act:hidden"));
     assert_eq!(dock_tabs(&mut h).len(), 2);
+}
+
+/// Has `mini` have the workspace, with these ports.
+fn on_mini(h: &mut H, ports: Vec<WorkspacePort>) -> String {
+    let key = h
+        .fake
+        .add_machine("mini", MachineState::Connected, Seed::default());
+    h.fake.machines().put(&key, WS);
+    h.fake.with_seed(|s| s.ports.insert(WS.into(), ports));
+    h.fake.set_machine_state(&key, MachineState::Connected);
+    h.wait(100);
+    key
+}
+
+fn port(port: u16, own: bool, process: &str) -> WorkspacePort {
+    WorkspacePort {
+        port,
+        own,
+        listening: !process.is_empty(),
+        process: process.into(),
+        url: if own {
+            "http://127.0.0.1:4300/app?x=1".into()
+        } else {
+            String::new()
+        },
+    }
+}
+
+#[gpui::test]
+async fn ports_of_a_workspace_elsewhere_open_here_and_stop(cx: &mut TestAppContext) {
+    let t = Term::default();
+    t.roster.lock().push(session("sess-1", WS));
+    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
+    open_dock(&mut h);
+    assert!(!h.has("term-act:ports"), "nothing new here");
+    on_mini(
+        &mut h,
+        vec![port(4300, true, ""), port(5173, false, "node")],
+    );
+    h.click("term-act:ports");
+    h.wait(100);
+    assert!(h.has("term-port:4300:nothing listens there yet"));
+    assert!(h.has("term-port:5173:not forwarded"));
+    let forwards = |h: &H| h.fake.machines().forwards.lock().clone();
+    assert!(forwards(&h).is_empty(), "nobody asked yet");
+
+    h.click("term-port-open:5173");
+    h.wait(100);
+    assert_eq!(h.cx.opened_url().as_deref(), Some("http://localhost:5173/"));
+    assert!(h.has("term-port:5173:localhost:5173 here"));
+    // Its own port may move with it, and its app's address is this computer's whatever it says.
+    *h.fake.machines().forward_as.lock() = Some(Ok(50123));
+    h.click("term-port-open:4300");
+    h.wait(100);
+    assert_eq!(
+        h.cx.opened_url().as_deref(),
+        Some("http://localhost:50123/app?x=1")
+    );
+    assert!(h.has("term-port:4300:localhost:50123 here, where 4300 is taken"));
+    assert_eq!(
+        forwards(&h).iter().map(|f| f.port).collect::<Vec<_>>(),
+        [5173, 0]
+    );
+
+    h.click("term-port-stop:5173");
+    h.wait(100);
+    assert_eq!(forwards(&h).len(), 1);
+    assert!(h.has("term-port:5173:not forwarded"));
+    // Gone there, still here until it is stopped.
+    h.fake.with_seed(|s| s.ports.clear());
+    h.wait(3000);
+    assert!(!h.has("term-port:5173:not forwarded"));
+    assert!(h.has("term-port-stop:50123"));
+}
+
+#[gpui::test]
+async fn a_projects_ports_are_forwarded_by_themselves_when_it_says_so(cx: &mut TestAppContext) {
+    let t = Term::default();
+    t.roster.lock().push(session("sess-1", WS));
+    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
+    open_dock(&mut h);
+    on_mini(&mut h, vec![port(4300, true, "")]);
+    h.click("term-act:ports");
+    h.wait(100);
+    h.click("term-ports-auto:false");
+    h.wait(3000);
+    let project = h
+        .state
+        .read_with(h.cx, |s, _| s.workspace(WS).unwrap().project_id.clone());
+    assert_eq!(h.fake.with_seed(|s| s.forwarded.clone()), [project]);
+    let ports = |h: &H| {
+        let all = h.fake.machines().forwards.lock().clone();
+        all.iter().map(|f| f.port).collect::<Vec<_>>()
+    };
+    assert!(ports(&h).is_empty(), "nothing listens yet");
+    h.fake.with_seed(|s| {
+        s.ports.insert(
+            WS.into(),
+            vec![port(4300, true, "node"), port(9229, false, "node")],
+        )
+    });
+    h.wait(3000);
+    assert_eq!(ports(&h), [0, 9229]);
+    // One that is not at its own number says why.
+    {
+        let machines = h.fake.machines();
+        let mut all = machines.forwards.lock();
+        (all[1].local, all[1].reserved) = (50_300, true);
+    }
+    h.click("term-act:ports");
+    h.click("term-act:ports");
+    assert!(h.has("term-port:9229:localhost:50300 here, as 9229 is left to this computer's own"));
+    // What the person stopped stays stopped.
+    h.click("term-port-stop:9229");
+    h.wait(6000);
+    assert_eq!(ports(&h), [0]);
+    h.click("term-ports-auto:true");
+    assert!(h.fake.with_seed(|s| s.forwarded.is_empty()));
+}
+
+fn toasted(h: &mut H, said: &str) -> bool {
+    h.cx.update(|_, cx| {
+        let store = recur_ui::widgets::ToastStore::global(cx).read(cx);
+        store.toasts().iter().any(|t| t.text.contains(said))
+    })
+}
+
+#[gpui::test]
+async fn links_to_localhost_are_the_workspaces_machines(cx: &mut TestAppContext) {
+    let t = Term::default();
+    t.roster.lock().push(session("sess-1", WS));
+    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
+    open_dock(&mut h);
+    let open = |h: &mut H, href: &str| {
+        h.state.update(h.cx, |s, cx| s.open_link(href, WS, cx));
+        h.wait(100);
+        h.cx.opened_url()
+    };
+    // Here it is this computer's.
+    let here = open(&mut h, "http://localhost:5173/x");
+    assert_eq!(here.as_deref(), Some("http://localhost:5173/x"));
+    assert!(h.fake.machines().forwards.lock().is_empty());
+
+    let key = on_mini(&mut h, vec![port(5173, false, "node")]);
+    let web = open(&mut h, "https://example.com/");
+    assert_eq!(web.as_deref(), Some("https://example.com/"));
+    *h.fake.machines().forward_as.lock() = Some(Ok(50200));
+    let there = open(&mut h, "http://0.0.0.0:5173/x?y#z");
+    assert_eq!(there.as_deref(), Some("http://localhost:50200/x?y#z"));
+    assert!(toasted(
+        &mut h,
+        "mini's localhost:5173 is localhost:50200 here"
+    ));
+
+    let said = "No terminal of this workspace on mini listens on port 9999.";
+    *h.fake.machines().forward_as.lock() = Some(Err(said.into()));
+    let refused = open(&mut h, "http://localhost:9999/");
+    assert_eq!(refused, there, "nothing opens");
+    assert!(toasted(&mut h, "localhost:9999 is on mini, not here."));
+
+    h.fake
+        .set_machine_state(&key, MachineState::Offline("asleep".into()));
+    h.wait(100);
+    assert_eq!(open(&mut h, "http://localhost:5173/"), there);
+    assert!(toasted(&mut h, "mini is offline"));
 }
 
 fn obs_dock_boxes(h: &mut H) -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {

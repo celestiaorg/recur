@@ -309,3 +309,21 @@ async fn resolve_runner_compatible() {
     assert_eq!((p.id(), p.label()), ("openai", "OpenAI"));
     fx.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saving_settings_tells_every_client() {
+    let fx = Fx::new().await;
+    let mut events = fx.s.subscribe();
+    let mut set = fx.settings().await;
+    set.remote_control = true;
+    fx.save(&set).await;
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Some(ev) = events.recv().await {
+            if matches!(ev, crate::AppEvent::SettingsUpdated) {
+                return;
+            }
+        }
+    });
+    told.await.expect("settings.updated");
+    fx.close().await;
+}

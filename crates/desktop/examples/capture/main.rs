@@ -10,6 +10,11 @@
 //! layout comes from that screen's editor session and nothing carries over. The window floats
 //! above others while it runs, since an occluded window draws no frames. Without an out dir it
 //! writes to `src-web/public/screenshots`.
+//!
+//! `RECUR_CAPTURE_MACHINES=1` adds two other machines and the scenes of `machines.rs`, and
+//! `RECUR_CAPTURE_THEME` picks a theme (write those to an out dir of your own).
+//! `RECUR_CAPTURE_CLICK=x,y` clicks there first, and `RECUR_CAPTURE_ONLY` is part of the names of
+//! the screens to draw.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -26,6 +31,8 @@ fn main() {
 mod dataset;
 #[cfg(target_os = "macos")]
 mod insights;
+#[cfg(target_os = "macos")]
+mod machines;
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -52,6 +59,8 @@ mod mac {
     };
     use recur_view_workspace::WorkspaceDetail;
 
+    use super::machines::{self, Place};
+
     const WIDTH: f32 = 1440.;
     const HEIGHT: f32 = 800.;
     const PR: &str = "486";
@@ -63,6 +72,7 @@ mod mac {
         Workspace(&'static str),
         Pr,
         Other(ViewName),
+        Place(Place),
     }
 
     /// One tour stop, as the web capture's `screens.json` described it.
@@ -72,6 +82,8 @@ mod mac {
         chat: &'static str,
         /// The agent column left of the editor.
         chat_open: bool,
+        /// The Files side panel.
+        files_open: bool,
         /// After the human answered the Inbox question.
         answered: bool,
         surface: &'static str,
@@ -84,12 +96,22 @@ mod mac {
         maestro_dock: f32,
     }
 
+    impl Screen {
+        fn place(&self) -> Option<Place> {
+            match self.view {
+                View::Place(place) => Some(place),
+                _ => None,
+            }
+        }
+    }
+
     const fn screen(id: &'static str, view: View) -> Screen {
         Screen {
             id,
             view,
             chat: "PA",
             chat_open: false,
+            files_open: false,
             answered: false,
             surface: "editor",
             file: "src/main.go",
@@ -168,6 +190,16 @@ mod mac {
         screen("insights", View::Other(ViewName::Insights)),
     ];
 
+    /// The website's screens, then the machines' scenes.
+    fn screens() -> impl Iterator<Item = Screen> {
+        let places = machines::PLACES.into_iter().map(|(id, place)| Screen {
+            chat_open: place.chat_open(),
+            files_open: place.files_open(),
+            ..screen(id, View::Place(place))
+        });
+        SCREENS.into_iter().chain(places)
+    }
+
     fn registry() -> ViewRegistry {
         let mut r = ViewRegistry::default();
         recur_view_chat::register(&mut r);
@@ -202,7 +234,10 @@ mod mac {
     fn capture_all(out: &Path) {
         let exe = std::env::current_exe().expect("current exe");
         let mut failed = false;
-        for s in &SCREENS {
+        let only = std::env::var("RECUR_CAPTURE_ONLY").unwrap_or_default();
+        for s in
+            screens().filter(|s| s.id.contains(&only) && (machines::on() || s.place().is_none()))
+        {
             let file = out.join(format!("{}.png", s.id));
             let ok = Command::new(&exe)
                 .env("RECUR_CAPTURE", format!("{}|{}", s.id, file.display()))
@@ -219,7 +254,7 @@ mod mac {
     fn capture_one(spec: &str) {
         let (id, file) = spec.split_once('|').expect("RECUR_CAPTURE is screen|file");
         let file = PathBuf::from(file);
-        let screen = SCREENS.iter().find(|s| s.id == id).expect("known screen");
+        let screen = screens().find(|s| s.id == id).expect("known screen");
         let scratch = std::env::temp_dir().join(format!("recur-capture-{}", std::process::id()));
         std::fs::create_dir_all(&scratch).expect("create scratch dir");
 
@@ -234,11 +269,12 @@ mod mac {
             left_kind: "agent".into(),
             right_kind: "files".into(),
             left_open: Some(screen.chat_open),
-            right_open: Some(false),
+            right_open: Some(screen.files_open),
             main_surface: screen.surface.into(),
             ..Default::default()
         };
-        let services = super::dataset::services(session, screen.answered);
+        let (seed, overrides) = super::dataset::parts(session, screen.answered);
+        let services = machines::services(id, screen.place(), seed, overrides);
 
         gpui_kit::application()
             .with_assets(recur_ui::Assets)
@@ -257,7 +293,7 @@ mod mac {
                 state.update(cx, |s, _| s.panels.side_float_by_default = false);
                 let window: AnyWindowHandle = window.into();
                 cx.spawn(async move |cx: &mut AsyncApp| {
-                    let code = match run(cx, window, &state, screen, &file).await {
+                    let code = match run(cx, window, &state, &screen, &file).await {
                         Ok(()) => {
                             println!("{}", file.display());
                             0
@@ -275,7 +311,7 @@ mod mac {
             });
     }
 
-    async fn sleep(cx: &AsyncApp, ms: u64) {
+    pub async fn sleep(cx: &AsyncApp, ms: u64) {
         cx.background_executor()
             .timer(Duration::from_millis(ms))
             .await;
@@ -313,7 +349,8 @@ mod mac {
         file: &Path,
     ) -> Result<(), String> {
         let _ = cx.update_window(window, |_, window, _| {
-            window.resize(size(px(WIDTH), px(HEIGHT)))
+            let extra = if machines::on() { 260. } else { 0. };
+            window.resize(size(px(WIDTH), px(HEIGHT + extra)))
         });
         let ns_window = ns_window(cx, window)?;
         move_to_sharpest_screen(&ns_window);
@@ -326,7 +363,8 @@ mod mac {
         ns_window.orderFrontRegardless();
 
         state.update(cx, |s, cx| {
-            s.set_theme(APP_THEME, cx);
+            let theme = std::env::var("RECUR_CAPTURE_THEME");
+            s.set_theme(theme.as_deref().unwrap_or(APP_THEME), cx);
             s.set_editor_theme(EDITOR_THEME, cx);
             for (key, size) in [
                 (PanelKey::Rail, 280.),
@@ -345,7 +383,12 @@ mod mac {
             View::Workspace(id) => s.open_workspace_chat(id, screen.chat, cx),
             View::Pr => s.open_pr(PR, cx),
             View::Other(v) => s.go(v, None, cx),
+            View::Place(place) => place.open(s, screen.chat, cx),
         });
+        #[cfg(feature = "offscreen")]
+        if machines::on() {
+            return machines::look(cx, window, state, screen.place(), screen.id, file).await;
+        }
         settle(cx, window, 20).await;
         if !screen.commit_message.is_empty() {
             commit_message(cx, window, screen.commit_message)?;
@@ -391,7 +434,7 @@ mod mac {
         .map_err(|e| e.to_string())?
     }
 
-    fn click(cx: &mut AsyncApp, window: AnyWindowHandle, position: Point<Pixels>) {
+    pub fn click(cx: &mut AsyncApp, window: AnyWindowHandle, position: Point<Pixels>) {
         let _ = cx.update_window(window, |_, window, cx| {
             window.dispatch_event(
                 PlatformInput::MouseDown(MouseDownEvent {
@@ -415,7 +458,7 @@ mod mac {
     }
 
     /// The pending question pops its toast when the app starts.
-    fn dismiss_toasts(cx: &mut AsyncApp, window: AnyWindowHandle) {
+    pub fn dismiss_toasts(cx: &mut AsyncApp, window: AnyWindowHandle) {
         let _ = cx.update_window(window, |_, window, cx| {
             let store = ToastStore::global(cx);
             let ids: Vec<_> = store.read(cx).toasts().iter().map(|t| t.id).collect();

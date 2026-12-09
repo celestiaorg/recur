@@ -19,6 +19,7 @@ use recur_editor::view_state::{EditorViewMode, FileViewState};
 use recur_services::Services;
 use recur_view_core::AppState;
 use recur_view_core::prefs::{CodePanelKey, PanelKey, PanelSide, TerminalPlacement};
+use recur_view_review::file_list::WorkingIndex;
 use recur_view_review::review_diff::ReviewTab;
 use recur_view_review::surface::ReviewSurface;
 
@@ -56,6 +57,7 @@ pub struct ObservatoryProps {
 type ReviewMemo = (Rc<Vec<String>>, Rc<Vec<CompiledGlob>>, Rc<Vec<String>>);
 type ExcludedMemo = (Rc<Vec<CompiledGlob>>, HashMap<String, bool>);
 type ChangedTreeMemo = (Rc<Vec<String>>, Rc<Vec<TreeEntry>>);
+type UncommittedMemo = (Vec<String>, Rc<Vec<CompiledGlob>>, Rc<Vec<String>>);
 /// The files matching the explorer's filter as a tree, and whether the matches were capped.
 pub(crate) type FilterTree = (Rc<Vec<TreeEntry>>, bool);
 type FilterTreeKey = (String, Rc<Vec<String>>, Option<Rc<Vec<String>>>);
@@ -77,7 +79,9 @@ pub(crate) struct PathsMemo {
     dir_status: Option<(u64, Rc<BTreeMap<String, String>>)>,
     /// Exclusion by path under the matchers it was tested against.
     excluded: Option<ExcludedMemo>,
-    /// The changed-files tree of the review paths it was built from.
+    /// The working status paths and excludes it was filtered from, and the uncommitted paths.
+    uncommitted: Option<UncommittedMemo>,
+    /// The changed-files tree of the explorer paths it was built from.
     changed_tree: Option<ChangedTreeMemo>,
     /// The diff stats and excludes it was totaled from, and the counts by file and folder.
     diff_counts: Option<DiffCountsMemo>,
@@ -387,6 +391,9 @@ pub struct Observatory {
     /// Tracked files with edits not in the index; a staged one is partly staged.
     pub(crate) unstaged_files: Vec<String>,
     pub(crate) browse_all: bool,
+    /// The Changed scope lists the uncommitted files instead of those changed since base.
+    pub(crate) scope_uncommitted: bool,
+    pub(crate) scope_menu: Option<(Entity<recur_ui::widgets::Select>, Subscription)>,
     pub(crate) scope_chosen: bool,
     pub(crate) changed_collapsed: BTreeSet<String>,
     /// Folders folded among the filter's matches (the tree's own folds stay as they are).
@@ -712,6 +719,8 @@ impl Observatory {
             staged_files: Vec::new(),
             unstaged_files: Vec::new(),
             browse_all: false,
+            scope_uncommitted: false,
+            scope_menu: None,
             scope_chosen: false,
             changed_collapsed: BTreeSet::new(),
             files_filter_collapsed: BTreeSet::new(),
@@ -1335,9 +1344,12 @@ impl Observatory {
         m
     }
 
-    /// [`crate::explorer::dir_status_index`] of the git status (memoized: every explorer row
-    /// reads it).
+    /// [`crate::explorer::dir_status_index`] of the git status, vs HEAD in the Uncommitted
+    /// scope (the since-base one memoized: every explorer row reads it).
     pub(crate) fn dir_status(&self) -> Rc<BTreeMap<String, String>> {
+        if self.scope_uncommitted && self.filter_changed() {
+            return Rc::new(crate::explorer::dir_status_index(&self.working_status));
+        }
         let key = self.paths_gen;
         let mut memo = self.paths_memo.borrow_mut();
         if let Some((k, v)) = &memo.dir_status
@@ -1369,9 +1381,9 @@ impl Observatory {
         x
     }
 
-    /// The tree of [`Observatory::review_paths`] (memoized).
+    /// The tree of [`Observatory::explorer_paths`] (memoized).
     pub(crate) fn changed_tree(&self, cx: &App) -> Rc<Vec<TreeEntry>> {
-        let paths = self.review_paths(cx);
+        let paths = self.explorer_paths(cx);
         let mut memo = self.paths_memo.borrow_mut();
         if let Some((p, t)) = &memo.changed_tree
             && Rc::ptr_eq(p, &paths)
@@ -1405,6 +1417,75 @@ impl Observatory {
         );
         memo.review = Some((scope, m, Rc::clone(&v)));
         v
+    }
+
+    /// The Changed scope's paths: the review paths, or the uncommitted ones.
+    pub(crate) fn explorer_paths(&self, cx: &App) -> Rc<Vec<String>> {
+        if self.scope_uncommitted {
+            self.uncommitted_paths(cx)
+        } else {
+            self.review_paths(cx)
+        }
+    }
+
+    /// The working status paths after the exclude globs, locale-sorted (memoized).
+    pub(crate) fn uncommitted_paths(&self, cx: &App) -> Rc<Vec<String>> {
+        let m = self.exclude_matchers(cx);
+        let mut memo = self.paths_memo.borrow_mut();
+        if let Some((raw, ex, v)) = &memo.uncommitted
+            && Rc::ptr_eq(ex, &m)
+            && self.working_status.keys().eq(raw.iter())
+        {
+            return v.clone();
+        }
+        let raw: Vec<String> = self.working_status.keys().cloned().collect();
+        let mut v: Vec<String> = raw
+            .iter()
+            .filter(|p| !is_excluded_by(p, &m))
+            .cloned()
+            .collect();
+        v.sort_by(|a, b| recur_code::collate::locale_compare(a, b));
+        let v = Rc::new(v);
+        memo.uncommitted = Some((raw, m, v.clone()));
+        v
+    }
+
+    /// The uncommitted files' checkboxes: the staged, and those staged with more edits on top.
+    pub(crate) fn working_index(&self) -> WorkingIndex {
+        let staged: HashSet<String> = self.staged_files.iter().cloned().collect();
+        WorkingIndex {
+            mixed: self
+                .unstaged_files
+                .iter()
+                .filter(|p| staged.contains(*p))
+                .cloned()
+                .collect(),
+            staged,
+            conflicted: self
+                .working_status
+                .iter()
+                .filter(|(_, st)| st.as_str() == "!")
+                .map(|(p, _)| p.clone())
+                .collect(),
+        }
+    }
+
+    /// The explorer stages and commits: the Uncommitted scope shows in a writable git tree.
+    pub(crate) fn explorer_commits(&self, cx: &App) -> bool {
+        self.scope_uncommitted && self.filter_changed() && self.is_git(cx) && self.tree_writable()
+    }
+
+    /// The explorer pins the commit composer: the review's Uncommitted tab is not showing it
+    /// in its file list (one view, mounted once a frame).
+    pub(crate) fn explorer_commit_foot(&self, cx: &App) -> bool {
+        self.explorer_commits(cx)
+            && self.working_dirty_count() > 0
+            && !(self.surface_showing(MainSurface::Review, cx)
+                && self.review_strip_tab(cx) == ReviewTab::Uncommitted
+                && self
+                    .review_surface
+                    .as_ref()
+                    .is_some_and(|r| r.read(cx).files_view().read(cx).sidebar_open()))
     }
 
     /// `+N −M` by changed file and by each folder over them, the excluded files left out as
@@ -1448,7 +1529,7 @@ impl Observatory {
         if q.is_empty() {
             return None;
         }
-        let changed = self.review_paths(cx);
+        let changed = self.explorer_paths(cx);
         let index = self
             .files_filter_index
             .clone()

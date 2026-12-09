@@ -24,6 +24,7 @@ use recur_ui::widgets::scroll_area;
 use recur_ui::{IconName, Theme, icon};
 use recur_view_core::file_drag::{FileDragGhost, WorkspaceFileDrag};
 use recur_view_core::workspace_nav::scroll_delta_to_reveal;
+use recur_view_review::file_list::{Check, WorkingIndex, checkbox};
 use recur_view_review::style::hsla;
 use recur_view_review::tree_sticky::{StickyHeader, fade_hits_rows, sync_tree_sticky_fades};
 
@@ -60,6 +61,17 @@ struct Row {
     top: f32,
     height: f32,
     branch_bottom: Option<f32>,
+}
+
+/// The files under `e` (itself when a file).
+fn leaves(e: &TreeEntry, out: &mut Vec<String>) {
+    if e.dir {
+        for c in &e.children {
+            leaves(c, out);
+        }
+    } else {
+        out.push(e.path.clone());
+    }
 }
 
 /// The aggregate problem flag of a folder (`problemFlagFor` with `isDir`).
@@ -334,6 +346,7 @@ impl Observatory {
         finding_flags: &std::collections::HashMap<String, recur_view_review::findings::FindingFlag>,
         problems: &BTreeMap<String, PathProblemFlag>,
         unsaved: &BTreeSet<String>,
+        checks: Option<&WorkingIndex>,
         sticky: Option<bool>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -424,6 +437,66 @@ impl Observatory {
                     .bg(hsla(t.amber)),
             );
         }
+        let discard = checks.is_some().then(|| {
+            let mut paths = Vec::new();
+            leaves(e, &mut paths);
+            let what = e.path.clone();
+            let sel = format!("obs-discard:{}", e.path);
+            titled(
+                SharedString::from(format!("ndc-t-{}", e.path)),
+                "Discard changes",
+                div()
+                    .id(SharedString::from(format!("ndc-{}", e.path)))
+                    .debug_selector(move || sel.clone())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(18.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_color(hsla(t.coral))
+                    .when(!hovered, |d| d.opacity(0.))
+                    .hover(move |s| s.text_color(hsla(t.text)).bg(hsla(t.pane)))
+                    .child(icon(IconName::Undo).size(px(12.)))
+                    .on_click(cx.guarded_listener(move |o, _, window, cx| {
+                        cx.stop_propagation();
+                        o.discard_paths(paths.clone(), &what, window, cx);
+                    })),
+            )
+        });
+        let check = checks.map(|c| {
+            let mut paths = Vec::new();
+            leaves(e, &mut paths);
+            let check = if e.dir {
+                c.check_all(paths.iter().map(String::as_str))
+            } else {
+                c.check(&e.path)
+            };
+            let sel = format!("obs-check:{}:{check:?}", e.path);
+            titled(
+                SharedString::from(format!("nck-t-{}", e.path)),
+                if check == Check::On {
+                    "Leave out of the commit"
+                } else {
+                    "Include in the commit"
+                },
+                div()
+                    .id(SharedString::from(format!("nck-{}", e.path)))
+                    .debug_selector(move || sel.clone())
+                    .flex_none()
+                    .size(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(checkbox(check, &t))
+                    .on_click(cx.guarded_listener(move |o, _, _, cx| {
+                        cx.stop_propagation();
+                        o.stage_paths(paths.clone(), check != Check::On, cx);
+                    })),
+            )
+        });
+        let indent = row.depth as f32 * 12.;
         let mut d = div()
             .id(SharedString::from(format!("node-{}", e.path)))
             .debug_selector({
@@ -436,7 +509,7 @@ impl Observatory {
             .items_center()
             .gap(px(4.))
             .w_full()
-            .pl(px(10. + row.depth as f32 * 12.))
+            .pl(px(if check.is_some() { 10. } else { 10. + indent }))
             .pr(px(10.))
             .cursor_pointer()
             .when(e.ignored, |d| {
@@ -453,6 +526,9 @@ impl Observatory {
             .when(e.dir, |d| d.h(px(TREE_ROW_H)))
             .when(!e.dir, |d| d.h(px(FILE_ROW_H)))
             .when(cut, |d| d.opacity(0.45))
+            .when_some(check, |d, c| {
+                d.child(c).child(div().flex_none().w(px(indent)))
+            })
             .child(lead)
             .child(label_row);
         let flag = recur_view_review::findings::finding_flag_for_path(
@@ -551,9 +627,15 @@ impl Observatory {
                     ),
             ));
         }
+        if let Some(b) = discard {
+            d = d.child(b);
+        }
         let counts = self.diff_counts(cx);
         // Among the filter's matches a folder totals the files shown, as the review's list does.
-        let stat = if e.dir && !self.files_filter_q(cx).is_empty() {
+        // The counts are since base: the Uncommitted scope leaves them out.
+        let stat = if self.scope_uncommitted && self.filter_changed() {
+            None
+        } else if e.dir && !self.files_filter_q(cx).is_empty() {
             shown_total(e, &counts)
         } else {
             counts.get(&e.path).copied()
@@ -716,6 +798,7 @@ impl Observatory {
         let finding_flags = self.open_findings_by_path(cx);
         let problems = group_by_path(&self.problems(cx));
         let unsaved: BTreeSet<String> = self.unsaved_paths().into_iter().collect();
+        let checks = self.explorer_commits(cx).then(|| self.working_index());
         let view = self.files_scroll.bounds();
         let view_h = f32::from(view.size.height);
         let max_scroll = (content_h - view_h).max(0.);
@@ -819,9 +902,16 @@ impl Observatory {
                             .color(t.faint),
                     )
                     .into_any_element(),
-                RowKind::Node { .. } => {
-                    self.node_row(r, &dir_index, &finding_flags, &problems, &unsaved, None, cx)
-                }
+                RowKind::Node { .. } => self.node_row(
+                    r,
+                    &dir_index,
+                    &finding_flags,
+                    &problems,
+                    &unsaved,
+                    checks.as_ref(),
+                    None,
+                    cx,
+                ),
             };
             flow = flow.child(el);
         }
@@ -846,6 +936,7 @@ impl Observatory {
                 &finding_flags,
                 &problems,
                 &unsaved,
+                checks.as_ref(),
                 Some(is_stuck),
                 cx,
             );
@@ -917,6 +1008,8 @@ impl Observatory {
                 "This workspace's folder no longer exists."
             } else if !self.files_filter_q(cx).is_empty() {
                 "No files match."
+            } else if self.filter_changed() && self.scope_uncommitted {
+                "No uncommitted changes."
             } else if self.filter_changed() {
                 "No changes since base."
             } else {
@@ -1029,6 +1122,10 @@ impl Observatory {
             .debug_selector(|| "obs-files-capped".into())
         });
         let tree = self.render_files_tree(window, cx);
+        let foot = self.explorer_commit_foot(cx).then(|| {
+            let f = self.commit_foot_part(cx);
+            self.commit_fit.view(f, window)
+        });
         let (bar_w, sp_w) = (
             f32::from(self.bounds.files_status.get().size.width),
             f32::from(self.bounds.files_status_sp.get().size.width),
@@ -1147,6 +1244,7 @@ impl Observatory {
             .child(filter)
             .child(tree)
             .children(capped)
+            .children(foot)
             .child(bar)
             .into_any_element()
     }

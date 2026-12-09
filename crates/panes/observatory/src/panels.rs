@@ -8,12 +8,11 @@ use recur_ui::guard::Guarded;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::{App, AppContext as _, Context, Task, Window};
+use gpui_kit::{App, AppContext as _, Context, Entity, Task, Window};
 use recur_domain::Finding;
 use recur_ui::widgets::ToastKind;
 use recur_view_core::prefs::{CodePanelKey, PanelSide, TerminalPlacement};
 use recur_view_core::{call, toast};
-use recur_view_review::file_list::WorkingIndex;
 use recur_view_review::files_changed::CommitFoot;
 use recur_view_review::review_diff::{ReviewTab, write_review_tab};
 use recur_view_review::surface::{ReviewSurface, SurfaceEvent, SurfaceProps};
@@ -491,6 +490,21 @@ impl Observatory {
             .update(cx, |s, cx| s.set_terminal_placement(&id, p, cx));
     }
 
+    /// The commit composer, made on first use: the review's Uncommitted tab or the explorer
+    /// draws it.
+    pub(crate) fn commit_foot_part(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<recur_ui::isolated::Part<Self>> {
+        if let Some(f) = &self.commit_foot {
+            return f.clone();
+        }
+        let f = recur_ui::isolated::Part::of(cx, Self::render_commit_foot);
+        self.inputs.commit_view.redraws(f.entity_id());
+        self.commit_foot = Some(f.clone());
+        f
+    }
+
     /// The `ReviewSurface` props (`<ReviewSurface …>`), mounted for git roots.
     /// [`ReviewSig`] holds them comparably, so an unchanged frame skips the push.
     pub(crate) fn sync_review_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -538,21 +552,7 @@ impl Observatory {
             return;
         }
         self.review_sig = Some(sig.clone());
-        let foot = match self.commit_foot.clone() {
-            Some(f) => f,
-            None => {
-                let f = recur_ui::isolated::Part::of(cx, Self::render_commit_foot);
-                self.inputs.commit_view.redraws(f.entity_id());
-                self.commit_foot = Some(f.clone());
-                f
-            }
-        };
-        let staged: std::collections::HashSet<String> = sig.staged.into_iter().collect();
-        let mixed = sig
-            .unstaged
-            .into_iter()
-            .filter(|p| staged.contains(p))
-            .collect();
+        let foot = self.commit_foot_part(cx);
         let props = SurfaceProps {
             project_id: sig.project_id,
             workspace_id: sig.workspace_id,
@@ -566,11 +566,7 @@ impl Observatory {
             findings_by_path: Some(Rc::new(sig.findings)),
             dirty_paths: Some(Rc::new(sig.dirty.into_iter().collect())),
             restore: sig.restore,
-            working_index: Some(Rc::new(WorkingIndex {
-                staged,
-                mixed,
-                conflicted: sig.conflicted.into_iter().collect(),
-            })),
+            working_index: Some(Rc::new(self.working_index())),
             commit_foot: Some(CommitFoot {
                 view: foot.into(),
                 fit: self.commit_fit.clone(),
@@ -630,7 +626,16 @@ impl Observatory {
                             SurfaceEvent::DiscardAll => o.discard_all_working(window, cx),
                         }
                     });
-                self.review_subs = vec![sub];
+                // The explorer pins the composer while the review's file list is hidden.
+                let mut list_open = files.read(cx).sidebar_open();
+                let list = cx.guarded_observe(&files, move |_, f, cx| {
+                    let open = f.read(cx).sidebar_open();
+                    if open != list_open {
+                        list_open = open;
+                        cx.notify();
+                    }
+                });
+                self.review_subs = vec![sub, list];
                 self.review_surface = Some(r);
             }
         }

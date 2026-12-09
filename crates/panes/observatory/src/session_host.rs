@@ -644,15 +644,19 @@ fn scope_key(project_id: &str, workspace_id: &str) -> String {
     format!("{p}::{w}")
 }
 
-/// `loadExplorerScope`: `None` when never chosen for this root.
+/// `loadExplorerScope`: `(browse_all, uncommitted)`, `None` when never chosen for this root.
+/// An older save holds the `browse_all` bool alone.
 pub fn load_explorer_scope(
     storage: &LocalStorage,
     project_id: &str,
     workspace_id: &str,
-) -> Option<bool> {
+) -> Option<(bool, bool)> {
     let raw = storage.get(SCOPE_KEY)?;
     let all: Value = serde_json::from_str(raw).ok()?;
-    all.get(scope_key(project_id, workspace_id))?.as_bool()
+    match all.get(scope_key(project_id, workspace_id))? {
+        Value::Bool(b) => Some((*b, false)),
+        v => Some((v.get("all")?.as_bool()?, v.get("uncommitted")?.as_bool()?)),
+    }
 }
 
 /// `saveExplorerScope`.
@@ -661,12 +665,16 @@ pub fn save_explorer_scope(
     project_id: &str,
     workspace_id: &str,
     browse_all: bool,
+    uncommitted: bool,
 ) {
     let mut all: Map<String, Value> = storage
         .get(SCOPE_KEY)
         .and_then(|raw| serde_json::from_str(raw).ok())
         .unwrap_or_default();
-    all.insert(scope_key(project_id, workspace_id), Value::Bool(browse_all));
+    all.insert(
+        scope_key(project_id, workspace_id),
+        json!({ "all": browse_all, "uncommitted": uncommitted }),
+    );
     storage.set(SCOPE_KEY, Value::Object(all).to_string());
 }
 
@@ -697,13 +705,16 @@ mod tests {
     fn explorer_scope_round_trips_and_drops_per_workspace() {
         let mut s = LocalStorage::in_memory();
         assert_eq!(load_explorer_scope(&s, "p", "w"), None);
-        save_explorer_scope(&mut s, "p", "w", true);
-        save_explorer_scope(&mut s, "", "", false);
-        assert_eq!(load_explorer_scope(&s, "p", "w"), Some(true));
-        assert_eq!(load_explorer_scope(&s, "", ""), Some(false));
+        save_explorer_scope(&mut s, "p", "w", true, false);
+        save_explorer_scope(&mut s, "", "", false, true);
+        assert_eq!(load_explorer_scope(&s, "p", "w"), Some((true, false)));
+        assert_eq!(load_explorer_scope(&s, "", ""), Some((false, true)));
         drop_explorer_scope(&mut s, "w");
         assert_eq!(load_explorer_scope(&s, "p", "w"), None);
-        assert_eq!(load_explorer_scope(&s, "", ""), Some(false));
+        assert_eq!(load_explorer_scope(&s, "", ""), Some((false, true)));
+        s.set(SCOPE_KEY, r#"{"p::w":true,"q::v":false}"#.to_string());
+        assert_eq!(load_explorer_scope(&s, "p", "w"), Some((true, false)));
+        assert_eq!(load_explorer_scope(&s, "q", "v"), Some((false, false)));
     }
 
     #[test]

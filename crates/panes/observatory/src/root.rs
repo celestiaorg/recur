@@ -482,7 +482,8 @@ impl Observatory {
             &self.props.workspace_id,
         );
         self.scope_chosen = saved_scope.is_some();
-        self.browse_all = saved_scope.unwrap_or(!self.props.loop_scoped);
+        self.browse_all = saved_scope.map_or(!self.props.loop_scoped, |s| s.0);
+        self.scope_uncommitted = saved_scope.is_some_and(|s| s.1);
         self.changed_collapsed.clear();
         self.open_files.clear();
         self.scratch_docs.clear();
@@ -751,6 +752,7 @@ impl Observatory {
             base_doc: self.base_doc.clone(),
             base_doc_path: self.base_doc_path.clone(),
             browse_all: self.browse_all,
+            scope_uncommitted: self.scope_uncommitted,
             scope_chosen: self.scope_chosen,
             left_kind: self.left_kind,
             right_kind: self.right_kind,
@@ -833,6 +835,7 @@ impl Observatory {
             self.remember_base_doc(&snap.base_doc_path, &snap.base_doc);
         }
         self.browse_all = snap.browse_all;
+        self.scope_uncommitted = snap.scope_uncommitted;
         self.scope_chosen = snap.scope_chosen;
         self.left_kind = snap.left_kind;
         self.right_kind = snap.right_kind;

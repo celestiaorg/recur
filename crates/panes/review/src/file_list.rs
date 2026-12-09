@@ -752,7 +752,7 @@ pub fn filter_files_row(
 }
 
 /// A 13px checkbox: filled with a check when on, a dash when mixed.
-fn checkbox(check: Check, t: &Tokens) -> Div {
+pub fn checkbox(check: Check, t: &Tokens) -> Div {
     let mark = match check {
         Check::Off => None,
         Check::On => Some(IconName::Check),

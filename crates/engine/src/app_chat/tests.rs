@@ -221,6 +221,7 @@ async fn a_notice_never_displaces_a_live_turn() {
             &display,
             "",
             None,
+            Vec::new(),
         )
         .await;
     assert!(

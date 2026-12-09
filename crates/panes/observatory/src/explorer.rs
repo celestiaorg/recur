@@ -705,6 +705,17 @@ impl Observatory {
         .detach();
     }
 
+    /// The Changed scope's menu: changed since base, or uncommitted. Picking one shows Changed.
+    pub(crate) fn set_changed_scope(
+        &mut self,
+        uncommitted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.scope_uncommitted = uncommitted;
+        self.set_browse(false, window, cx);
+    }
+
     /// `setBrowse`: Changed vs All files, remembered per root.
     pub(crate) fn set_browse(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.browse_all = all;
@@ -714,8 +725,9 @@ impl Observatory {
             self.props.project_id.clone(),
             self.props.workspace_id.clone(),
         );
+        let uncommitted = self.scope_uncommitted;
         self.state.update(cx, |s, _| {
-            crate::session_host::save_explorer_scope(s.storage_mut(), &pid, &wid, all)
+            crate::session_host::save_explorer_scope(s.storage_mut(), &pid, &wid, all, uncommitted)
         });
         self.select_code_panel(recur_view_core::prefs::CodePanelKey::Files, window, cx);
         if all {
@@ -1204,7 +1216,7 @@ impl Observatory {
         let filter = self.filter_changed();
         if filter {
             let tree =
-                recur_code::view::changed_tree::build_tree_from_paths(&self.review_paths(cx));
+                recur_code::view::changed_tree::build_tree_from_paths(&self.explorer_paths(cx));
             is_path_visible_in_explorer_tree(
                 &tree,
                 path,
@@ -1260,13 +1272,19 @@ impl Observatory {
         }
     }
 
-    /// The git letter for a row: live status, else the listing's, else the worst child's.
+    /// The git letter for a row: live status (vs HEAD in the Uncommitted scope), else the
+    /// listing's, else the worst child's.
     pub(crate) fn entry_status(
         &self,
         e: &TreeEntry,
         dir_index: &BTreeMap<String, String>,
     ) -> String {
-        if let Some(s) = self.git_status.get(&e.path).filter(|s| !s.is_empty()) {
+        let live = if self.scope_uncommitted && self.filter_changed() {
+            &self.working_status
+        } else {
+            &self.git_status
+        };
+        if let Some(s) = live.get(&e.path).filter(|s| !s.is_empty()) {
             return s.clone();
         }
         if !e.status.is_empty() {
@@ -1337,7 +1355,7 @@ impl Observatory {
         if let Some((tree, _)) = self.files_filter_tree(cx) {
             (*tree).clone()
         } else if self.filter_changed() {
-            recur_code::view::changed_tree::build_tree_from_paths(&self.review_paths(cx))
+            recur_code::view::changed_tree::build_tree_from_paths(&self.explorer_paths(cx))
         } else {
             self.tree.clone()
         }

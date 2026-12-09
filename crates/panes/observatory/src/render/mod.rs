@@ -830,6 +830,7 @@ impl Observatory {
         kind: CodePanelKey,
         left: bool,
         portal: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let label = self.panel_label(kind).0;
@@ -869,7 +870,7 @@ impl Observatory {
             head = head.child(self.head_slot(v, cx));
         } else {
             head = head.child(side_title(label, cx));
-            head = head.children(self.render_head_extras(kind, cx));
+            head = head.children(self.render_head_extras(kind, window, cx));
         }
         head.into_any_element()
     }
@@ -890,7 +891,7 @@ impl Observatory {
             PanelKey::MaestroDock
         };
         let width = self.state.read(cx).panels.size(panel);
-        let head = self.render_side_head(kind, true, portal, cx);
+        let head = self.render_side_head(kind, true, portal, window, cx);
         let body = self.render_panel_body(kind, false, window, cx);
         let state = self.state.clone();
         let handle = resize_handle(
@@ -1050,7 +1051,7 @@ impl Observatory {
         let t = Theme::of(cx).tokens;
         let narrow = Self::narrow(window);
         let width = self.obs_side_width(cx);
-        let head = self.render_side_head(kind, false, false, cx);
+        let head = self.render_side_head(kind, false, false, window, cx);
         let body = self.render_panel_body(kind, true, window, cx);
         let mut aside = div()
             .id("obs-side")

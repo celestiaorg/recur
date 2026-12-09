@@ -116,7 +116,7 @@ impl Walk {
             steps += 1;
             if steps >= WALK_STEP_CAP {
                 self.emit_feed("MA", "Maestro", "Walk-step cap reached: escalating.");
-                let open = self.eng.store.open_findings_count(&self.id) as i64;
+                let open = self.open_findings().len() as i64;
                 let (st, more) = self.escalate_at_cap_apply(cancel, steps as i64, open).await;
                 if more == 0 && st != WorkspaceState::PrOpen {
                     self.finish_walk_abort();
@@ -252,7 +252,10 @@ impl Walk {
             }
             VERB_ENSURE_PR => {
                 let th = self.guard.phase_threshold(ph);
-                if let Some(reason) = self.eng.findings_bar_blocks(&self.id, &th) {
+                if let Some(reason) = self
+                    .eng
+                    .findings_bar_blocks(&self.id, &self.chat_code(), &th)
+                {
                     self.emit_feed(
                         "MA",
                         "Maestro",
@@ -263,7 +266,7 @@ impl Walk {
                         .store
                         .workspace(&self.id)
                         .map_or(0, |ws| ws.iteration);
-                    let open = self.eng.store.open_findings_count(&self.id) as i64;
+                    let open = self.open_findings().len() as i64;
                     let question =
                         format!("Policy bar blocked the PR: {reason}. How should I proceed?");
                     let (st, more) = self
@@ -292,7 +295,7 @@ impl Walk {
                     );
                 }
                 self.eng.mark_group(&self.id, Group::Ready);
-                self.set_state(WorkspaceState::PrOpen, "PR open: ready for your review");
+                self.set_state(WorkspaceState::PrOpen, self.ready_phase());
                 let n = ph.next.trim();
                 if !n.is_empty() {
                     self.set_walk_phase(n);
@@ -405,7 +408,7 @@ impl Walk {
                     .store
                     .workspace(&self.id)
                     .map_or(0, |ws| ws.iteration);
-                let open = self.eng.store.open_findings_count(&self.id) as i64;
+                let open = self.open_findings().len() as i64;
                 let (_, more) = self.escalate_at_cap_apply(cancel, iter, open).await;
                 if more == 0 {
                     self.finish_walk_abort();

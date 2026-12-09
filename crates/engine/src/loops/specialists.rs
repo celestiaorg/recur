@@ -20,8 +20,9 @@ use crate::loops::handoff::handoff_section;
 use crate::loops::{TurnScope, Walk};
 use crate::plan::first_paragraph;
 use crate::roles::{
-    RoleSpec, coder_conflict_prompt, coder_dispatch_display, coder_disputed_findings_section,
-    coder_fix_prompt, coder_open_findings_nudge_prompt, coder_resume_prompt, coder_system_prompt,
+    RoleSpec, WORKING_COPY_CODER_NOTE, WORKING_COPY_REVIEWER_NOTE, coder_conflict_prompt,
+    coder_dispatch_display, coder_disputed_findings_section, coder_fix_prompt,
+    coder_open_findings_nudge_prompt, coder_resume_prompt, coder_system_prompt,
     maestro_plan_system_prompt, maestro_plan_tools, plan_section, reviewer_prompt_for, role_spec,
 };
 use crate::text::{html_escape, truncate};
@@ -497,6 +498,9 @@ impl Walk {
             let extra = plan_section(&self.plan);
             sys = self.bundle_system_prompt(&implementer, &sys, &goal, &extra);
         }
+        if self.on_main() {
+            sys.push_str(WORKING_COPY_CODER_NOTE);
+        }
         if !self.pending_conflicts.is_empty() {
             // A child-branch merge left conflicts: this turn resolves them.
             prompt = coder_conflict_prompt(&goal, &self.pending_conflicts);
@@ -591,7 +595,7 @@ impl Walk {
                 return Err(te);
             }
             let res = out.unwrap_or_default();
-            let open = self.eng.store.open_findings(&self.id).unwrap_or_default();
+            let open = self.open_findings();
             if open.is_empty() {
                 break;
             }
@@ -633,13 +637,17 @@ impl Walk {
 
     /// Stages and commits through the walk's own manager as the user's git
     /// identity (D17). Clean trees are a no-op. An empty `msg` is built from
-    /// the Coder's done summary or the goal.
+    /// the Coder's done summary or the goal. The working copy is left
+    /// uncommitted for the user.
     pub(crate) async fn commit_worktree(
         &self,
         code: &str,
         name: &str,
         msg: &str,
     ) -> Result<(), LoopError> {
+        if self.on_main() {
+            return Ok(());
+        }
         let msg = if msg.is_empty() {
             loop_commit_message(
                 &self.h.take_done_summary(),
@@ -779,6 +787,9 @@ impl Walk {
             sys.push_str(&brief);
         }
         sys.push_str(&handoff_section(&self.review_handoff()));
+        if self.on_main() {
+            sys.push_str(WORKING_COPY_REVIEWER_NOTE);
+        }
         let mut review_user = format!("Review the current diff for iteration {iter} of: {goal}");
         let mut review_display =
             format!("Review the current diff for iteration {iter} of: {goal_label}");

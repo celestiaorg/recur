@@ -555,10 +555,6 @@ impl WorkspaceView {
         self.ws(cx).is_some_and(ws_has_run)
     }
 
-    pub(crate) fn is_main(&self, cx: &App) -> bool {
-        self.ws(cx).is_some_and(|w| w.is_main)
-    }
-
     pub(crate) fn is_pr_host(&self, cx: &App) -> bool {
         self.ws(cx).is_some_and(|w| !w.host_pr_id.trim().is_empty())
     }
@@ -723,7 +719,6 @@ impl WorkspaceView {
 
     pub(crate) fn show_loop_pickers(&self, cx: &App) -> bool {
         self.ws(cx).is_some()
-            && !self.is_main(cx)
             && (self.chat_mode(cx) == ChatMode::Loop || self.active_code() == "MA")
     }
 

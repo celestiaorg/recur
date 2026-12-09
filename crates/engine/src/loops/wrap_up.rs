@@ -94,8 +94,8 @@ pub fn sanitize_wrap_prose(raw: &str) -> String {
 impl Engine {
     /// The Maestro's wrap-up for a walk that settled (not stopped, not idled by
     /// composer Stop). Children skip it: the parent covers the whole fan-out. A
-    /// PR-open walk already posted its Completed fact, so the wrap is patched
-    /// onto it.
+    /// PR-open walk (not the working copy) already posted its Completed fact,
+    /// so the wrap is patched onto it.
     pub(crate) async fn emit_settled_wrap_up(&self, h: &Arc<LoopHandle>, w: &WrapUpInputs) {
         if h.wants_idle() || h.is_stopped() {
             return;
@@ -105,7 +105,8 @@ impl Engine {
             return;
         }
         let wrap = self.maestro_wrap_html(h, w).await;
-        if state == WorkspaceState::PrOpen {
+        let main = self.store.workspace(&w.id).is_some_and(|r| r.is_main);
+        if state == WorkspaceState::PrOpen && !main {
             if !wrap.is_empty() {
                 self.attach_loop_wrap(&w.id, &wrap);
             }

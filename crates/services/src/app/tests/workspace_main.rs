@@ -88,18 +88,21 @@ async fn open_main_workspace_repairs_moved_repo() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn main_workspace_refuses_loop_and_pr() {
+async fn main_workspace_runs_loop_in_place_and_refuses_pr() {
     let fx = Fx::new().await;
     let repo = fx.init_git_repo();
     let pid = fx.add_project(&repo);
     let ws = fx.s.workspaces.open_main_workspace(&pid).await.unwrap();
-    assert!(
-        fx.svc
-            .engine
-            .start_run_on_workspace(&ws.id, "do a thing")
-            .await
-            .is_err()
-    );
+    fx.svc
+        .engine
+        .start_run_on_workspace(&ws.id, "do a thing")
+        .await
+        .unwrap();
+    let ran = fx.store().workspace(&ws.id).unwrap();
+    assert!(ran.has_run());
+    assert_eq!(ran.goal, "do a thing");
+    assert_eq!(ran.short, "Working copy");
+    assert!(same(&ran.worktree_path, &repo), "{}", ran.worktree_path);
     assert!(
         fx.s.workspaces
             .open_workspace_pr(&ws.id, false)

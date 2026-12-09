@@ -102,7 +102,7 @@ impl Walk {
         let mut start_iter = 1;
         let mut skip_coder = false;
         let mut resume_entry = false;
-        let open_count = self.eng.store.open_findings_count(&self.id);
+        let open_count = self.open_findings().len();
         if let Some(r) = self.resume.as_mut()
             && !r.start_consumed
         {
@@ -125,11 +125,7 @@ impl Walk {
             skip_coder = true;
         }
         if start_iter > 1 && !skip_coder {
-            let seeded = seed_fix_findings(
-                start_iter,
-                skip_coder,
-                self.eng.store.open_findings(&self.id).unwrap_or_default(),
-            );
+            let seeded = seed_fix_findings(start_iter, skip_coder, self.open_findings());
             if !seeded.is_empty() {
                 prev_findings = seeded;
             }
@@ -200,7 +196,7 @@ impl Walk {
             self.run_reviewer(cancel, iter).await?;
 
             // The bar is remaining opens, not this turn's filings.
-            let bar_findings = self.eng.store.open_findings(&self.id).unwrap_or_default();
+            let bar_findings = self.open_findings();
             self.record_convergence(iter, bar_findings.len() as i64);
             self.eng.gov.add_iters(1);
             self.eng.publish_resource();
@@ -208,7 +204,7 @@ impl Walk {
             if self.converge_bar_passed() {
                 // start=review skipped the only commit site: commit the
                 // reviewed tree before ensure_pr / the PR diff.
-                if skipped_coder {
+                if skipped_coder && !self.on_main() {
                     let msg = self.reviewed_commit_message(cancel).await;
                     self.commit_worktree("MA", "Maestro", &msg).await?;
                 }
@@ -276,7 +272,7 @@ impl Walk {
     /// cap.
     async fn handle_cap(&mut self, cancel: &CancellationToken, iter: i64) -> (WorkspaceState, i64) {
         self.h.lock().round_cap_esc = true;
-        let open = self.eng.store.open_findings_count(&self.id) as i64;
+        let open = self.open_findings().len() as i64;
         let out = self.escalate_at_cap_apply(cancel, iter, open).await;
         self.h.lock().round_cap_esc = false;
         out
@@ -327,7 +323,7 @@ impl Walk {
                 "accept risk",
                 "Open the PR anyway, noting remaining findings.",
             ));
-        } else if self.eng.can_open_pr(&self.id).0 {
+        } else if self.eng.can_open_pr(&self.id, &self.chat_code()).0 {
             opts.push(opt(
                 "Ship with caveats",
                 "accept risk",
@@ -399,7 +395,7 @@ impl Walk {
             }
             CapAnswer::Ship => {
                 if !ship_anyway {
-                    let (ok, reason) = self.eng.can_open_pr(&self.id);
+                    let (ok, reason) = self.eng.can_open_pr(&self.id, &self.chat_code());
                     if !ok {
                         self.set_state(
                             WorkspaceState::Stopped,
@@ -498,7 +494,9 @@ impl Walk {
             Some(ph) => self.guard.phase_threshold(&ph),
             None => self.guard.policy.findings_threshold.clone(),
         };
-        self.eng.findings_bar_blocks(&self.id, &th).is_none()
+        self.eng
+            .findings_bar_blocks(&self.id, &self.chat_code(), &th)
+            .is_none()
     }
 
     /// Pauses a fresh run after planning for sign-off (Cautious/Balanced

@@ -437,10 +437,35 @@ impl Engine {
 }
 
 impl Walk {
+    /// Whether this walk runs in the project's main working copy.
+    pub(crate) fn on_main(&self) -> bool {
+        self.eng
+            .store
+            .workspace(&self.id)
+            .is_some_and(|w| w.is_main)
+    }
+
+    /// The phase a converged walk rests in once the PR door is done.
+    pub(crate) fn ready_phase(&self) -> &'static str {
+        if self.on_main() {
+            "Done: the changes are in the working copy"
+        } else {
+            "PR open: ready for your review"
+        }
+    }
+
     /// Builds and persists the PR for a converged walk and emits pr.updated
     /// plus the ready inbox row. Git reads degrade to an empty diff rather
-    /// than wedging the walk.
+    /// than wedging the walk. The working copy opens none.
     pub(crate) async fn open_pr(&mut self, cancel: &CancellationToken) -> crate::Result<String> {
+        if self.on_main() {
+            self.emit_feed(
+                "MA",
+                "Maestro",
+                "Done. The working copy opens no PR: review, commit or push the changes from here.",
+            );
+            return Ok(String::new());
+        }
         let base = self.base_branch();
         // A rework round reuses the PR id and number.
         let (mut pr_id, mut pr_num, mut source) = (String::new(), 0, PrSource::Local);

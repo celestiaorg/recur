@@ -127,14 +127,6 @@ impl WorkspaceView {
         if self.ws(cx).is_none() {
             return Task::ready(false);
         }
-        if mode == ChatMode::Loop && self.is_main(cx) {
-            toast(
-                ToastKind::Error,
-                "The main working copy cannot run a workflow",
-                cx,
-            );
-            return Task::ready(false);
-        }
         if mode == ChatMode::Loop && self.is_pr_host(cx) {
             toast(ToastKind::Error, "PR chat cannot run a workflow", cx);
             return Task::ready(false);
@@ -656,14 +648,6 @@ impl WorkspaceView {
             }
         } else {
             let pre = upd(this, cx, |v, cx| {
-                if mode == Some(ChatMode::Loop) && v.is_main(cx) {
-                    toast(
-                        ToastKind::Error,
-                        "The main working copy cannot run a workflow",
-                        cx,
-                    );
-                    return None;
-                }
                 if mode == Some(ChatMode::Loop) && v.is_pr_host(cx) {
                     toast(ToastKind::Error, "PR chat cannot run a workflow", cx);
                     return None;

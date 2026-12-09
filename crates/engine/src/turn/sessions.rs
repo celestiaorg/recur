@@ -236,6 +236,27 @@ impl Engine {
             .map(|s| AgentConfig::parse(&s.config_json))
     }
 
+    /// Open findings a chat's walk answers for: on the working copy, those
+    /// filed since the chat engaged; elsewhere every open finding.
+    pub(crate) fn chat_open_findings(
+        &self,
+        workspace_id: &str,
+        code: &str,
+    ) -> Vec<recur_domain::Finding> {
+        let open = self.store.open_findings(workspace_id).unwrap_or_default();
+        let after = match code.trim() {
+            "" => String::new(),
+            c => self
+                .session_config(workspace_id, c)
+                .map(|c| c.findings_after)
+                .unwrap_or_default(),
+        };
+        if after.is_empty() {
+            return open;
+        }
+        open.into_iter().filter(|f| f.created_at >= after).collect()
+    }
+
     /// The last dock selection of a coding-agent tab: session config first
     /// (updated every send), else the agent record's model. Empty model =
     /// never sent; empty mode = the dock defaults to agent. MA's model comes
@@ -341,6 +362,14 @@ impl Engine {
         if !g.is_empty() {
             cfg.goal = g.to_owned();
             cfg.goal_display = display.trim().to_owned();
+            if cfg.findings_after.is_empty()
+                && self
+                    .store
+                    .workspace(workspace_id)
+                    .is_some_and(|w| w.is_main)
+            {
+                cfg.findings_after = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+            }
         }
         if started {
             cfg.loop_started = true;

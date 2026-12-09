@@ -320,16 +320,13 @@ impl WorkspaceView {
         self.touch(cx);
     }
 
-    /// `onChatModeChange`: guards (main, PR host, a running conductor), the picker rule after a
+    /// `onChatModeChange`: guards (PR host, a running conductor), the picker rule after a
     /// switch, the strip icon, and the persisted selection.
     pub(crate) fn on_chat_mode_change(
         &mut self,
         next: ChatMode,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        if self.is_main(cx) && next == ChatMode::Loop {
-            return Task::ready(());
-        }
         if self.is_pr_host(cx) && matches!(next, ChatMode::Loop | ChatMode::Agent) {
             return Task::ready(());
         }
@@ -405,8 +402,8 @@ impl WorkspaceView {
         if self.composer_busy(cx) || self.active_code() == "MA" || !self.pickers_ready() {
             return;
         }
-        let (main, pr) = (self.is_main(cx), self.is_pr_host(cx));
-        let next = self.chat_mode(cx).cycle(main || pr, pr);
+        let pr = self.is_pr_host(cx);
+        let next = self.chat_mode(cx).cycle(pr, pr);
         self.on_chat_mode_change(next, cx).detach();
     }
 

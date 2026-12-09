@@ -284,7 +284,7 @@ async fn findings_bar_on_stored_findings() {
             ..Finding::default()
         });
     }
-    let counts = t.engine.open_findings_counts("w");
+    let counts = t.engine.open_findings_counts("w", "");
     assert_eq!(
         counts.get("medium"),
         Some(&2),
@@ -295,13 +295,13 @@ async fn findings_bar_on_stored_findings() {
     let balanced = synthetic_policy("", &AutonomyLevel::Balanced);
     assert_eq!(
         t.engine
-            .findings_bar_blocks("w", &balanced.findings_threshold),
+            .findings_bar_blocks("w", "", &balanced.findings_threshold),
         Some("2 countable findings".to_owned())
     );
     let aggressive = synthetic_policy("recur.policies.aggressive", &AutonomyLevel::Aggressive);
     assert_eq!(
         t.engine
-            .findings_bar_blocks("w", &aggressive.findings_threshold),
+            .findings_bar_blocks("w", "", &aggressive.findings_threshold),
         None
     );
 }

@@ -237,6 +237,17 @@ your task message take precedence: the plan is background context:\n\n{plan}"
     )
 }
 
+/// Appended to the Coder's system prompt on the working copy.
+pub const WORKING_COPY_CODER_NOTE: &str = "\n\nThis run is in the user's real checkout, not an \
+isolated worktree, and nothing is committed for you. Uncommitted changes that predate this run are \
+the user's: never revert, stash, reset, clean or commit them. If a finding asks you to undo one, \
+mark it invalid with that reason.";
+
+/// Appended to the Reviewer's system prompt on the working copy.
+pub const WORKING_COPY_REVIEWER_NOTE: &str = "\n\nThis run is in the user's real checkout: the \
+diff may include uncommitted changes the user made before this run. Do not file findings asking to \
+revert or remove them; judge only the changes this run made for the task.";
+
 pub fn coder_system_prompt(task: &str, plan: &str, structured: bool) -> String {
     let step_note = if structured {
         " The plan's steps are numbered; as you complete (or deliberately skip) each one, \

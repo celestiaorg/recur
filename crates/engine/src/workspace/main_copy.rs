@@ -1,7 +1,8 @@
 //! The project's "main working copy" workspace: no worktree, no branch of its
 //! own; the path is the real checkout, so the Observatory edits and commits
-//! land in the user's repo. Never runs setup, never engages the autopilot,
-//! never has its checkout removed.
+//! land in the user's repo. Never runs setup, never has its checkout removed;
+//! a workflow run here edits the checkout in place, commits nothing and opens
+//! no PR.
 
 use std::time::Duration;
 

@@ -136,7 +136,7 @@ impl Walk {
                     .filter(|i| *i > 0)
                     .unwrap_or(1);
                 let door = kind == ESC_KIND_ENSURE_PR;
-                let open = self.eng.store.open_findings_count(&self.id) as i64;
+                let open = self.open_findings().len() as i64;
                 let (next, more) = self
                     .escalate_at_cap_apply_msg(cancel, iter, open, "", door)
                     .await;
@@ -178,7 +178,7 @@ impl Walk {
                         );
                     }
                     self.eng.mark_group(&self.id, Group::Ready);
-                    self.set_state(WorkspaceState::PrOpen, "PR open: ready for your review");
+                    self.set_state(WorkspaceState::PrOpen, self.ready_phase());
                     if door && self.continue_ensure_pr_graph() {
                         self.mark_cap_answer_applied();
                         return false;

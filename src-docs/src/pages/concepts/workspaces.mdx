@@ -9,7 +9,7 @@ A **workspace** is the unit of work in Recur: a checkout plus the UI around it (
 
 ## Working copy vs task workspaces
 
-- **Working copy**: your project's real git checkout. Titlebar actions are **Commit**, **Update**, and **Push**. It cannot Merge or open a PR (it *is* the project tree), and it does not offer Autopilot mode.
+- **Working copy**: your project's real git checkout. Titlebar actions are **Commit**, **Update**, and **Push**. It cannot Merge or open a PR (it *is* the project tree). A workflow run here edits the checkout in place and ends without a PR: commit or push the result yourself.
 - **Task workspaces**: isolated git worktrees on their own branches. Run any [chat mode](/concepts/modes) here without colliding with other tasks.
 
 ## Layout

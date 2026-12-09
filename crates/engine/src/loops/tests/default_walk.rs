@@ -461,3 +461,84 @@ async fn shipped_coder_installs_a_bundle_after_approval() {
     );
     t.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn working_copy_walk_settles_uncommitted_without_pr() {
+    let repo = init_repo();
+    let runner = std::sync::Arc::new(ConvergeRunner {
+        findings_per_iter: vec![0],
+        commit_text: "Add human.txt".into(),
+        ..ConvergeRunner::default()
+    });
+    let t = TestEngine::new(Some(runner.provider()));
+    t.install_fixture_pack();
+    let proj = add_project(&t.store, &repo.path);
+    let ws = t.engine.open_main_workspace(&proj).await.unwrap();
+    let head = git_out(&repo.path, &["rev-parse", "HEAD"]).unwrap();
+    std::fs::write(
+        std::path::Path::new(&repo.path).join("human.txt"),
+        "human change\n",
+    )
+    .unwrap();
+    t.engine
+        .apply_todos(
+            &ws.id,
+            "PA2",
+            &[recur_agent_tools::TodoUpdate {
+                title: "an older chat's todo".into(),
+                status: "pending".into(),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+    let stale = t.store.add_finding(recur_domain::Finding {
+        workspace_id: ws.id.clone(),
+        iteration: 1,
+        file: "old.rs".into(),
+        severity: "high".into(),
+        message: "an earlier review's finding".into(),
+        status: "open".into(),
+        created_at: "2026-01-01T00:00:00Z".into(),
+        ..Default::default()
+    });
+    t.engine
+        .remember_chat_loop_policy(&ws.id, "PA", "test.loops.converge-pr", "")
+        .await;
+    let reply = t
+        .engine
+        .send_loop_chat_message(
+            t.store.workspace(&ws.id).unwrap(),
+            "PA",
+            "review the working copy",
+            &[],
+            "Review the working copy",
+        )
+        .await;
+    assert!(!reply.contains("I couldn't engage"), "{reply}");
+    let engaged = t.store.workspace(&ws.id).unwrap();
+    assert!(
+        engaged.plan.as_ref().is_none_or(|p| p.chat_code != "PA2"),
+        "{:?}",
+        engaged.plan
+    );
+    wait_for(Duration::from_secs(15), "working-copy completion", || {
+        t.store
+            .feed(&ws.id)
+            .unwrap_or_default()
+            .iter()
+            .any(|it| it.text.starts_with("Completed"))
+    })
+    .await;
+    let w = t.store.workspace(&ws.id).unwrap();
+    assert_eq!(w.state, WorkspaceState::PrOpen, "phase {}", w.phase);
+    assert_eq!(w.phase, "Done: the changes are in the working copy");
+    assert_eq!(w.worktree_path, ws.worktree_path);
+    assert!(t.store.pr_by_workspace(&ws.id).is_none());
+    assert_eq!(git_out(&repo.path, &["rev-parse", "HEAD"]).unwrap(), head);
+    let status = git_out(&repo.path, &["status", "--porcelain"]).unwrap();
+    assert!(status.contains("human.txt"), "{status}");
+    let open = t.store.open_findings(&ws.id).unwrap_or_default();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].id, stale.id);
+    t.close().await;
+}

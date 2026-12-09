@@ -1249,6 +1249,41 @@ async fn apply_answered_cap_ensure_pr_after_restart() {
     assert!(l.apply_answered_cap(&cancel).await);
     assert_eq!(state(&t, "WS-cap-ship"), WorkspaceState::Stopped);
 
+    // a working-copy chat's round-cap ship ignores findings filed before it engaged
+    seed_answered(
+        &t,
+        "WS-wc-cap-ship",
+        "ensure-pr restart",
+        "pr",
+        Severity::High,
+        "Ship with caveats",
+        "",
+        CAP_Q,
+        cap_opts(),
+        kind(CAP_Q),
+        guard(),
+    );
+    t.store.update_workspace("WS-wc-cap-ship", |w| {
+        w.is_main = true;
+        w.loop_chat_code = "PA".into();
+    });
+    t.store.resolve_findings("WS-wc-cap-ship");
+    t.store.add_finding(Finding {
+        workspace_id: "WS-wc-cap-ship".into(),
+        severity: Severity::High,
+        status: "open".into(),
+        message: "an earlier chat's finding".into(),
+        file: "old.rs".into(),
+        created_at: "2026-01-01T00:00:00Z".into(),
+        ..Finding::default()
+    });
+    t.engine
+        .stamp_chat_loop("WS-wc-cap-ship", "PA", "", "", "review", "", false);
+    let mut l = Walk::new(&t.engine, &t.store.workspace("WS-wc-cap-ship").unwrap());
+    l.set_guard(guard());
+    assert!(l.apply_answered_cap(&cancel).await);
+    assert_eq!(state(&t, "WS-wc-cap-ship"), WorkspaceState::PrOpen);
+
     // ship follows ensure_pr next
     let next = graph(
         vec![

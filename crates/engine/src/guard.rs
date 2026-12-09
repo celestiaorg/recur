@@ -156,13 +156,11 @@ impl Engine {
         Ok(g)
     }
 
-    /// Open findings per severity ("" counts as medium).
-    pub fn open_findings_counts(&self, workspace_id: &str) -> HashMap<String, i64> {
+    /// Open findings per severity ("" counts as medium), scoped to chat
+    /// `code`'s walk ([`Engine::chat_open_findings`]; "" = all).
+    pub fn open_findings_counts(&self, workspace_id: &str, code: &str) -> HashMap<String, i64> {
         let mut counts = HashMap::new();
-        for f in self.store.findings(workspace_id) {
-            if f.status != "open" {
-                continue;
-            }
+        for f in self.chat_open_findings(workspace_id, code) {
             let mut lv = f.severity.as_str().trim().to_lowercase();
             if lv.is_empty() {
                 lv = "medium".to_owned();
@@ -176,9 +174,10 @@ impl Engine {
     pub fn findings_bar_blocks(
         &self,
         workspace_id: &str,
+        code: &str,
         th: &FindingsThreshold,
     ) -> Option<String> {
-        let counts = self.open_findings_counts(workspace_id);
+        let counts = self.open_findings_counts(workspace_id, code);
         if !recur_bundles::findings_block(th, &counts) {
             return None;
         }

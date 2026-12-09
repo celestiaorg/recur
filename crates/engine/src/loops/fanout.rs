@@ -291,7 +291,7 @@ impl Engine {
 
 impl Walk {
     pub(crate) fn fan_out_eligible(&self) -> bool {
-        self.plan_structured && self.parent_id.is_empty()
+        self.plan_structured && self.parent_id.is_empty() && !self.on_main()
     }
 
     /// This parent's children of wave `n`, in creation order (archived rows

@@ -357,6 +357,11 @@ impl Walk {
         self.h.chat_code()
     }
 
+    /// The open findings this walk answers for.
+    pub(crate) fn open_findings(&self) -> Vec<recur_domain::Finding> {
+        self.eng.chat_open_findings(&self.id, &self.chat_code())
+    }
+
     pub(crate) fn branch(&self) -> String {
         self.h.branch()
     }

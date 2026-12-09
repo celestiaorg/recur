@@ -175,6 +175,9 @@ impl Engine {
         }
         match rec.state {
             WorkspaceState::Stopped | WorkspaceState::Failed => {}
+            WorkspaceState::PrOpen if rec.is_main => {
+                return "Refused: the workflow finished in the working copy; reenter_phase to run a phase again.".into();
+            }
             WorkspaceState::PrOpen => {
                 return "Refused: the workflow settled with an open PR; Send Back on the PR (talks to Maestro), or reenter_phase.".into();
             }

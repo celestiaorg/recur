@@ -105,8 +105,8 @@ fn mode_rows(exclude_loop: bool, exclude_agent: bool) -> Vec<ChatModeOption> {
 }
 
 /// The next mode in selector order (Ask → Plan → Agent → Review → Loop →
-/// Ask). `exclude_loop` skips Loop (the main working copy can never engage
-/// the autopilot); `exclude_agent` skips Agent (PR chat hosts).
+/// Ask). `exclude_loop` skips Loop and `exclude_agent` skips Agent (PR chat
+/// hosts).
 pub fn cycle_chat_mode(m: &str, exclude_loop: bool, exclude_agent: bool) -> &'static str {
     let modes = mode_rows(exclude_loop, exclude_agent);
     let cur = normalize_chat_mode(m);

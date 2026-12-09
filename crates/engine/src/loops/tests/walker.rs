@@ -345,7 +345,7 @@ async fn run_phase_attempt_board_cap_is_terminal() {
 async fn can_open_pr_policy_bar() {
     let t = TestEngine::new(None);
     let ws = "L-rail3";
-    let (ok, reason) = t.engine.can_open_pr(ws);
+    let (ok, reason) = t.engine.can_open_pr(ws, "");
     assert!(ok, "0 findings: {reason}");
     t.store.add_finding(Finding {
         id: "f1".into(),
@@ -357,11 +357,11 @@ async fn can_open_pr_policy_bar() {
         status: "open".into(),
         ..Finding::default()
     });
-    let (ok, reason) = t.engine.can_open_pr(ws);
+    let (ok, reason) = t.engine.can_open_pr(ws, "");
     assert!(!ok);
     assert!(!reason.is_empty());
     t.store.resolve_findings(ws);
-    assert!(t.engine.can_open_pr(ws).0);
+    assert!(t.engine.can_open_pr(ws, "").0);
     t.store.add_finding(Finding {
         id: "f2".into(),
         workspace_id: ws.into(),
@@ -372,7 +372,7 @@ async fn can_open_pr_policy_bar() {
         status: "open".into(),
         ..Finding::default()
     });
-    let (ok, reason) = t.engine.can_open_pr(ws);
+    let (ok, reason) = t.engine.can_open_pr(ws, "");
     assert!(ok, "leftover low under Balanced: {reason}");
 }
 

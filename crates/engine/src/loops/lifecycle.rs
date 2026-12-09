@@ -390,9 +390,8 @@ impl Engine {
     }
 
     /// Stamps a run on an existing workspace (reusing its worktree) and
-    /// dispatches it, or queues it. Refused on the main working copy, a PR
-    /// chat host, a workspace that already has a loop, or one that never
-    /// finished creating.
+    /// dispatches it, or queues it. Refused on a PR chat host, a workspace
+    /// that already has a loop, or one that never finished creating.
     pub async fn start_run_on_workspace_with(
         &self,
         workspace_id: &str,
@@ -410,11 +409,6 @@ impl Engine {
                 workspace_id
             )));
         };
-        if rec.is_main {
-            return Err(
-                "the main working copy can't run the autopilot: create a workspace instead".into(),
-            );
-        }
         if rec.is_pr_chat_host() {
             return Err("create a workspace from this pull request to run the autopilot".into());
         }
@@ -444,7 +438,9 @@ impl Engine {
             }
             l.run_started = true;
             l.group = Group::Active;
-            if is_unnamed_workspace(l) {
+            if l.is_main {
+                l.replace_goal(goal, "");
+            } else if is_unnamed_workspace(l) {
                 let t = provisional_workspace_title(goal);
                 let t = if t.is_empty() { goal.to_owned() } else { t };
                 l.short = truncate(&t, 48);
@@ -602,7 +598,16 @@ impl Engine {
         if base.is_empty() {
             base = "main".into();
         }
-        let added = if rec.archived || !rec.worktree_path.is_empty() || walk.resume.is_some() {
+        let added = if rec.is_main {
+            Ok(Ok((
+                recur_git::Worktree {
+                    path: rec.worktree_path.clone(),
+                    branch: rec.branch.clone(),
+                    ..Default::default()
+                },
+                false,
+            )))
+        } else if rec.archived || !rec.worktree_path.is_empty() || walk.resume.is_some() {
             tokio::time::timeout(
                 WORKTREE_ADD_TIMEOUT,
                 mgr.restore(&rec.id, &rec.branch, &base),
@@ -631,7 +636,9 @@ impl Engine {
         };
         rec.worktree_path = wt.path.clone();
         rec.branch = wt.branch.clone();
-        rec.base_branch = base.clone();
+        if !rec.is_main {
+            rec.base_branch = base.clone();
+        }
         if created && rec.port <= 0 {
             match recur_project::runconfig::free_port() {
                 Ok(p) => rec.port = i64::from(p),

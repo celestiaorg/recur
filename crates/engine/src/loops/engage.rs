@@ -72,6 +72,18 @@ impl Engine {
             return String::new();
         }
         let ws = self.drop_early_titles(ws, code, &name_from);
+        // The working copy outlives its chats: a new goal must not inherit
+        // another chat's todos or an earlier workflow's plan.
+        let ws = if ws.is_main && ws.plan.as_ref().is_some_and(|p| p.chat_code != code) {
+            self.store
+                .update_workspace(&ws.id, |w| {
+                    w.plan = None;
+                    w.definition_of_done.clear();
+                })
+                .unwrap_or(ws)
+        } else {
+            ws
+        };
         let nudge = self.rename_nudge_prompt(&ws.id, code, CHAT_MODE_LOOP, &name_from);
         if !nudge.is_empty() {
             self.loop_rename_nudge

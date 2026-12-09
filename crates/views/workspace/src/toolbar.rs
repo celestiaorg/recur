@@ -109,11 +109,11 @@ impl DockToolbar {
         let t = Theme::of(cx).tokens;
         let busy = v.composer_busy(cx);
         let ma = v.active_code() == "MA";
-        let (main, pr) = (v.is_main(cx), v.is_pr_host(cx));
+        let pr = v.is_pr_host(cx);
         let (opts, value) = if ma {
             (ChatMode::options(false, false), ChatMode::Loop)
         } else {
-            (ChatMode::options(main || pr, pr), v.chat_mode(cx))
+            (ChatMode::options(pr, pr), v.chat_mode(cx))
         };
         // `@container chat-in`: the dock's content width, less `.chat-dock` and `.chat-in` box.
         let chat_in = {

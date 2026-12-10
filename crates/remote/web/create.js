@@ -52,7 +52,7 @@ export function open(project) {
       ready();
     },
   });
-  const create = h("button.primary", { onclick: () => act(create, async () => {
+  const create = h("button.primary.create", { onclick: () => act(create, async () => {
     const prompt = state.text.trim();
     const made = await app.call("phone.create", {
       project_id: state.project, base_branch: state.base, mode: state.mode,

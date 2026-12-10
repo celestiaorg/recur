@@ -487,6 +487,8 @@ body.typing .screen .foot { padding-bottom: 8px !important; }
 .task textarea { flex: 1; min-height: 8rem; border: 0; background: none; padding: 14px var(--pad); }
 .sheet-foot .in-row { padding: 0; }
 .sheet-foot .primary { flex: none; min-height: 44px; padding: 0 14px; }
+.sheet-foot .create, .sheet-foot .create:disabled { background: var(--text); border-color: var(--text); color: var(--bg); }
+.sheet-foot .create:disabled { opacity: .35; }
 .settings { padding: 18px var(--r) 0 var(--l); }
 .settings .caps { margin-bottom: 8px; }
 .settings .card + .card { margin-top: 10px; }

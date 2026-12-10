@@ -319,7 +319,8 @@ impl CopyModal {
             .flex_col()
             .gap(px(4.))
             .pt(px(16.))
-            .px(px(18.))
+            .px(px(16.))
+            .pb(px(14.))
             .child(
                 text(format!("Copy settings from {}", this_machine()))
                     .size(14.)
@@ -342,22 +343,18 @@ impl CopyModal {
                 cx.guarded_listener(move |_, _, _, cx| cx.emit(CopyEvent::Copy(groups.clone()))),
             );
         }
-        let foot = div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .p(px(14.))
-            .child(
-                tbtn_label("copy-cancel", "Cancel", false, cx)
-                    .debug_selector(|| "btn:Cancel copy".into())
-                    .on_click(cx.guarded_listener(|_, _, _, cx| cx.emit(CopyEvent::Close))),
-            )
-            .child(go);
+        let cancel = tbtn_label("copy-cancel", "Cancel", false, cx)
+            .debug_selector(|| "btn:Cancel copy".into())
+            .on_click(cx.guarded_listener(|_, _, _, cx| cx.emit(CopyEvent::Close)));
+        let foot = crate::sections::modal::foot(
+            vec![go.into_any_element(), cancel.into_any_element()],
+            None,
+        );
         let panel = modal_panel(cx)
             .w_full()
             .debug_selector(|| "copy-modal".into())
             .child(head)
-            .child(div().px(px(4.)).child(rows(
+            .child(div().px(px(16.)).child(rows(
                 RowsCtx {
                     sides: true,
                     in_group: false,

@@ -76,7 +76,7 @@ pub(super) fn body() -> Div {
 }
 
 /// A footer: `buttons` from the right, the first rightmost; `left` alone at the left.
-pub(super) fn foot(buttons: Vec<AnyElement>, left: Option<AnyElement>) -> Div {
+pub(crate) fn foot(buttons: Vec<AnyElement>, left: Option<AnyElement>) -> Div {
     div()
         .flex()
         .flex_none()

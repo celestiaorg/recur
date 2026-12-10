@@ -951,12 +951,24 @@ async fn a_phone_gets_only_the_stream_it_shows() {
     let focus = json!({ "workspace_id": "W", "code": "PA" });
     raw.call(1, "workspaces.set_workspace_chat_focus", focus)
         .await;
+    let step = |owner: &str| {
+        let data = json!({ "workspaceId": "W", "code": "CO", "ownerCode": owner, "id": "s" });
+        host.services
+            .emit(AppEvent::from_wire("session.step", data).unwrap());
+    };
     delta("W", "PA2");
+    step("PA2");
     delta("W", "PA");
     let f = raw.expect("event").await;
     assert_eq!(
         (&f["name"], &f["data"]["code"]),
         (&json!("session.delta"), &json!("PA"))
+    );
+    step("PA");
+    let f = raw.expect("event").await;
+    assert_eq!(
+        (&f["name"], &f["data"]["code"]),
+        (&json!("session.step"), &json!("CO"))
     );
     let clear = json!({ "workspace_id": "", "code": "" });
     raw.call(2, "workspaces.set_workspace_chat_focus", clear)

@@ -163,8 +163,13 @@ impl Conn {
         self.close();
     }
 
-    pub fn streams(&self, chat: &(String, String)) -> bool {
-        self.device.kind == DeviceKind::Desktop || self.chat.lock().as_ref() == Some(chat)
+    pub fn streams(&self, (ws, code, owner): &(String, String, String)) -> bool {
+        self.device.kind == DeviceKind::Desktop
+            || self
+                .chat
+                .lock()
+                .as_ref()
+                .is_some_and(|(w, c)| w == ws && (c == code || c == owner))
     }
 
     /// Notes that event `seq` says a block's text; returns the one before that did.

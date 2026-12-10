@@ -155,8 +155,8 @@ struct Entry {
     place: Option<String>,
     /// Only this client (an LSP frame).
     only: Option<String>,
-    /// The chat a `session.*` event streams.
-    chat: Option<(String, String)>,
+    /// The workspace, chat and owner chat a `session.*` event streams.
+    chat: Option<(String, String, String)>,
     frame: Utf8Bytes,
 }
 
@@ -169,11 +169,12 @@ impl Entry {
     }
 }
 
-/// The chat of a `session.*` payload.
-fn streamed_chat(name: &str, data: &serde_json::Value) -> Option<(String, String)> {
+/// The workspace, chat and owner chat of a `session.*` payload. A specialist streams to the
+/// chat it works for too.
+fn streamed_chat(name: &str, data: &serde_json::Value) -> Option<(String, String, String)> {
     let field = |k: &str| data[k].as_str().unwrap_or_default().to_owned();
     name.starts_with("session.")
-        .then(|| (field("workspaceId"), field("code")))
+        .then(|| (field("workspaceId"), field("code"), field("ownerCode")))
 }
 
 #[derive(Default)]

@@ -16,12 +16,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use recur_agent_tools::display::permission_tools::permission_tool_label;
 use recur_domain::{
-    Agent, CHAT_MODE_AGENT, ChatAttachment, ChatItem, Check, Finding, Flags, Plan, Pr, PrSource,
-    Project, Settings, UPDATE_WORKSPACE_AUTOSTASH, UPDATE_WORKSPACE_CONFLICT,
-    UPDATE_WORKSPACE_NOOP, UpdateWorkspaceResult, Workspace, WorkspaceBrief, WorkspaceChatTab,
-    WorkspaceLandState, WorkspaceStart, effective_merge_method, effective_update_base_method,
-    normalize_chat_mode,
+    Agent, CHAT_MODE_AGENT, ChatAttachment, ChatItem, Check, FeedItem, Finding, Flags, Plan, Pr,
+    PrSource, Project, SessionView, Settings, UPDATE_WORKSPACE_AUTOSTASH,
+    UPDATE_WORKSPACE_CONFLICT, UPDATE_WORKSPACE_NOOP, UpdateWorkspaceResult, Workspace,
+    WorkspaceBrief, WorkspaceChatTab, WorkspaceLandState, WorkspaceStart, effective_merge_method,
+    effective_update_base_method, normalize_chat_mode,
 };
+use recur_engine::view::loop_cockpit::{is_phase_kickoff_fact, specialist_name};
 use recur_engine::view::modes::{
     CatalogModel, chat_has_started, resolved_default_for_mode, ws_run_active,
 };
@@ -975,7 +976,7 @@ async fn chat(
     limit: usize,
 ) -> Result<Value> {
     let (items, agents, w, chosen) = tokio::try_join!(
-        s.workspaces.workspace_chat_items(ws, code),
+        transcript(s, ws, code),
         s.agents.list_loop_agents(ws),
         s.workspaces.get_workspace(ws),
         s.workspaces.workspace_chat_selection(ws, code),
@@ -1009,6 +1010,87 @@ async fn chat(
         "running": busy(&agents, code),
         "pick": pick_json(&chosen),
     }))
+}
+
+/// A chat's transcript as the desktop shows it: a workflow's chat interleaves its specialists'
+/// turns and the workflow's milestones (`merge_loop_cockpit`).
+async fn transcript(s: &Services, ws: &str, code: &str) -> recur_services::Result<Vec<ChatItem>> {
+    let (items, tabs) = tokio::try_join!(
+        s.workspaces.workspace_chat_items(ws, code),
+        s.workspaces.list_workspace_chats(ws),
+    )?;
+    if code != "MA" && !tabs.iter().any(|t| t.code == code && t.loop_started) {
+        return Ok(items);
+    }
+    let (sessions, facts) = tokio::try_join!(
+        s.workspaces.workspace_sessions(ws, code, ""),
+        s.workspaces.workspace_facts(ws),
+    )?;
+    Ok(cockpit(items, sessions, facts, code))
+}
+
+fn cockpit(
+    items: Vec<ChatItem>,
+    sessions: Vec<SessionView>,
+    facts: Vec<FeedItem>,
+    code: &str,
+) -> Vec<ChatItem> {
+    let mut extras: Vec<(i64, Vec<ChatItem>)> = Vec::new();
+    for s in sessions {
+        let name = if s.name.is_empty() {
+            specialist_name(&s.code)
+        } else {
+            s.name
+        };
+        // Each prompt the workflow sent starts a turn; the prompt itself is not the human's.
+        for turn in s.items.unwrap_or_default().split(|i| i.role == "user") {
+            let turn: Vec<ChatItem> = turn.iter().filter(|i| i.kind != "turn").cloned().collect();
+            let ts = turn
+                .iter()
+                .map(|i| i.ts)
+                .find(|&t| t > 0)
+                .unwrap_or(s.created_at);
+            if turn.is_empty() {
+                continue;
+            }
+            let head = ChatItem {
+                role: "assistant".into(),
+                kind: "agent".into(),
+                text: name.clone(),
+                ts,
+                ..ChatItem::default()
+            };
+            extras.push((ts, [vec![head], turn].concat()));
+        }
+    }
+    let owned = |chat: &str| chat == code || chat.is_empty() && (code == "PA" || code == "MA");
+    for f in facts {
+        if owned(&f.chat_code) && !is_phase_kickoff_fact(&f.text) {
+            let fact = ChatItem {
+                role: "assistant".into(),
+                kind: "fact".into(),
+                text: f.text,
+                ts: f.ts,
+                ..ChatItem::default()
+            };
+            extras.push((f.ts, vec![fact]));
+        }
+    }
+    extras.sort_by_key(|e| e.0);
+    let first_user = items.iter().position(|i| i.role == "user");
+    let mut extras = extras.into_iter().peekable();
+    let mut out = Vec::new();
+    for (n, item) in items.into_iter().enumerate() {
+        // The goal leads; an unstamped row is the live tail.
+        if Some(n) != first_user && item.ts > 0 {
+            while let Some((_, e)) = extras.next_if(|e| e.0 > 0 && e.0 < item.ts) {
+                out.extend(e);
+            }
+        }
+        out.push(item);
+    }
+    out.extend(extras.flat_map(|e| e.1));
+    out
 }
 
 fn pick_json(c: &WorkspaceChatSelection) -> Value {
@@ -1060,6 +1142,8 @@ fn row(i: &ChatItem, root: &str, html: &mut impl Iterator<Item = String>) -> Opt
             "id": i.message_id,
             "files": i.checkpoint,
         }),
+        (_, "agent") => json!({ "k": "agent", "text": i.text }),
+        (_, "fact") => json!({ "k": "fact", "html": markdown::sanitize(&i.text), "ts": i.ts }),
         (_, "compact") => json!({ "k": "note", "text": "Context summarized" }),
         (_, "fallback") => json!({
             "k": "note",
@@ -1086,7 +1170,7 @@ fn without_markers(text: &str) -> String {
 async fn step(s: &Services, args: &Args) -> Result<Value> {
     let ws = args.str("workspace_id");
     let (items, w) = tokio::try_join!(
-        s.workspaces.workspace_chat_items(ws, args.str("code")),
+        transcript(s, ws, args.str("code")),
         s.workspaces.get_workspace(ws),
     )?;
     let id = args.str("tool_id").to_owned();
@@ -1675,5 +1759,70 @@ mod tests {
             "note"
         );
         assert_eq!(row(&item("hi"), "", none).unwrap()["k"], "user");
+    }
+
+    #[test]
+    fn a_workflow_chat_shows_its_specialists_and_milestones() {
+        let at = |role: &str, kind: &str, text: &str, ts| ChatItem {
+            role: role.into(),
+            kind: kind.into(),
+            text: text.into(),
+            ts,
+            ..Default::default()
+        };
+        let session = |code: &str, items| SessionView {
+            code: code.into(),
+            items: Some(items),
+            ..Default::default()
+        };
+        let fact = |chat: &str, text: &str, ts| FeedItem {
+            chat_code: chat.into(),
+            text: text.into(),
+            ts,
+            ..Default::default()
+        };
+        let merged = cockpit(
+            vec![at("user", "text", "Review & fix", 10)],
+            vec![
+                session(
+                    "CO",
+                    vec![
+                        at("user", "text", "fix", 30),
+                        at("assistant", "text", "fixed", 31),
+                    ],
+                ),
+                session(
+                    "RV",
+                    vec![
+                        at("user", "text", "review", 20),
+                        at("assistant", "tool", "", 21),
+                        at("assistant", "text", "found one", 22),
+                        at("assistant", "turn", "", 0),
+                    ],
+                ),
+            ],
+            vec![
+                fact("PA2", "Reviewing the diff (iteration 1).", 19),
+                fact("PA3", "Another chat's", 25),
+                fact("PA2", "Converged", 40),
+            ],
+            "PA2",
+        );
+        let got: Vec<_> = merged
+            .iter()
+            .map(|i| format!("{} {}", i.kind, i.text))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "text Review & fix",
+                "agent Reviewer",
+                "tool ",
+                "text found one",
+                "agent Coder",
+                "text fixed",
+                "fact Converged",
+            ]
+        );
     }
 }

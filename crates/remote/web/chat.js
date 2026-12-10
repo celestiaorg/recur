@@ -541,6 +541,8 @@ class Chat {
 
   event(name, d) {
     if (name === "agent.updated") {
+      // A workflow's specialists write into its chat.
+      if (this.walks && d.agentId?.startsWith(`${this.ws}-`)) this.tailSoon();
       if (d.agentId !== `${this.ws}-${this.code}`) return;
       this.setRunning(d.status !== "idle");
       this.tailSoon();
@@ -552,7 +554,12 @@ class Chat {
       if (nav.top() === this) nav.back();
       return;
     }
-    if (!name.startsWith("session.") || d.code !== this.code) return;
+    if (!name.startsWith("session.")) return;
+    if (this.walks && d.ownerCode === this.code && d.code !== this.code) {
+      if (name === "session.step" || name === "session.turn_end") this.tailSoon();
+      return;
+    }
+    if (d.code !== this.code) return;
     if (name === "session.delta") this.delta(d);
     else this.tailSoon();
   }
@@ -669,6 +676,10 @@ class Chat {
         return html(h("div.md"), r.html);
       case "turn":
         return this.turn(r, last);
+      case "agent":
+        return h("p.caps", null, r.text);
+      case "fact":
+        return html(h("div.note.left"), r.html);
       default:
         return h("p.note", null, r.text);
     }
@@ -822,8 +833,7 @@ class Chat {
     const kids = app.home?.workspaces.filter((w) => w.parent === this.ws && w.reports === this.code).length;
     if (kids) return line(`Waiting for ${plural(kids, "subagent")}…`);
     const state = this.info?.state;
-    if (this.info?.ran && ["queued", "planning", "coding", "reviewing", "verifying"].includes(state)) return line(`Workflow ${state}`);
-    return this.info?.ran && state === "paused" ? h("p.working", null, "Workflow paused") : null;
+    return this.info?.ran && ["queued", "planning", "coding", "reviewing", "verifying"].includes(state) ? line(`Workflow ${state}`) : null;
   }
 
   drawTail() {
@@ -1266,7 +1276,7 @@ class Chat {
 /** A step of the turn that is followed by another tool or thought. */
 function later(rows, at) {
   for (let n = at + 1; n < rows.length; n++) {
-    if (rows[n].k === "user" || rows[n].k === "turn") return false;
+    if (["user", "turn", "agent", "fact"].includes(rows[n].k)) return false;
     if (rows[n].k === "tool" || rows[n].k === "think") return true;
   }
   return false;

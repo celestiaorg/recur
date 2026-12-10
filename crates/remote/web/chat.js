@@ -626,7 +626,7 @@ class Chat {
 
   step(r) {
     if (r.k === "tool") {
-      return h("button.step", { "data-state": r.err ? "err" : r.pending ? "pending" : undefined, onclick: () => this.detail(r) },
+      return h("button.step", { "data-state": r.err ? "err" : undefined, onclick: () => this.detail(r) },
         icon(r.icon), h("span.label", null, r.label), r.meta && r.meta !== r.label && h("span.meta", null, r.meta),
         r.err && h("span.ck.check-fail", { role: "img", "aria-label": "failed" }, icon("x")),
         r.pending && h("span.sr", null, " running"));

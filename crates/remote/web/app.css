@@ -348,7 +348,6 @@ body.typing .docked .line { display: none; }
 .step .label { font-weight: 600; flex: 0 1 auto; min-width: 0; max-width: 75%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step .meta { flex: 1 1 0; min-width: 0; color: var(--faint-t); font: .75rem var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step[data-state="err"] .label { color: var(--coral-t); }
-.step[data-state="pending"] > .icon { color: var(--amber-t); animation: live 1.2s ease-in-out infinite; }
 .step.think { align-items: baseline; padding-block: 9px; color: var(--muted-t); }
 .step.think > .icon { position: relative; top: 2px; color: var(--faint-t); }
 .step.think[aria-expanded="true"] { flex-wrap: wrap; }

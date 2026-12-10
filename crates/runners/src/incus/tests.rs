@@ -123,7 +123,7 @@ async fn a_box_from_nothing_to_deleted() {
     let big = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(big.path(), vec![7u8; 300_000]).unwrap();
     d.upload("one", big.path(), ".big").await.unwrap();
-    let seen = sh(&d, "one", "cat 'a dir/fi le'; wc -c < .big; stat -f %Lp 'a dir/fi le' 2>/dev/null || stat -c %a 'a dir/fi le'", false).await;
+    let seen = sh(&d, "one", "cat 'a dir/fi le'; echo; wc -c < .big; stat -c %a 'a dir/fi le' 2>/dev/null || stat -f %Lp 'a dir/fi le'", false).await;
     assert_eq!(
         seen.text.split_whitespace().collect::<Vec<_>>(),
         ["placed", "300000", "640"]

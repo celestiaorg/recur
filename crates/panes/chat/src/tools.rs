@@ -1624,7 +1624,17 @@ impl<'a> ToolView<'a> {
         {
             return ranked.id.clone();
         }
-        hits.first().map(|p| p.id.clone()).unwrap_or_default()
+        if let Some(p) = hits.first() {
+            return p.id.clone();
+        }
+        // A Local PR's id is its number, kept when it is promoted to a GitHub number.
+        let local_id = card.number.to_string();
+        self.cx
+            .prs
+            .iter()
+            .find(|p| p.id == local_id && (ws.is_empty() || p.workspace_id == ws))
+            .map(|p| p.id.clone())
+            .unwrap_or_default()
     }
 
     pub fn reenter_phase_id(&self) -> String {
@@ -2938,6 +2948,30 @@ mod tests {
         assert_eq!(v.finding_status(), "resolved");
         assert_eq!(v.finding_status_reason(), "fixed");
         assert_eq!(v.meta(), "a/b.go:3 · msg");
+    }
+
+    #[test]
+    fn a_local_pr_card_still_finds_its_pr_after_promotion() {
+        let prs = [Pr {
+            id: "293".into(),
+            number: 1,
+            source: recur_domain::PrSource::GitHub,
+            workspace_id: "ws".into(),
+            ..Default::default()
+        }];
+        let m = tool("mcp__recur__open_pr", |m| {
+            m.input = json!({"title": "T", "draft": true}).to_string();
+            m.result = "Opened Local PR #293.".into();
+        });
+        let v = ToolView::new(
+            &m,
+            ToolCx {
+                prs: &prs,
+                workspace_id: "ws",
+                ..Default::default()
+            },
+        );
+        assert_eq!(v.open_pr_id(), "293");
     }
 
     #[test]

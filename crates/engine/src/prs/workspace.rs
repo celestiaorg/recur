@@ -1458,16 +1458,15 @@ pub fn format_open_pr_tool_result(
     }
     let fail = hard_truncate_runes(fail_diag.trim(), 240);
     let n = pr.number;
+    let updated = format!(
+        "PR #{n} is already open (Local); updated it with the new commits and any title and description sent."
+    );
     match (had_open, want_forge, fail.is_empty()) {
         (true, true, false) => {
-            format!(
-                "PR #{n} is already open (Local). {forge_label} create failed ({fail}); retry Open PR."
-            )
+            format!("{updated} {forge_label} create failed ({fail}); retry Open PR.")
         }
-        (true, true, true) => {
-            format!("PR #{n} is already open (Local). {forge_label} create failed; retry Open PR.")
-        }
-        (true, false, _) => format!("PR #{n} is already open (Local)."),
+        (true, true, true) => format!("{updated} {forge_label} create failed; retry Open PR."),
+        (true, false, _) => updated,
         (false, true, false) => {
             format!("Opened Local PR #{n} ({forge_label} create failed: {fail}; retry Open PR).")
         }

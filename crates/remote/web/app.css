@@ -138,6 +138,8 @@ body[data-screen="pair"] #toasts { top: calc(env(safe-area-inset-top) + 8px); }
 .branch, .step-of { min-width: 0; font: .75rem/1.5 var(--mono); color: var(--muted-t); border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .branch.plain { border: 0; padding: 0; }
 .pic { flex: none; width: 1.375rem; height: 1.375rem; border-radius: 6px; background: var(--c, var(--indigo)); color: #0a0c10; font: 600 .6875rem/1.375rem var(--sans); text-align: center; object-fit: cover; text-transform: uppercase; }
+.pic.dark { color: #f4f1ea; }
+img.pic { background: var(--c, none); }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 6px var(--amber); animation: glow 2.4s ease-in-out infinite; }
 
 /* workspaces */
@@ -242,7 +244,7 @@ button.primary:disabled { background: var(--pane-2); border-color: var(--line); 
 .sheet-foot { flex: none; padding: 8px 12px 10px; border-top: 1px solid var(--line-soft); }
 .menu button { width: 100%; min-height: 48px; padding: 0 var(--pad); display: flex; align-items: center; gap: 14px; }
 .menu button > .icon:not([class*="-"]) { color: var(--muted-t); }
-.menu button span:not(.counts, .branch, .ck, .dot) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu button span:not(.counts, .branch, .ck, .dot, .pic) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu .branch { max-width: 55%; border: 0; padding: 0; }
 .menu [aria-current="true"] { background: var(--pane-2); }
 .menu .chat { display: flex; }

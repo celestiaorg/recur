@@ -68,7 +68,7 @@ export function open(project) {
   const ready = () => { create.disabled = !state.text.trim() || !app.online(); };
 
   const projectPick = pick({
-    label: "Repository", value: state.project, groups: [["", projects.map((p) => [p.id, p.name])]],
+    label: "Project", value: state.project, groups: [["", projects.map((p) => [p.id, p.name])]],
     face: (id, name) => {
       const p = projects.find((x) => x.id === id);
       return [p && pic(p), h("span", null, name)];

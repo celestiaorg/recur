@@ -91,8 +91,19 @@ export function pic(p) {
   const image = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(p.pic || "");
   const color = /^(var\(--[a-z0-9-]+\)|#[0-9a-f]{3,8})$/i.test(p.color || "") ? p.color : undefined;
   return image
-    ? h("img.pic", { src: p.pic, alt: "" })
-    : h("span.pic", { tint: color, "aria-hidden": "true" }, p.pic || p.name.slice(0, 1));
+    ? h("img.pic", { src: p.pic, alt: "", tint: color })
+    : h(dark(color) ? "span.pic.dark" : "span.pic", { tint: color, "aria-hidden": "true" }, p.pic || p.name.slice(0, 1));
+}
+
+/** A custom color dark enough for light ink, at the desktop's relative-luminance knee. */
+function dark(color) {
+  if (!color?.startsWith("#")) return false;
+  const d = color.slice(1);
+  const [r, g, b] = (d.length < 6 ? [...d.slice(0, 3)].map((c) => c + c) : d.match(/../g)).map((x) => {
+    const c = parseInt(x, 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b <= 0.12;
 }
 
 const MODE = {

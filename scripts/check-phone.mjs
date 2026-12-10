@@ -474,7 +474,11 @@ try {
   await tab("new");
   await expect(prompt).toHaveValue("Add a retry to the webhook sender");
   await choose(chip(sheet, "Mode"), "plan");
-  await chip(sheet, "Repository").click();
+  await chip(sheet, "Project").click();
+  await shot("18a-project");
+  // The project's letter stays a square beside its name, not stretched across the row.
+  const projectPic = await sheet.locator(".menu .pic").first().boundingBox();
+  assert.ok(Math.abs(projectPic.width - 22) < 1, `project picture is ${projectPic.width}px wide`);
   await sheet.getByRole("button", { name: "payments-api" }).click();
   await choose(chip(sheet, "Base branch"), "develop");
   await shot("18-new");
@@ -616,7 +620,7 @@ try {
   await cmd("items", { ws: "WS-NEW", code: "PA", items: [] });
   await go("#/workspaces");
   await tab("new");
-  await choose(chip(sheet, "Repository"), "payments");
+  await choose(chip(sheet, "Project"), "payments");
   await expect(sheet.locator(".setup")).toBeHidden();
   await choose(chip(sheet, "Runs on"), box);
   await expect(sheet.locator(".setup")).toHaveText("payments-api is not on big box yet. Recur sets it up there for you.");
@@ -753,7 +757,7 @@ try {
   // A phone may start one, on a profile it may not change, and not past a limit.
   await go("#/workspaces");
   await tab("new");
-  await choose(chip(sheet, "Repository"), "payments");
+  await choose(chip(sheet, "Project"), "payments");
   await choose(chip(sheet, "Runs on"), "sandbox:docker/small");
   await expect(sheet.locator(".setup")).toHaveText("Commands run without approval.");
   await peek(chip(sheet, "Runs on"), (s) => expect(s.locator(".menu button[value='sandbox:docker/big']")).toBeDisabled());

@@ -622,7 +622,7 @@ impl SettingsView {
             )]
         } else if phone && website {
             vec![span(
-                "Scan it with the phone's camera. On an iPhone, add Recur to the home screen first, then copy the link the page offers and paste it there.",
+                "Scan it with the phone's camera. On an iPhone, add Recur to the home screen first, open it from there and tap Scan QR code.",
             )]
         } else if phone {
             vec![span(

@@ -13,6 +13,11 @@ export async function pair(peer, body) {
   return JSON.parse(await m.pair(peer.node, peer.relay || undefined, peer.token || undefined, JSON.stringify(body)));
 }
 
+/** The text of a QR code in an RGBA camera frame, if it holds one. */
+export async function readQr(width, height, rgba) {
+  return (await wasm()).read_qr(width, height, rgba);
+}
+
 /** What net.js uses of a WebSocket: `onopen`, `onmessage`, `onclose`, `send` and `close`. */
 export class Socket {
   constructor(peer) {

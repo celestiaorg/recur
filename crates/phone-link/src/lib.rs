@@ -39,6 +39,21 @@ pub fn relay_url(s: &str) -> Result<RelayUrl, String> {
     s.parse().map_err(|e| format!("{s:?}: {e}"))
 }
 
+/// The text of the first QR code in a camera frame (RGBA, as a canvas reads it), if any.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn read_qr(width: usize, height: usize, rgba: &[u8]) -> Option<String> {
+    if width * height * 4 != rgba.len() {
+        return None;
+    }
+    let mut img = rqrr::PreparedImage::prepare_from_greyscale(width, height, |x, y| {
+        let p = &rgba[(y * width + x) * 4..][..3];
+        ((u16::from(p[0]) * 77 + u16::from(p[1]) * 150 + u16::from(p[2]) * 29) >> 8) as u8
+    });
+    img.detect_grids()
+        .into_iter()
+        .find_map(|g| g.decode().ok().map(|(_, text)| text))
+}
+
 #[cfg(target_arch = "wasm32")]
 mod web;
 
@@ -58,5 +73,27 @@ mod tests {
             "https://relay.example.com/"
         );
         assert!(relay_url("ftp://x").is_err());
+    }
+
+    #[test]
+    fn reads_a_pairing_qr() {
+        use qrcodegen::{QrCode, QrCodeEcc};
+        let link = "https://recur.build/pair/#pair=ABCD-EFGH&host=0123456789abcdef0123456789abcdef";
+        let qr = QrCode::encode_text(link, QrCodeEcc::Medium).unwrap();
+        let (scale, quiet) = (4, 4);
+        let side = (qr.size() + quiet * 2) * scale;
+        let mut rgba = vec![255u8; (side * side * 4) as usize];
+        for y in 0..side {
+            for x in 0..side {
+                if qr.get_module(x / scale - quiet, y / scale - quiet) {
+                    let i = ((y * side + x) * 4) as usize;
+                    rgba[i..i + 3].fill(0);
+                }
+            }
+        }
+        let side = side as usize;
+        assert_eq!(read_qr(side, side, &rgba).as_deref(), Some(link));
+        assert_eq!(read_qr(side, side, &vec![255; side * side * 4]), None);
+        assert_eq!(read_qr(side, side, &rgba[4..]), None);
     }
 }

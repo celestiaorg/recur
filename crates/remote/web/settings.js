@@ -79,6 +79,12 @@ export function pairing(frame, link, host) {
       go.disabled = false;
     }
   }
+  const scanner = h("div.scanner");
+  const scan = SITE && navigator.mediaDevices?.getUserMedia && h("button.scan", { onclick: () => scanLink(scanner, error, (found) => {
+    field.value = formatted(found.code);
+    peer = found.peer;
+    submit();
+  }) }, "Scan QR code");
   // A home screen app on iOS has its own storage, so pairing here would not pair it.
   const installFirst = iOS && !installed;
   const copy = peer && h("button.text", { onclick: () => navigator.clipboard.writeText(linkFor(link.code, peer))
@@ -92,14 +98,17 @@ export function pairing(frame, link, host) {
   refused
     ? h("p.muted", null, host.message)
     : SITE
-      ? h("p.muted", null, "On the host, run ", h("code", null, "recur host pair --kind phone"), " and scan its QR code, or paste its link here.")
+      ? h("p.muted", null, "On the host, run ", h("code", null, "recur host pair --kind phone"), " and scan its QR code here, or paste its link.")
       : h("p.muted", null, "On the host, run ", h("code", null, "recur host pair --kind phone"), " and enter its code."),
   installFirst && h("div.card.pad", null,
     h("p", null, h("b", null, "For notifications, install Recur first")),
-    peer
-      ? [how([h("span", null, "Copy this link: ", copy), ...INSTALL, "Paste the link there."])]
-      : how([...INSTALL, link.code ? `Enter the code ${link.code} there.` : "Enter the code there."]),
+    peer && SITE
+      ? [how([...INSTALL, "Tap Scan QR code there and scan the host's QR code."]), h("p.muted", null, "Or copy this link and paste it there: ", copy)]
+      : peer
+        ? how([h("span", null, "Copy this link: ", copy), ...INSTALL, "Paste the link there."])
+        : how([...INSTALL, link.code ? `Enter the code ${link.code} there.` : "Enter the code there."]),
     h("p.muted", null, "Pairing here, in Safari, does not pair the installed app.")),
+  scan, scanner,
   h("label", { for: "code" }, "Code"), field,
   h("label", { for: "name" }, "Name for this device"), name,
   error, go,
@@ -107,6 +116,59 @@ export function pairing(frame, link, host) {
   otherHosts()));
   if (link.code && !refused && !installFirst) submit();
   return {};
+}
+
+let scanning = false;
+
+/** Reads frames from the camera into `into` until one holds a pairing link, or Cancel. */
+async function scanLink(into, error, found) {
+  if (scanning) return;
+  scanning = true;
+  error.textContent = "";
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+  } catch {
+    error.textContent = "Recur cannot use the camera. Allow it, or paste the link into the code field.";
+    scanning = false;
+    return;
+  }
+  let live = true;
+  const stop = () => {
+    live = false;
+    for (const t of stream.getTracks()) t.stop();
+    into.replaceChildren();
+  };
+  try {
+    const { readQr } = await import("./link.js");
+    const video = h("video", { playsinline: true, muted: true, "aria-label": "Camera" });
+    video.muted = true;
+    video.srcObject = stream;
+    into.replaceChildren(video, h("button.text", { onclick: stop }, "Cancel"));
+    video.play().catch(() => {});
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    while (live) {
+      await new Promise((r) => setTimeout(r, 150));
+      if (!into.isConnected) stop();
+      const { videoWidth: vw, videoHeight: vh } = video;
+      if (!live || !vw) continue;
+      const s = Math.min(1, 800 / Math.max(vw, vh));
+      const w = (canvas.width = Math.round(vw * s));
+      const hh = (canvas.height = Math.round(vh * s));
+      ctx.drawImage(video, 0, 0, w, hh);
+      const link = parseLink((await readQr(w, hh, ctx.getImageData(0, 0, w, hh).data)) || "");
+      if (live && link?.peer) {
+        stop();
+        found(link);
+      }
+    }
+  } catch {
+    error.textContent = "Recur could not read the QR code. Paste the link into the code field.";
+  } finally {
+    stop();
+    scanning = false;
+  }
 }
 
 // ---- push ----

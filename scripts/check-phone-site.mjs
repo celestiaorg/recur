@@ -1,6 +1,6 @@
 // Browser-checks the phone page as Recur's website serves it (mise run site:phone) against two
 // hosts over fake services that phones reach through n0's relays: pairing from the link,
-// a call, a second host and back, revocation, and the iPhone's copied link. Needs the network.
+// a call, a second host and back, revocation, the iPhone's scanned link and a pasted one. Needs the network.
 // Task: mise run test:phone:site. SITE=<dir> checks another build; BROWSER=chromium|webkit one engine.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -89,7 +89,8 @@ try {
 
     // ---- the website's page without a link ----
     await page.goto(page0);
-    await expect(page.getByText("scan its QR code, or paste its link")).toBeVisible();
+    await expect(page.getByText("scan its QR code here, or paste its link")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Scan QR code" })).toBeVisible();
 
     // ---- pairing from the link, and a call ----
     const first = await link(a, nodeA);
@@ -117,7 +118,7 @@ try {
     await page.getByRole("button", { name: "Open" }).click();
     await expect(inbox).toBeVisible({ timeout: 30_000 });
 
-    // ---- iPhone Safari: copy the link, paste it in the installed app ----
+    // ---- iPhone Safari: copy the link, scan the QR code in the installed app ----
     if (engine === "webkit") {
       const phone = await browser.newContext({
         viewport: { width: 390, height: 844 },
@@ -133,13 +134,39 @@ try {
       await safari.getByRole("button", { name: "Copy" }).click();
       const copied = await safari.evaluate(() => globalThis.copied);
       assert.equal(copied, ios);
-      // The installed app opens without the fragment: the link is pasted into the code field.
+      // The installed app opens without the fragment: the code alone cannot pair, its QR code can.
       const app = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+      // A camera that shows the host's QR code.
+      await app.addInitScript((rows) => {
+        Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia: async () => {
+          const scale = 6, side = (rows.length + 8) * scale;
+          const canvas = Object.assign(document.createElement("canvas"), { width: side, height: side });
+          const g = canvas.getContext("2d");
+          const draw = () => {
+            g.fillStyle = "#fff";
+            g.fillRect(0, 0, side, side);
+            g.fillStyle = "#000";
+            rows.forEach((row, y) => [...row].forEach((m, x) => m === "1" && g.fillRect((x + 4) * scale, (y + 4) * scale, scale, scale)));
+          };
+          draw();
+          setInterval(draw, 100);
+          return canvas.captureStream(10);
+        } } });
+      }, await b.cmd("qr", { text: copied }));
       await app.goto(page0);
-      await app.getByLabel("Code").fill(copied);
+      await app.getByLabel("Code").fill(new URLSearchParams(copied.split("#")[1]).get("pair"));
       await app.getByRole("button", { name: "Pair this device" }).click();
+      await expect(app.getByText("The code alone does not name the host")).toBeVisible();
+      await app.getByRole("button", { name: "Scan QR code" }).click();
       await expect(app.getByRole("heading", { name: "Inbox" })).toBeVisible({ timeout: 30_000 });
     }
+
+    // ---- a link pasted into the code field ----
+    const pasted = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+    await pasted.goto(page0);
+    await pasted.getByLabel("Code").fill(await link(b, nodeB));
+    await pasted.getByRole("button", { name: "Pair this device" }).click();
+    await expect(pasted.getByRole("heading", { name: "Inbox" })).toBeVisible({ timeout: 30_000 });
     await browser.close();
     console.log(`${engine}: ok`);
   }

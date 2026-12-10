@@ -43,7 +43,7 @@ export async function pair(code, name, peer) {
     if (answer.error) throw new HostError("pair", answer.error);
     return answer;
   }
-  if (SITE) throw new HostError("pair", "Open the link that `recur host pair --kind phone` prints, or paste it here.");
+  if (SITE) throw new HostError("pair", "The code alone does not name the host. Scan the QR code `recur host pair --kind phone` shows, or paste its link.");
   let res;
   try {
     res = await fetch("/pair", {

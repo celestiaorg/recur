@@ -73,7 +73,7 @@ pub fn link(
         }
         let note = match phone {
             true => {
-                "Scan it with the phone's camera. The page comes from Recur's website and reaches this host through a relay, which sees only encrypted traffic. On an iPhone, add Recur to the home screen first and paste the link there.\nWith Tailscale, `--url` gives the address of this host's own page instead."
+                "Scan it with the phone's camera. The page comes from Recur's website and reaches this host through a relay, which sees only encrypted traffic. On an iPhone, add Recur to the home screen first, open it from there and tap Scan QR code.\nWith Tailscale, `--url` gives the address of this host's own page instead."
             }
             false => {
                 "On the other desktop, paste it in Settings > Machines > Add a machine. On a machine without a screen that this one is to manage, run `recur host join <link>`."

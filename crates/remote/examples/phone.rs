@@ -1168,6 +1168,19 @@ impl App {
         match c["cmd"].as_str().unwrap_or_default() {
             "pair" => Ok(json!(self.devices.new_code(DeviceKind::Phone)?)),
             "url" => Ok(json!(format!("http://{}", self.addr))),
+            "qr" => {
+                let qr = qrcodegen::QrCode::encode_text(&str("text"), qrcodegen::QrCodeEcc::Low)
+                    .map_err(|e| e.to_string())?;
+                let n = qr.size();
+                let rows: Vec<String> = (0..n)
+                    .map(|y| {
+                        (0..n)
+                            .map(|x| if qr.get_module(x, y) { '1' } else { '0' })
+                            .collect()
+                    })
+                    .collect();
+                Ok(json!(rows))
+            }
             "emit" => {
                 let ev = AppEvent::from_wire(&str("name"), c["data"].clone())
                     .map_err(|e| e.to_string())?;

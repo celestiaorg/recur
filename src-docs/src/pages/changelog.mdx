@@ -11,64 +11,60 @@ Notable changes in each Recur release. The format follows [Keep a Changelog](htt
 
 ### Added
 
-- **Other machines.** Run workspaces on another computer of yours and work on them from this window. `recur-host` runs Recur without a window on a Mac or Linux machine (Linux has a `recur-host` package with no desktop libraries), and **Settings > Machines** installs it over ssh, pairs another desktop by link, and manages each machine's devices and settings. Workspaces of every machine show in one list and work like local ones, **Move to…** (⇧⌘M) takes one to another machine, and a dev server there opens at `localhost` here. An always-on **Manager** backs up every workspace, so you can read a sleeping machine's work or continue it elsewhere. The app accepts other devices only after you turn on **Allow remote control**. See [Other machines](/concepts/machines).
-- **Sandboxes.** Start a workspace in a sandbox on Docker, Apple container, Incus, Firecracker (through Firecrab), Vercel, Sprites or E2B: connect a provider in **Settings > Sandboxes** and pick a profile under **Runs on**. Agents keep working after you close the laptop, and the sandbox sleeps when it is done and wakes when you send a message. Your logins, model keys and GitHub token never enter the sandbox: model requests and pushes go through the machine that manages it. Profiles set its size, how long it may run and which domains it may reach. See [Sandboxes](/concepts/sandboxes).
-- **Recur on your phone.** **Pair a phone** in Settings > Machines and use the Inbox, workspaces and chats from it: answer questions and permission requests, steer agents, start workspaces and merge pull requests, with notifications when an agent needs you. It connects through an encrypted relay, with no Tailscale or port forwarding to set up.
-- The center of a workspace (editor, review, pull request, plan) can be hidden, so the chat has the whole width with the terminal still available below it. Use the new icon at the front of the toolbar's center buttons, or ⌥⌘E from the editor. Opening a file, a diff, the review, a plan link or any other view brings the center back; artifacts and plans that arrive from the agent do not. Each workspace remembers it.
-- The file explorer has an **Uncommitted** scope, picked from the chevron beside **Changed**. It lists only your uncommitted files, with checkboxes to stage them, a Discard button on hover, and the commit message box at the bottom, so you can commit without opening the review. Recur remembers the scope per workspace.
-- An idle chat now lists the background commands it started that are still running, under the last reply. Click one to open its terminal tab, even if you closed that tab.
-- Name a model when you ask an agent for a child workspace ("use Sonnet for the docs child") and the child starts on that model.
-- **Agent picks** option under Settings > Models > Child workspace model: the agent chooses a model that fits each child's task, falling back to the calling chat's model.
-- Ask Recur takes pasted and dropped images and files like the other chat composers, and passes the images on when it messages a workspace's agent.
+- **Other machines.** Run workspaces on another Mac or Linux machine and work on them from this window. Add one over ssh in **Settings > Machines**, move workspaces between machines with **Move to…** (⇧⌘M), and open their dev servers at `localhost`. An always-on Manager backs up every workspace, so a sleeping machine's work stays readable. Remote control is off until you turn it on. See [Other machines](/concepts/machines).
+- **Sandboxes.** Run a workspace in a sandbox on Docker, Apple container, Incus, Firecracker, Vercel, Sprites or E2B, set up in **Settings > Sandboxes**. Agents keep working after you close the laptop, and your logins and keys stay out of the sandbox. See [Sandboxes](/concepts/sandboxes).
+- **Recur on your phone.** Pair a phone in **Settings > Machines** to answer and steer agents, start workspaces and merge pull requests, with notifications. No Tailscale or port forwarding needed.
+- Hide a workspace's center column (editor, review, pull request, plan) to give the chat the full width, with the new toolbar icon or ⌥⌘E.
+- The file explorer's **Uncommitted** scope lists your uncommitted files with staging, discard and a commit box, so you can commit without opening the review.
+- Idle chats list their still-running background commands under the last reply. Click one to open its terminal.
+- Choose the model for a child workspace: name it in your request, or set **Settings > Models > Child workspace model** to **Agent picks**.
+- Ask Recur accepts pasted and dropped images and files, and passes images on to workspace agents.
 
 ### Changed
 
-- A permission request now waits until you answer it instead of being denied after 10 minutes, and the turn's time limit stands still while it waits. Set **Settings → General → Permission request time limit** (or `recur config set permissionTimeoutMinutes 10`) to bring a limit back. Cursor and Antigravity cannot hold a Recur tool call open for long: there, an unanswered request becomes a question and the chat resumes with your answer.
-- A question an agent asked now waits through a restart of Recur.
-- A new workspace opens on the review instead of an empty editor. Once you open a file or pick another view, the workspace keeps it. The main working copy still opens on the editor.
-- ⌥⌘E on the editor hides the whole center instead of filling it with the terminal, and no longer opens the terminal. Closing the terminal no longer brings the editor back. With the terminal in place of the editor, ⌥⌘E still switches between the two. A workspace saved with its editor hidden comes up with its center hidden and the terminal under the chat.
-- The main working copy can now run workflows in Autopilot mode. The run edits your checkout directly and finishes without opening a PR, so you commit or push the result yourself.
-- Squash-merging a workspace with one commit and no PR is faster: it uses that commit's subject instead of waiting for a generated one. A subject that is over 80 characters, or breaks the project's Conventional Commits setting, is still rewritten.
-- Inbox no longer lists child workspaces. Their parent manages them, and a child's question or permission request shows on the parent's row. A child's finished reply no longer raises an unread badge or notification.
+- Permission requests wait until you answer instead of being denied after 10 minutes. **Settings → General → Permission request time limit** brings a limit back. In Cursor and Antigravity, an unanswered request becomes a question.
+- Agent questions survive a Recur restart.
+- New workspaces open on the review instead of an empty editor.
+- ⌥⌘E hides the whole center column instead of swapping the editor for the terminal.
+- Autopilot workflows can run on the main working copy. They edit your checkout and don't open a PR.
+- Squash-merging a single commit without a PR reuses its subject instead of generating one, unless the subject is too long or breaks your Conventional Commits setting.
+- Inbox no longer lists child workspaces. Their questions and permission requests show on the parent's row.
 - The Inbox overview says why a workspace is in its group.
-- Agent chats no longer push most work into child workspaces. The agent is told when a child pays off (independent tasks that can run in parallel, or work that would flood the chat's context) and does the rest in the chat.
-- Agents match the comment density of the code they edit instead of avoiding comments by default. Changelog and narration comments are still ruled out.
-- In a review loop, the Coder and the Reviewer see which round they are on, the round cap, and what happens at the cap.
-- Simplify and the built-in workflow prompts drop emphasis that newer models do not need.
-- Your own model endpoints and a ChatGPT account get the repo's `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md` from Recur, wherever the workspace runs.
-- Recur's Edit and Write refuse a file the agent has not read or that changed since it did, as Claude Code's own tools do.
-- A failed command now shows its exit code first, and your shell profile's messages no longer appear in every command's output.
-- Cursor always reads the repo's `.cursor/rules` and `AGENTS.md` and your `~/.cursor` settings.
-- Cursor agents run on Cursor SDK 1.5.0 (was 1.3.1). Existing installs show an **Update** button in Settings > Providers > Cursor. Until you click it, a message sent while a Cursor agent is working restarts its turn, stopping any tool calls in progress, instead of being added to it.
+- Agents use child workspaces only when they pay off, such as for independent tasks that can run in parallel, and do the rest in the chat.
+- Agents match the comment style of the code they edit.
+- Review loops tell the Coder and Reviewer which round they are on and what happens at the cap.
+- Custom model endpoints and ChatGPT accounts read the repo's `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md`.
+- Recur's Edit and Write tools refuse to change a file the agent hasn't read, or that changed since it was read.
+- Failed commands show their exit code first, and shell profile messages no longer clutter command output.
+- Cursor always reads the repo's `.cursor/rules` and `AGENTS.md`, and your `~/.cursor` settings.
+- Cursor agents run on Cursor SDK 1.5.0. Click **Update** in Settings > Providers > Cursor; until then, a message sent mid-turn restarts the turn instead of joining it.
 
 ### Removed
 
-- **Ignore project Cursor config** in Settings → Providers.
+- The **Ignore project Cursor config** setting.
 
 ### Fixed
 
-- A message sent to Codex while it works steers the running turn. Codex refused it, so it ran as a turn of its own afterwards.
-- Starting several Codex chats at once no longer breaks Codex's configuration with "failed to load configuration" errors, after which no Codex chat started.
-- Claude Code chats now get each turn's mode, Simplify and context notes after the first turn. Before, a continued Claude session kept the notes it started with.
-- Claude Code permission requests no longer fail after a minute without an answer, and a request whose agent gave up no longer stays on screen.
-- Commands a Claude Code turn was running end when Recur starts again after a crash.
-- A new workspace no longer fails when the last one of its project is being removed at that moment.
-- Ask Recur no longer misses a workspace's report when two workspaces it started finish at about the same time, so it stops waiting on work that is already done.
-- Approving a plan from the Inbox overview shows an error when Recur refuses the approval, instead of saying the plan was approved.
-- Inbox groups update while the app is open again. A finished agent's unread reply shows under **Needs you** instead of at the bottom under **Elsewhere**, and a row that moves to another group, or leaves Inbox once you read it, keeps its overview open. A row that leaves Inbox no longer marks the next row read.
-- A pull request's "ready for review" notice leaves Inbox when the pull request merges or closes outside Recur, or when you archive its workspace. Notices left over from earlier merges clear on the next sync.
-- A workspace that is running or waiting on a child workspace shows under Working in Inbox, with what it is waiting on, instead of under Needs you for an unread reply, findings or an unapproved plan.
-- A workspace whose question was answered no longer stays under Needs you for a reply that cannot be marked read.
-- Scrolling Changes, Uncommitted and a PR's Files no longer jumps, flashes placeholder cards or draws lines twice, and large new files scroll smoothly in Uncommitted.
-- The file list beside a diff glides to the file you scroll to, without blinking or flashing its scrollbar.
+- Messages sent to Codex mid-turn steer the running turn instead of running afterwards as a separate turn.
+- Starting several Codex chats at once no longer breaks Codex's config with "failed to load configuration".
+- Claude Code gets the current mode, Simplify and context notes on every turn, not just the first.
+- Claude Code permission requests no longer fail after a minute without an answer.
+- Commands left running by a Claude Code turn are stopped when Recur restarts after a crash.
+- Creating a workspace no longer fails while the project's last workspace is being removed.
+- Ask Recur no longer keeps waiting when two workspaces it started finish at about the same time.
+- Approving a plan from Inbox reports an error when the approval is refused, instead of claiming success.
+- Inbox groups update live again. Unread replies land under **Needs you**, and a row that moves or leaves no longer closes its overview or marks the next row read.
+- "Ready for review" notices leave Inbox when the pull request merges or closes outside Recur, or its workspace is archived.
+- Workspaces that are running or waiting on a child show under Working in Inbox, not Needs you.
+- Answered questions no longer keep a workspace under Needs you.
+- Scrolling diffs in Changes, Uncommitted and a PR's Files no longer jumps or flashes, and the file list follows smoothly.
 - Pinning and unpinning the right sidebar no longer leaves it open in every workspace.
-- The hidden sidebar no longer looks dimmed when it slides in from the left edge.
-- Scrolling over the hidden sidebar while it is popped out no longer scrolls the chat underneath it.
-- Prompt action chips in the composer fit the text in their fields instead of staying as wide as the placeholder hint.
+- The hidden left sidebar no longer looks dimmed, or scrolls the chat underneath, when it pops out.
+- Prompt action chips in the composer size to their text instead of the placeholder.
 
 ### Security
 
-- Files copied into a new workspace no longer follow a link in the checked out branch to a folder outside the workspace.
+- Files copied into a new workspace no longer follow links that point outside the workspace.
 
 ## [0.8.0](https://github.com/celestiaorg/recur/releases/tag/v0.8.0) - 2026-11-24
 

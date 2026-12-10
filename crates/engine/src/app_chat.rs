@@ -374,8 +374,9 @@ impl Engine {
             return "I couldn't save that image attachment. Try a smaller PNG/JPEG/GIF/WebP."
                 .into();
         };
-        let display = if wire == text.trim() { "" } else { text };
-        self.run_app_turn(code, &wire, display, model, flags, imgs)
+        let expanded = crate::view::composer::expand_quotes(&wire);
+        let display = if expanded == text.trim() { "" } else { text };
+        self.run_app_turn(code, &expanded, display, model, flags, imgs)
             .await
     }
 

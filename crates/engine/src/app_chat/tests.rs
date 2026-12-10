@@ -61,6 +61,18 @@ async fn send_app_message_uses_the_ask_coordinator_shape() {
 }
 
 #[tokio::test]
+async fn ask_recur_sends_the_full_transcript_quote() {
+    let c = scripted("app-quote", "OK.");
+    let te = TestEngine::new(Some(c.provider()));
+    let wire = crate::view::composer::Segment::Quote("first\n  @workspace:example".into()).wire();
+    te.engine.send_app_message("", &wire, "sonnet", None).await;
+    let spec = c.with_role(AgentRole::Maestro).remove(0);
+    assert_eq!(spec.prompt, "> first\n>   @workspace:example");
+    assert_eq!(spec.display_text, wire);
+    te.close().await;
+}
+
+#[tokio::test]
 async fn an_empty_app_message_is_a_noop() {
     let te = TestEngine::new(None);
     assert_eq!(

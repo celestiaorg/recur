@@ -199,7 +199,11 @@ impl Walk {
             role: AgentRole::Maestro,
             model,
             flags,
-            system_prompt: maestro_replan_system_prompt(&self.goal, &plan_text, handoff),
+            system_prompt: maestro_replan_system_prompt(
+                &crate::view::composer::expand_quotes(&self.goal),
+                &plan_text,
+                handoff,
+            ),
             allowed_tools: Some(rs.allowed_tools.clone()),
             prompt: "Review the implementer handoff against the plan. Revise the plan only if it needs it.".into(),
             worktree: self.worktree.clone().into(),

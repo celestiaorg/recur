@@ -4,7 +4,7 @@
 //! persists. `send_maestro_message`, loop engage and the chat send pipeline
 //! all use them.
 
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use recur_agent::attach::strip_markers;
 use recur_agent::display::hard_truncate_runes;
@@ -73,6 +73,7 @@ pub fn truncate_words(s: &str, n: usize) -> String {
 /// most [`WORKSPACE_TITLE_WORDS`], rune-capped. "" leaves New Workspace.
 pub fn provisional_workspace_title(text: &str) -> String {
     let text = strip_markers(text);
+    let text = crate::view::composer::expand_quotes(&text);
     let Some(line) = text.split('\n').map(str::trim).find(|l| !l.is_empty()) else {
         return String::new();
     };
@@ -85,6 +86,13 @@ pub fn provisional_workspace_title(text: &str) -> String {
         return String::new();
     }
     title
+}
+
+pub(crate) fn display_goal<'a>(goal: &'a str, display: &'a str) -> Cow<'a, str> {
+    match display.trim() {
+        "" => crate::view::composer::expand_quotes(goal),
+        label => Cow::Borrowed(label),
+    }
 }
 
 /// sha256 hex of a standing system prompt.

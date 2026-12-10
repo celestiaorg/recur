@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use recur_engine::view::chat::{AgentMsg, ChatAttachmentView, ChatLog};
-use recur_engine::view::composer::{RefKind, is_dir_chip_path};
+use recur_engine::view::composer::{RefKind, is_dir_chip_path, quote_spans};
 use recur_engine::view::mentions::{
     artifact_at_hits, attachment_hits, attachment_marker, collect_loose_at_names, file_at_hits,
     ref_at_hits, skill_slash_hits, terminal_at_hits, token_span_overlaps,
@@ -238,6 +238,7 @@ pub enum BubblePart {
     Terminal(String),
     Artifact(String),
     Ref(RefKind, String),
+    Quote(String),
 }
 
 /// `splitInlineTokens`: `@artifact`, `@terminal`, `@file`, `/skill`, then loose `@Title`
@@ -247,6 +248,9 @@ pub fn split_inline_tokens(
     artifact_id_for_title: &dyn Fn(&str) -> String,
 ) -> Vec<BubblePart> {
     let mut toks: Vec<(usize, usize, BubblePart)> = Vec::new();
+    for (range, quote) in quote_spans(text) {
+        toks.push((range.start, range.len(), BubblePart::Quote(quote)));
+    }
     for h in artifact_at_hits(text) {
         toks.push((
             h.start,

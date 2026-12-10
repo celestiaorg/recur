@@ -28,6 +28,7 @@ use crate::roles::{
 use crate::text::{html_escape, truncate};
 use crate::turn::AgentSpec;
 use crate::turn::oneshot::{loop_commit_message, status_paths};
+use crate::view::composer::expand_quotes;
 
 /// Ends a turn's MCP registration when the turn scope ends.
 pub(crate) struct McpGuard {
@@ -290,10 +291,11 @@ impl Walk {
             .map(|w| w.definition_of_done)
             .unwrap_or_default();
 
-        let mut sys = maestro_plan_system_prompt(&self.goal);
         let planner_role = self.phase_role_id("planner");
         let goal = self.goal.clone();
-        let overlay = self.bundle_system_prompt(&planner_role, "", &goal, "");
+        let goal_text = expand_quotes(&goal);
+        let mut sys = maestro_plan_system_prompt(&goal_text);
+        let overlay = self.bundle_system_prompt(&planner_role, "", &goal_text, "");
         if !overlay.is_empty() {
             sys = overlay;
         }
@@ -489,7 +491,7 @@ impl Walk {
 
         // The first post-resume turn continues the killed session (D55).
         let (mut resume_session, resumed) = self.resumed_role(&rs.code, &model);
-        let goal = self.goal.clone();
+        let goal = expand_quotes(&self.goal).into_owned();
         let mut prompt = goal.clone();
         let mut coder_display = String::new();
         let mut sys = coder_system_prompt(&goal, &self.plan, self.plan_structured);
@@ -769,7 +771,7 @@ impl Walk {
         let _mcp = McpGuard::new(&self.eng, token);
         let (inbox, _inject) = self.h.bind_inject(&rs.code);
 
-        let goal = self.goal.clone();
+        let goal = expand_quotes(&self.goal).into_owned();
         let mut sys = reviewer_prompt_for(&self.eng.store, &self.id, &goal, &self.plan, iter);
         let reviewer_role = self.phase_role_id("reviewer");
         if !reviewer_role.is_empty() {

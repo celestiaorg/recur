@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Engine;
 use crate::bus::{EngineEvent, PrRef};
+use crate::chat_shared::display_goal;
 use crate::loops::verify::{VERIFY_STATE_FAILED, VERIFY_STATE_PASSED};
 use crate::loops::wrap_up::format_loop_elapsed;
 use crate::loops::{TurnScope, Walk};
@@ -40,7 +41,7 @@ pub fn pr_fallback_intro(goal: &str, display: &str) -> String {
     if !display.trim().is_empty() {
         return String::new();
     }
-    goal.trim().to_owned()
+    crate::view::composer::expand_quotes(goal.trim()).into_owned()
 }
 
 /// A factual PR description from the diff when the one-shot is empty.
@@ -339,7 +340,7 @@ impl Engine {
     pub fn pr_goal(&self, workspace_id: &str) -> String {
         self.store
             .workspace(workspace_id)
-            .map(|l| l.goal_label().to_owned())
+            .map(|l| display_goal(&l.goal, &l.goal_display).into_owned())
             .unwrap_or_default()
     }
 

@@ -307,6 +307,159 @@ async fn text_selects_across_messages(cx: &mut TestAppContext) {
     let copied =
         h.cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
     assert_eq!(copied.as_deref(), Some("Fix the bug\nDone.\n\nIt works."));
+    assert!(!h.has("quote-selection-hint"));
+    h.keys("secondary-l");
+    assert!(h.input().is_empty());
+}
+
+#[gpui::test]
+async fn quote_hint_follows_the_visible_transcript_selection(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, TouchPhase, point, px};
+
+    let mut h = boot(cx, Overrides::default(), ws_props(), ws_hooks());
+    h.set_messages(vec![
+        AgentMsg {
+            body: "Earlier reply.\n\n".repeat(50),
+            ts: Some(1),
+            ..Default::default()
+        },
+        AgentMsg {
+            me: true,
+            body: "Select part of this message".into(),
+            ts: Some(2),
+            ..Default::default()
+        },
+    ]);
+    let bubble = h.bounds("me:Select part of this message").expect("bubble");
+    let from = point(bubble.left() + px(12.5), bubble.center().y);
+    let to = from + point(px(55.), px(0.));
+    let modifiers = Modifiers::none();
+    h.cx.simulate_mouse_move(from, None, modifiers);
+    h.cx.simulate_mouse_down(from, MouseButton::Left, modifiers);
+    h.cx.run_until_parked();
+    h.cx.simulate_mouse_move(to, Some(MouseButton::Left), modifiers);
+    h.cx.run_until_parked();
+    h.cx.simulate_mouse_up(to, MouseButton::Left, modifiers);
+    h.cx.run_until_parked();
+
+    let hint =
+        h.cx.debug_bounds("quote-selection-hint")
+            .expect("hint after drag");
+    let scroll = h.read(|c| c.test_scroll().clone());
+    h.cx.update(|window, cx| {
+        let color: gpui::Background = recur_ui::selection::highlight(cx).into();
+        let highlight = window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| quad.background == color)
+            .expect("painted selection");
+        let selected = highlight.bounds.intersect(&highlight.content_mask.bounds);
+        let scale = window.scale_factor();
+        let hint = hint.scale(scale);
+        let gap = (hint.top() - selected.bottom()).max(selected.top() - hint.bottom());
+        assert!(
+            gap >= px(4.).scale(scale) && gap <= px(8.).scale(scale),
+            "{gap:?}"
+        );
+        assert!(hint.left() < selected.right() && selected.left() < hint.right());
+        assert_eq!(hint.intersect(&scroll.bounds().scale(scale)), hint);
+    });
+
+    h.cx.simulate_event(ScrollEvent {
+        position: to,
+        delta: ScrollDelta::Pixels(point(px(0.), px(200.))),
+        modifiers,
+        touch_phase: TouchPhase::Moved,
+        ..Default::default()
+    });
+    h.cx.run_until_parked();
+    assert!(
+        h.cx.debug_bounds("me:Select part of this message")
+            .unwrap()
+            .top()
+            >= scroll.bounds().bottom()
+    );
+    assert!(h.cx.debug_bounds("quote-selection-hint").is_none());
+}
+
+#[gpui::test]
+async fn cmd_l_appends_the_transcript_selection_to_the_draft(cx: &mut TestAppContext) {
+    let mut h = boot(cx, Overrides::default(), ws_props(), ws_hooks());
+    h.set_messages(vec![AgentMsg {
+        body: "```\nfirst\n\n  second\n```".into(),
+        ts: Some(1),
+        ..Default::default()
+    }]);
+    let draft = "Look at @docs/notes.md";
+    h.fill(draft);
+    let chips = h.read(|c| c.doc.chips.clone());
+    assert_eq!(chips.len(), 1);
+    h.keys("secondary-a");
+    assert!(!h.has("quote-selection-hint"));
+
+    let observed = Rc::new(std::cell::Cell::new(false));
+    let _observer = h.cx.update(|_, cx| {
+        let observed = observed.clone();
+        cx.observe_keystrokes(move |e, _, _| {
+            if e.keystroke.key == "l" {
+                observed.set(true);
+            }
+        })
+    });
+    h.click("md-pre-content");
+    assert!(!h.has("quote-selection-hint"));
+    h.keys("secondary-l");
+    assert_eq!(h.input(), draft);
+    assert!(!observed.get());
+
+    h.cx.simulate_keystrokes("secondary-a");
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("quote-selection-hint").is_some());
+    h.cx.update(|window, cx| window.blur(cx));
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("quote-selection-hint").is_none());
+
+    h.click("md-pre-content");
+    h.keys("secondary-a");
+    assert!(h.has("quote-selection-hint"));
+    h.click("md-pre-content");
+    assert!(!h.has("quote-selection-hint"));
+    h.keys("secondary-a");
+    h.keys("secondary-c");
+    let copied =
+        h.cx.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap());
+    assert!(copied.starts_with("first\n\n  second"), "{copied:?}");
+    h.keys("secondary-l");
+    assert!(!h.has("quote-selection-hint"));
+    assert!(h.has("chip:first…"));
+    let quote = recur_engine::view::composer::Segment::Quote(copied);
+    assert_eq!(
+        h.read(|c| c.doc.chips.clone()),
+        [chips, vec![quote]].concat()
+    );
+    assert_eq!(h.read(|c| c.doc.lines().len()), 2);
+    assert!(!observed.get());
+    let chat = h.chat();
+    assert!(h.cx.update(|window, cx| chat.read(cx).focus.is_focused(window)));
+    let wire = h.input();
+    h.keys("secondary-a secondary-c");
+    h.keys("secondary-z");
+    assert_eq!(h.input(), draft);
+    assert!(!h.has("chip:first…"));
+    h.keys("secondary-a secondary-v");
+    assert_eq!(h.input(), wire);
+    assert!(h.has("chip:first…"));
+    h.click("chip-x:1");
+    assert!(!h.has("chip:first…"));
+    h.keys("secondary-z");
+    assert_eq!(h.input(), wire);
+    h.set_messages(vec![AgentMsg {
+        me: true,
+        body: wire,
+        ts: Some(2),
+        ..Default::default()
+    }]);
+    assert!(h.has("quote-inline"));
 }
 
 #[gpui::test]

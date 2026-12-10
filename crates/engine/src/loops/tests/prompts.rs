@@ -141,6 +141,46 @@ fn loop_goal_label() {
     }
 }
 
+#[tokio::test]
+async fn transcript_quote_goal_is_decoded_once_for_labels_and_git_fallbacks() {
+    use crate::loops::open_pr::{pr_fallback_intro, pr_title};
+    use crate::prs::workspace::workspace_merge_commit_message;
+    use crate::turn::oneshot::loop_commit_message;
+    use crate::view::composer::Segment;
+    use recur_domain::{MergeMethod, SquashCommitMessage};
+
+    let t = TestEngine::new(None);
+    let literal = Segment::Quote("literal".into()).wire();
+    let goal = Segment::Quote(format!("Use {literal}\n  with context")).wire();
+    let ws = Workspace {
+        id: "quote-goal".into(),
+        goal: goal.clone(),
+        ..Workspace::default()
+    };
+    t.store.add_workspace(ws.clone()).unwrap();
+    let walk = Walk::new(&t.engine, &ws);
+    let first = format!("> Use {literal}");
+    let expanded = format!("{first}\n>   with context");
+    assert_eq!(walk.goal_label(), expanded);
+    assert_eq!(pr_title(&walk.goal_label()), first);
+    assert_eq!(pr_title(&t.engine.pr_goal(&ws.id)), first);
+    assert_eq!(pr_fallback_intro(&goal, ""), expanded);
+    assert!(pr_fallback_intro(&goal, "A prompt action").is_empty());
+    assert_eq!(loop_commit_message("", &walk.goal_label(), &[]), first);
+    assert_eq!(
+        workspace_merge_commit_message(
+            &ws,
+            "main",
+            &MergeMethod::Squash,
+            &[],
+            &SquashCommitMessage::Title,
+            ("", ""),
+        ),
+        first
+    );
+    t.close().await;
+}
+
 const GOAL_DISPLAY_PACK: &str = r#"
 [bundle]
 name = "Test Loops"

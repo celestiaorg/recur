@@ -540,6 +540,24 @@ async fn reengage_keeps_prompt_action_goal_display() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn loop_engage_passes_the_full_transcript_quote_to_the_planner() {
+    let runner = CaptureScript::new(|_| maestro_fixture("plan-quote", "OK."));
+    let t = TestEngine::new(Some(runner.provider()));
+    let (ws, _repo) = scratch(&t, "scratch").await;
+    let wire = crate::view::composer::Segment::Quote("first\n  @notes.md".into()).wire();
+    send(&t, &ws, "PA", &wire, "").await;
+    wait_for(Duration::from_secs(10), "the planner turn", || {
+        !runner.with_role(AgentRole::Maestro).is_empty()
+    })
+    .await;
+    let planner = runner.with_role(AgentRole::Maestro).remove(0);
+    assert_eq!(planner.prompt, "> first\n>   @notes.md");
+    assert!(planner.system_prompt.contains("> first\n>   @notes.md"));
+    assert_eq!(t.engine.session_chat_items(&ws, "PA").await[0].text, wire);
+    t.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn apply_goal_images_sets_planner_spec() {
     let runner = CaptureScript::new(|_| maestro_fixture("plan-img", "OK."));
     let t = TestEngine::new(Some(runner.provider()));

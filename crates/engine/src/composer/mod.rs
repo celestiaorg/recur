@@ -171,10 +171,10 @@ impl Engine {
             self.terminals.as_deref(),
         );
         let out = self.attach_ref_mentions(&text, &out).await;
-        if res.display.is_empty() && out != raw {
+        res.prompt = crate::view::composer::expand_quotes(&out).into_owned();
+        if res.display.is_empty() && res.prompt != raw {
             res.display = raw;
         }
-        res.prompt = out;
         Ok(res)
     }
 

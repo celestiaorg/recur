@@ -546,7 +546,11 @@ impl Engine {
                     return Err(ERR_LOOP_OWNER_GONE.into());
                 }
             } else {
-                self.ensure_maestro_agent_with_status(&rec.id, rec.goal_label(), "idle");
+                self.ensure_maestro_agent_with_status(
+                    &rec.id,
+                    &crate::chat_shared::display_goal(&rec.goal, &rec.goal_display),
+                    "idle",
+                );
             }
             life = Some(g);
         }

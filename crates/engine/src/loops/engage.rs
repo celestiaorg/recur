@@ -12,6 +12,7 @@ use crate::codes::{MAESTRO_AGENT_CODE, is_pair_chat_code, loop_owner_code};
 use crate::loop_registry::LOOP_MAP_SEP;
 use crate::session_config::AgentConfig;
 use crate::turn::mirror::SessionMirror;
+use crate::view::composer::expand_quotes;
 
 impl Engine {
     /// One Loop-mode send on tab `code`: engages this tab's walk on the first
@@ -200,13 +201,19 @@ impl Engine {
                 s
             }
         };
+        let expanded = expand_quotes(text);
+        let display = if display_text.is_empty() && expanded != text {
+            text
+        } else {
+            display_text
+        };
         SessionMirror::new(
             std::sync::Arc::clone(&self.store),
             &sess.id,
             "",
             &sess.provider,
         )
-        .record_user("", text, display_text, imgs);
+        .record_user("", &expanded, display, imgs);
     }
 
     /// Begins this chat's graph walk: beside a live sibling as a second

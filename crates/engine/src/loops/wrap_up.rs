@@ -180,7 +180,7 @@ impl Engine {
     /// The wrap-up prompt: the whole run, not one Coder turn.
     pub(crate) fn wrap_up_prompt(&self, h: &LoopHandle, w: &WrapUpInputs) -> String {
         let mut b = String::from("Task:\n");
-        b.push_str(w.goal.trim());
+        b.push_str(&crate::view::composer::expand_quotes(w.goal.trim()));
         b.push('\n');
         if let Some(ws) = self.store.workspace(&w.id)
             && let Some(p) = &ws.plan

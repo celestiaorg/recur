@@ -101,6 +101,49 @@ async fn send_workspace_message_runs_a_coding_turn() {
 }
 
 #[tokio::test]
+async fn transcript_quote_sends_full_text_and_retries_with_the_same_quote() {
+    use crate::view::composer::{HydrateOpts, Segment, hydrate_composer, serialize_composer};
+
+    let c = capture_same("quote", "OK.");
+    let fx = Fx::new(Some(c.provider()));
+    let ws = fx.workspace("scratch").await;
+    std::fs::write(
+        std::path::Path::new(&ws.worktree_path).join("notes.md"),
+        "file contents",
+    )
+    .unwrap();
+    let literal = Segment::Quote("a literal marker in the selection".into()).wire();
+    let quote = Segment::Quote(format!(
+        "first\n\n  @notes.md /review @workspace:foo ⟦attachment:example⟧\n```\n{literal}"
+    ));
+    let lines = vec![vec![Segment::Text("Consider this".into())], vec![quote]];
+    let wire = serialize_composer(&lines);
+    assert_eq!(hydrate_composer(&wire, &[], &HydrateOpts::default()), lines);
+
+    fx.send(&ws.id, "", &wire, "").await;
+    let expected = format!(
+        "Consider this\n\n> first\n>\n>   @notes.md /review @workspace:foo ⟦attachment:example⟧\n> ```\n> {literal}"
+    );
+    assert_eq!(coder_turns(&c)[0].prompt, expected);
+    assert_eq!(fx.items(&ws.id, "").await[0].text, wire);
+
+    fx.eng()
+        .send_workspace_message(
+            &ws.id,
+            "",
+            "",
+            "",
+            None,
+            &[],
+            CHAT_MODE_AGENT,
+            crate::codes::CHAT_RETRY_DISPLAY_SENTINEL,
+        )
+        .await;
+    assert_eq!(coder_turns(&c)[1].prompt, expected);
+    fx.te.close().await;
+}
+
+#[tokio::test]
 async fn first_workspace_session_nudges_all_three_renames() {
     let c = capture("nudge", "OK.");
     let fx = Fx::new(Some(c.provider()));

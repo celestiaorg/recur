@@ -371,10 +371,7 @@ impl Walk {
 
     /// The short UI string for this walk's goal.
     pub(crate) fn goal_label(&self) -> String {
-        match self.goal_display.trim() {
-            "" => self.goal.clone(),
-            s => s.to_owned(),
-        }
+        crate::chat_shared::display_goal(&self.goal, &self.goal_display).into_owned()
     }
 
     /// The inputs of the Maestro wrap-up once the walk returned.

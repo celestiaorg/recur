@@ -1,7 +1,7 @@
 //! Chat modes: the dock's mode list (labels,
 //! hints, icons, tints), mode cycling, each mode's Settings default model,
 //! the picker rule after a mode switch, and the create/setup predicates the
-//! composer reads. The workspace run and Remove predicates live in
+//! composer reads, and whether a workflow owns the worktree. The Remove predicates live in
 //! `recur_view_core::modes`.
 
 use recur_agent::catalog::FlagDimension;
@@ -293,6 +293,25 @@ pub fn picker_after_mode_change(
         model: model.to_owned(),
         flags: flags.clone(),
     }
+}
+
+/// Workflow states in which the autopilot is at work.
+pub const RUN_ACTIVE: [&str; 5] = ["queued", "planning", "coding", "reviewing", "verifying"];
+/// Paused phases where the walker is idle and the human may commit or merge.
+pub const RUN_SETTLED_PAUSE: [&str; 4] = ["idle", "artifact", "phase missing", "loop refs missing"];
+
+/// The autopilot currently owns the worktree, plus a live paused/escalated goroutine that will
+/// resume editing. Walker-idle pauses are settled: the human can commit/merge.
+pub fn ws_run_active(w: Option<&Workspace>) -> bool {
+    let Some(w) = w else { return false };
+    let state = w.state.as_str();
+    if state.is_empty() {
+        return false;
+    }
+    if RUN_ACTIVE.contains(&state) || state == "escalated" {
+        return true;
+    }
+    state == "paused" && !RUN_SETTLED_PAUSE.contains(&w.phase.as_str())
 }
 
 /// The chat's bouncing status while the worktree is set up or a loop slot

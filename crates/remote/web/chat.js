@@ -23,6 +23,13 @@ const COMPLETE_DELAY = 200;
 const DRAFTS = "recur.drafts";
 const QUEUED = "recur.queued";
 const MAX_DRAFTS = 50;
+/** The titlebar's git actions: the agent does those that are prompt actions, the host the rest. */
+const GIT = {
+  commit: "git-commit", update: "arrow-up", push: "upload", merge: "git-merge", "open-pr": "git-pull-request",
+  "pull-pr": "arrow-up", "push-pr": "upload", "force-push-pr": "upload",
+};
+const AGENT_GIT = ["commit", "open-pr"];
+const CONFIRM_GIT = ["merge", "force-push-pr"];
 
 // By `<workspace>/<code>`, so they survive a look at another screen and a reload. Queued messages
 // (`{text, id, client}`) wait for the host and for the chat's turn to end, then go in order. Once
@@ -827,9 +834,14 @@ class Chat {
   }
 
   /** The workspace: where it is, its chats, findings and plan, and what may be done. */
-  sheet() {
+  async sheet() {
+    if (!this.info || this.opening) return;
+    // Asked when the sheet opens, so the transcript never waits on git.
+    this.opening = true;
+    const offered = this.closed ? [] : await app.call("phone.git_actions", { workspace_id: this.ws }).catch(() => []);
+    this.opening = false;
     const w = app.workspace(this.ws) || this.info;
-    if (!w || !this.info) return;
+    if (!w || this.gone) return;
     const { info } = this;
     const project = app.project(info.project);
     const where = app.sandbox(this.ws)?.name || app.machine(this.listed?.place)?.name;
@@ -838,6 +850,10 @@ class Chat {
       await box.close();
       this.openTab(code);
     };
+    const git = offered.map(({ action, label }) => {
+      const run = () => this.git(action, label);
+      return [GIT[action], label, CONFIRM_GIT.includes(action) ? () => menu(`${label}?`, [[GIT[action], label, run]]) : run];
+    });
     box = actions({ ...w, ...info, pr: info.pr || w.pr }, h("div.about", null,
       h("p.in", null, project && h("span", null, project.name), h("span.branch", null, visible(info.branch)),
         !info.main && info.base && [icon("chevron-right"), h("span.branch.plain", null, visible(info.base))]),
@@ -852,7 +868,20 @@ class Chat {
         }, icon("x")))),
       !this.closed && h("button", { onclick: () => box.close().then(() => this.newChat()) }, icon("plus"), h("span", null, "New chat"))),
       info.plan && [h("h3", null, "Plan"), info.plan.summary && h("p.plan-sum", null, info.plan.summary), planSteps(info.plan.steps)],
-      info.findings?.length > 0 && [h("h3", null, plural(info.findings.length, "finding")), findings(info.findings)]));
+      info.findings?.length > 0 && [h("h3", null, plural(info.findings.length, "finding")), findings(info.findings)]), git);
+  }
+
+  async git(action, label) {
+    if (AGENT_GIT.includes(action)) return this.deliver({ text: `/${action}` });
+    toast(`${label}…`);
+    try {
+      const out = await app.call("phone.git", { workspace_id: this.ws, action });
+      toast(out.note, out.failed);
+      if (out.then) this.deliver({ text: out.then });
+    } catch (e) {
+      toast(e.message, true);
+    }
+    if (!this.gone) this.loadInfo();
   }
 
   // ---- composer ----

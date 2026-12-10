@@ -304,7 +304,7 @@ function moveItem(w) {
 }
 
 /** What a phone may do with a workspace. */
-export function actions(w, head, more) {
+export function actions(w, head, more, git = []) {
   const brief = app.brief(w.id);
   // Read from its last save: nothing there can be changed now.
   const away = Boolean(app.away(w) || w.gone);
@@ -323,6 +323,7 @@ export function actions(w, head, more) {
   return menu(w.main ? "Working copy" : w.title, [
     !more && ["message-code", "Open workspace", () => go(path("ws", w.id))],
     ["file-diff", "Changes", () => go(path("changes", w.id)), counts(w.diff)],
+    ...git,
     w.pr && [prIcon(w.pr.life), `View PR #${w.pr.number}`, () => go(path("pr", w.pr.id)), checkIcon(w.pr.checks)],
     brief && (unread
       ? ["check", "Mark as read", async () => {

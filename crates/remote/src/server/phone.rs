@@ -3,7 +3,8 @@
 //! that take only what a phone may choose. Of a model's flags that is its effort, from the values
 //! the host's catalog offers. A phone cannot pass attachments, display text or a fresh session,
 //! and cannot start Autopilot. On a pull request it may approve, comment in the conversation,
-//! and merge the way the project's settings say.
+//! and merge the way the project's settings say. On a workspace it may run the git actions the
+//! desktop's titlebar offers it then, the same way.
 
 mod changes;
 mod steps;
@@ -13,10 +14,14 @@ use std::time::Duration;
 
 use recur_agent_tools::display::permission_tools::permission_tool_label;
 use recur_domain::{
-    Agent, CHAT_MODE_AGENT, ChatItem, Check, Finding, Flags, Plan, Pr, PrSource, Project,
-    Workspace, WorkspaceBrief, WorkspaceChatTab, WorkspaceStart, normalize_chat_mode,
+    Agent, CHAT_MODE_AGENT, ChatItem, Check, Finding, Flags, Plan, Pr, PrSource, Project, Settings,
+    UPDATE_WORKSPACE_AUTOSTASH, UPDATE_WORKSPACE_CONFLICT, UPDATE_WORKSPACE_NOOP,
+    UpdateWorkspaceResult, Workspace, WorkspaceBrief, WorkspaceChatTab, WorkspaceLandState,
+    WorkspaceStart, effective_merge_method, effective_update_base_method, normalize_chat_mode,
 };
-use recur_engine::view::modes::{CatalogModel, chat_has_started, resolved_default_for_mode};
+use recur_engine::view::modes::{
+    CatalogModel, chat_has_started, resolved_default_for_mode, ws_run_active,
+};
 use recur_engine::view::pr_merge_action::{MergeActionKind, pr_merge_action};
 use recur_engine::view::prompts::{
     PromptTabPick, PromptTabQuery, parse_committed_prompt_line, pick_prompt_tab, prompt_enabled,
@@ -48,6 +53,8 @@ pub const METHODS: &[&str] = &[
     "phone.complete",
     "phone.create",
     "phone.diff",
+    "phone.git",
+    "phone.git_actions",
     "phone.home",
     "phone.inbox",
     MARKDOWN,
@@ -134,6 +141,14 @@ pub(super) async fn run(hub: &Hub, device: &str, method: &str, mut args: Args) -
             Ok(Value::Null)
         }
         "phone.workspace" => workspace(s, args.str("workspace_id")).await,
+        "phone.git" => git(s, args.str("workspace_id"), args.str("action")).await,
+        "phone.git_actions" => {
+            let (.., offered) = git_state(s, args.str("workspace_id")).await?;
+            Ok(offered
+                .into_iter()
+                .map(|(action, label)| json!({ "action": action, "label": label }))
+                .collect())
+        }
         "phone.chat" => {
             let before: Option<usize> = args.take("before")?;
             let from: Option<usize> = args.take("from")?;
@@ -629,13 +644,14 @@ async fn inbox(s: &Services) -> Result<Value> {
 }
 
 fn busy(agents: &[Agent], code: &str) -> bool {
-    agents.iter().any(|a| {
-        a.code == code
-            && matches!(
-                a.status.as_str(),
-                "working" | "directing" | "planning" | "replanning"
-            )
-    })
+    agents.iter().any(|a| a.code == code && working(a))
+}
+
+fn working(a: &Agent) -> bool {
+    matches!(
+        a.status.as_str(),
+        "working" | "directing" | "planning" | "replanning"
+    )
 }
 
 /// The worktree is still being made; the first message waits for it.
@@ -680,6 +696,230 @@ async fn workspace(s: &Services, id: &str) -> Result<Value> {
         out
     })
     .await
+}
+
+/// The git actions the desktop's titlebar offers for the workspace now (`LandView`), with their
+/// labels, in its order.
+fn git_actions(
+    w: &Workspace,
+    land: &WorkspaceLandState,
+    prs: &[Pr],
+    project: &Project,
+    settings: &Settings,
+) -> Vec<(&'static str, String)> {
+    let blocked = setting_up(w) || create_failed(w);
+    let settled = |p: &Pr| matches!(lifecycle(p), "merged" | "closed");
+    let state = w.state.as_str();
+    let hand = !w.is_main
+        && w.host_pr_id.trim().is_empty()
+        && state != "merged"
+        && state != "pr_open"
+        && !ws_run_active(Some(w));
+    let on = (hand || w.is_main) && !blocked;
+    let github = project.pr_on_github;
+    let pr = pr_of(prs, &w.id).filter(|p| p.source == PrSource::GitHub);
+    let pr_open = pr.is_some_and(|p| !settled(p))
+        || (land.pr_source == "gh" && !land.pr_id.is_empty() && !pr.is_some_and(settled));
+    let number = pr.map_or(land.pr_number, |p| p.number);
+    let remote = !land.remote.is_empty();
+    let commit = on && land.dirty && !land.unmerged;
+    let update = if w.is_main {
+        on && remote && (land.behind_base > 0 || land.unmerged)
+    } else {
+        on && !commit && (land.behind_base > 0 || land.unmerged)
+    };
+    let push =
+        on && w.is_main && remote && land.ahead_base > 0 && land.behind_base == 0 && !land.unmerged;
+    let merge = on
+        && hand
+        && !commit
+        && !update
+        && land.ahead_base > 0
+        && !pr_open
+        && !(github && remote && land.require_pr);
+    let open_pr = github
+        && !pr_open
+        && !pr.is_some_and(|p| lifecycle(p) == "merged")
+        && !w.is_main
+        && !blocked
+        && state != "merged"
+        && !ws_run_active(Some(w))
+        && (hand || pr_of(prs, &w.id).is_some() || !land.pr_id.is_empty());
+    let clean = hand && on && github && pr_open && !land.dirty && !land.unmerged;
+    let (ahead, behind) = (land.ahead_remote, land.behind_remote);
+    let base = match w.base_branch.trim() {
+        "" => "main",
+        b => ["origin/", "upstream/"]
+            .iter()
+            .find_map(|p| b.strip_prefix(p).filter(|r| !r.is_empty()))
+            .unwrap_or(b),
+    };
+    let merge_with = effective_merge_method(project, settings);
+    let update_with = effective_update_base_method(project, settings);
+    let update_label = match (update_with.as_str() == "rebase", w.is_main) {
+        (true, true) => format!("Rebase onto {}", or_remote(&land.base)),
+        (true, false) => format!("Rebase onto {base}"),
+        (false, true) => format!("Update from {}", or_remote(&land.base)),
+        (false, false) => format!("Update with {base}"),
+    };
+    let into = if remote && !land.base.is_empty() {
+        format!("{} to {}", merge_with.label(), land.base)
+    } else {
+        format!("{} into {base}", merge_with.label())
+    };
+    let pr_label = |verb: &str| format!("{verb} {}", pr_name(number));
+    [
+        (commit, "commit", "Commit".to_string()),
+        (update, "update", update_label),
+        (push, "push", format!("Push to {}", or_remote(&land.remote))),
+        (merge, "merge", into),
+        (open_pr, "open-pr", "Open PR".to_string()),
+        (clean && behind > 0, "pull-pr", pr_label("Pull from")),
+        (
+            clean && ahead > 0 && behind == 0,
+            "push-pr",
+            pr_label("Push to"),
+        ),
+        (
+            clean && ahead > 0 && behind > 0,
+            "force-push-pr",
+            pr_label("Force push to"),
+        ),
+    ]
+    .into_iter()
+    .filter(|(show, ..)| *show)
+    .map(|(_, action, label)| (action, label))
+    .collect()
+}
+
+fn pr_name(number: i64) -> String {
+    match number {
+        0 => "the PR".into(),
+        n => format!("PR #{n}"),
+    }
+}
+
+fn or_remote(s: &str) -> &str {
+    if s.is_empty() { "remote" } else { s }
+}
+
+/// Runs one of `git_actions` that needs no agent, if the workspace offers it now. Says what
+/// happened, and `then` is a prompt action for the chat when a person or an agent must go on.
+async fn git(s: &Services, id: &str, action: &str) -> Result<Value> {
+    let (w, land, project, settings, working, offered) = git_state(s, id).await?;
+    if working {
+        return Err(CallError::new(
+            ErrorCode::Denied,
+            "wait until the agent finishes",
+        ));
+    }
+    let Some((_, label)) = offered.into_iter().find(|(a, _)| *a == action) else {
+        return Err(CallError::new(
+            ErrorCode::Denied,
+            "this is not offered for the workspace now",
+        ));
+    };
+    let merge_with = effective_merge_method(&project, &settings);
+    let update_with = effective_update_base_method(&project, &settings);
+    let said = |note: String| json!({ "note": note });
+    match action {
+        "update" | "pull-pr" => {
+            let res = match action {
+                "pull-pr" => s.workspaces.pull_workspace_pr(id).await?,
+                _ if w.is_main => {
+                    s.workspaces
+                        .update_working_copy_from_remote(id, update_with.as_str())
+                        .await?
+                }
+                _ => {
+                    s.workspaces
+                        .update_workspace_with_base(id, update_with.as_str())
+                        .await?
+                }
+            };
+            let done = match action {
+                "pull-pr" => format!("Pulled from {}", pr_name(land.pr_number)),
+                _ => "Updated".into(),
+            };
+            Ok(updated(&res, done))
+        }
+        "merge" => match s.workspaces.merge_workspace(id, merge_with.as_str()).await {
+            Ok(_) => Ok(said(label)),
+            Err(e) => Ok(json!({
+                "note": format!("Could not merge: {}", e.message),
+                "failed": true,
+                "then": format!("/fix-merge {}", e.message),
+            })),
+        },
+        "push" => {
+            s.workspaces.push_working_copy(id).await?;
+            Ok(said(format!("Pushed to {}", or_remote(&land.remote))))
+        }
+        "push-pr" | "force-push-pr" => {
+            let force = action == "force-push-pr";
+            s.workspaces.open_workspace_pr(id, force).await?;
+            let verb = if force { "Force-pushed" } else { "Pushed" };
+            Ok(said(format!("{verb} to {}", pr_name(land.pr_number))))
+        }
+        _ => Err(bad("the agent does this: send its prompt action")),
+    }
+}
+
+type GitState = (
+    Workspace,
+    WorkspaceLandState,
+    Project,
+    Settings,
+    bool,
+    Vec<(&'static str, String)>,
+);
+
+/// The workspace, its git state, project and settings, whether an agent works in it, and the
+/// `git_actions` it offers now: none while an agent works.
+async fn git_state(s: &Services, id: &str) -> Result<GitState> {
+    let (w, land, prs, agents, settings) = tokio::try_join!(
+        s.workspaces.get_workspace(id),
+        s.workspaces.workspace_land_state(id),
+        s.prs.list_prs(),
+        s.agents.list_loop_agents(id),
+        s.settings.get_settings(),
+    )?;
+    // Without the project, the Settings defaults decide, as on the desktop.
+    let project = s
+        .projects
+        .get_project(&w.project_id)
+        .await
+        .unwrap_or_default();
+    let working = agents.iter().any(working);
+    let offered = if working {
+        Vec::new()
+    } else {
+        git_actions(&w, &land, &prs, &project, &settings)
+    };
+    Ok((w, land, project, settings, working, offered))
+}
+
+fn updated(res: &UpdateWorkspaceResult, done: String) -> Value {
+    match res.status.as_str() {
+        UPDATE_WORKSPACE_CONFLICT => json!({
+            "note": "Conflicts: the agent resolves them",
+            "then": "/update",
+        }),
+        UPDATE_WORKSPACE_AUTOSTASH => json!({
+            "note": "Updated, but uncommitted edits could not be reapplied: they are in git stash",
+            "failed": true,
+        }),
+        UPDATE_WORKSPACE_NOOP => json!({ "note": "Already up to date" }),
+        _ if res.pushed_pr != 0 => {
+            let verb = if res.force_pushed {
+                "force-pushed"
+            } else {
+                "pushed"
+            };
+            json!({ "note": format!("{done}, and {verb} to PR #{}", res.pushed_pr) })
+        }
+        _ => json!({ "note": done }),
+    }
 }
 
 fn finding_json(f: &Finding) -> Value {

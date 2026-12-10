@@ -10,7 +10,8 @@ use hyper::{HeaderMap, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use parking_lot::Mutex;
 use recur_domain::{
-    ChatItem, DiffLine, FileDiff, FileDiffResult, Project, Workspace, WorkspaceChatTab,
+    ChatItem, DiffLine, FileDiff, FileDiffResult, MergeMethod, Project, Settings, Workspace,
+    WorkspaceChatTab, WorkspaceLandState,
 };
 use recur_remote::{DeviceKind, METHODS, PHONE_METHODS, Scope};
 use recur_services::api::WorkspaceChatSelection;
@@ -917,4 +918,98 @@ async fn push_subscriptions_are_checked_on_the_host() {
     }
     let f = raw.call(6, "phone.push_unsubscribe", json!({})).await;
     assert!(f["error"].is_null());
+}
+
+#[tokio::test]
+async fn git_actions_are_the_desktops_and_only_those_run() {
+    let land = Arc::new(Mutex::new(WorkspaceLandState {
+        dirty: true,
+        ..Default::default()
+    }));
+    let state = Arc::new(Mutex::new(String::new()));
+    let merged = Sent::default();
+    let (l, m, st) = (Arc::clone(&land), Arc::clone(&merged), Arc::clone(&state));
+    let fake = Overrides::default()
+        .get_workspace(move |_, id| {
+            Ok(Workspace {
+                id,
+                project_id: "storefront".into(),
+                worktree_path: "/tmp/w".into(),
+                base_branch: "origin/main".into(),
+                state: st.lock().as_str().into(),
+                ..Default::default()
+            })
+        })
+        .get_project(|_, id| {
+            Ok(Project {
+                id,
+                pr_on_github: true,
+                ..Default::default()
+            })
+        })
+        .get_settings(|_, ()| {
+            Ok(Settings {
+                default_merge_method: MergeMethod::Squash,
+                ..Default::default()
+            })
+        })
+        .workspace_land_state(move |_, _| Ok(l.lock().clone()))
+        .merge_workspace(move |_, (id, method)| {
+            m.lock().push(json!([id, method]));
+            Ok(Workspace::default())
+        });
+    let host = Host::start(Fake::fresh(fake).services()).await;
+    let mut raw = phone(&host).await;
+    let ws = json!({ "workspace_id": "W-1" });
+    let f = raw.call(1, "phone.git_actions", ws.clone()).await;
+    assert_eq!(
+        f["ok"],
+        json!([
+            { "action": "commit", "label": "Commit" },
+            { "action": "open-pr", "label": "Open PR" },
+        ])
+    );
+
+    let run = |action: &str| json!({ "workspace_id": "W-1", "action": action });
+    let f = raw.call(2, "phone.git", run("merge")).await;
+    assert_eq!(f["error"]["code"], "denied", "{f}");
+    let f = raw.call(3, "phone.git", run("commit")).await;
+    assert_eq!(f["error"]["code"], "badArgs", "{f}");
+
+    *land.lock() = WorkspaceLandState {
+        ahead_base: 2,
+        ..Default::default()
+    };
+    let f = raw.call(4, "phone.git_actions", ws.clone()).await;
+    assert_eq!(
+        f["ok"],
+        json!([
+            { "action": "merge", "label": "Squash and merge into main" },
+            { "action": "open-pr", "label": "Open PR" },
+        ])
+    );
+    let f = raw.call(5, "phone.git", run("merge")).await;
+    assert_eq!(f["ok"]["note"], "Squash and merge into main", "{f}");
+    assert_eq!(*merged.lock(), [json!(["W-1", "squash"])]);
+
+    // An open PR the person drives may be pushed to; not one the workflow owns.
+    *land.lock() = WorkspaceLandState {
+        pr_source: "gh".into(),
+        pr_id: "pr-9".into(),
+        pr_number: 9,
+        ahead_remote: 1,
+        ..Default::default()
+    };
+    let f = raw.call(6, "phone.git_actions", ws.clone()).await;
+    assert_eq!(
+        f["ok"],
+        json!([{ "action": "push-pr", "label": "Push to PR #9" }])
+    );
+    for (id, owned) in [(7, "pr_open"), (8, "escalated")] {
+        *state.lock() = owned.into();
+        let f = raw.call(id, "phone.git_actions", ws.clone()).await;
+        assert_eq!(f["ok"], json!([]), "{owned}");
+        let f = raw.call(id + 10, "phone.git", run("push-pr")).await;
+        assert_eq!(f["error"]["code"], "denied", "{owned}: {f}");
+    }
 }

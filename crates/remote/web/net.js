@@ -114,8 +114,11 @@ export class Host extends EventTarget {
       this.set("offline", "This page could not load what it needs to reach the host.");
       return this.retry();
     }
-    this.socket?.close();
+    // Replaced first: link.js's Socket calls `onclose` inside `close()`, and the old one's must not
+    // count as the connection's.
+    const old = this.socket;
     this.socket = ws;
+    old?.close();
     this.heard = Date.now();
     this.parts = new Map();
     this.blocks = new Map();

@@ -89,6 +89,8 @@ const WAKES: &[&str] = &[
     "workspaces.merge_workspace",
     "workspaces.open_workspace_pr",
     "workspaces.pull_workspace_pr",
+    "workspaces.remember_workspace_chat_selection",
+    "workspaces.remember_workspace_chat_simplify",
     "workspaces.remove_workspace",
     "workspaces.reset_workspace_chat",
     "workspaces.restart_loop",

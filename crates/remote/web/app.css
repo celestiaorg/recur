@@ -209,6 +209,8 @@ button.primary:disabled { background: var(--pane-2); border-color: var(--line); 
 .pick-group { padding: 14px var(--pad) 6px; }
 .menu button > .icon:last-child:not(:first-child) { color: var(--amber-t); }
 .pick.mode, .pick.effort { flex: none; }
+.pick.simplify { flex: none; }
+.pick.simplify[aria-pressed="true"] { background: var(--pane-2); color: var(--text); }
 .pick.mode .face { font-size: 0; gap: 0; }
 .picks { display: flex; align-items: center; min-width: 0; flex: 1; }
 .seg { display: flex; overflow-x: auto; scrollbar-width: none; position: sticky; top: 0; z-index: 2; background: var(--rail); border-bottom: 1px solid var(--line); }

@@ -38,7 +38,7 @@ const ICONS: &[(&str, &str)] = icons! {
     "app/align-left" "app/arrow-right-left" "app/bot" "app/box" "app/check" "app/chevron-down" "app/chevron-left"
     "app/chevron-right" "app/chevrons-right" "app/chevrons-up-down" "app/circle-check"
     "app/circle-dot" "app/circle-slash" "app/copy" "app/ellipsis" "app/eye" "app/file"
-    "app/file-diff" "app/git-branch" "app/git-compare" "app/git-merge" "app/git-merge-queued"
+    "app/feather" "app/file-diff" "app/git-branch" "app/git-compare" "app/git-merge" "app/git-merge-queued"
     "app/git-pull-request" "app/git-pull-request-closed" "app/git-pull-request-draft"
     "app/github" "app/globe" "app/grid" "app/hard-drive" "app/hat-glasses" "app/house"
     "app/inbox" "app/inbox-empty" "app/layout-list" "app/lightbulb" "app/list-todo" "app/loader"

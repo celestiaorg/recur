@@ -237,6 +237,10 @@ try {
   });
   await at(".pick.model").click();
   await sheet.locator(".menu button").nth(1).click();
+  const simplify = at(".composer").getByRole("button", { name: "Simplify" });
+  await expect(simplify).toHaveAttribute("aria-pressed", "true");
+  await simplify.click();
+  await expect(simplify).toHaveAttribute("aria-pressed", "false");
   // Steering while a turn streams, queueing one for after it, and stopping.
   await cmd("hold", { on: true });
   await message.fill("Is the tree clean?");
@@ -261,6 +265,7 @@ try {
   assert.equal(sent[0].mode, "ask");
   assert.notEqual(sent[0].model, sent[1].model);
   assert.deepEqual([sent[1].mode, sent[1].flags], ["", { effort: "high" }]);
+  assert.deepEqual(await calls("remember_workspace_chat_selection"), [{ ws: "LOOP-2231", code: "PA", mode: "ask", on: false }]);
 
   await cmd("busy", { ws: "LOOP-2231", code: "PA", on: true });
   await at(".composer").getByRole("button", { name: "Stop", exact: true }).click();

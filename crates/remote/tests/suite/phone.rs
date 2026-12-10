@@ -429,6 +429,55 @@ async fn a_phone_chooses_only_what_the_catalog_offers() {
 }
 
 #[tokio::test]
+async fn simplify_is_remembered_through_what_makes_the_session() {
+    let sent = Sent::default();
+    let (a, b) = (Arc::clone(&sent), Arc::clone(&sent));
+    let overrides = recording(&sent)
+        .remember_workspace_chat_selection(move |_, (ws, code, model, flags, mode, simplify)| {
+            a.lock()
+                .push(json!(["selection", ws, code, model, flags, mode, simplify]));
+            Ok(())
+        })
+        .remember_workspace_chat_simplify(move |_, (ws, code, on)| {
+            b.lock().push(json!(["simplify", ws, code, on]));
+            Ok(())
+        });
+    let host = Host::start(Fake::fresh(overrides).services()).await;
+    let mut raw = phone(&host).await;
+    for (id, code) in [(1, "PA"), (2, "MA")] {
+        let args =
+            json!({ "workspace_id": "LOOP-2231", "code": code, "text": "go", "simplify": false });
+        let f = raw.call(id, "phone.send", args).await;
+        assert!(f["error"].is_null(), "{f}");
+    }
+    let sent = sent.lock();
+    assert_eq!(
+        sent[0],
+        json!(["selection", "LOOP-2231", "PA", "claude-code/opus", { "effort": "high" }, "plan", false])
+    );
+    assert_eq!(sent[2], json!(["simplify", "LOOP-2231", "MA", false]));
+}
+
+#[tokio::test]
+async fn simplify_on_a_new_pair_chat_names_a_mode() {
+    let sent = Sent::default();
+    let a = Arc::clone(&sent);
+    // As the engine: a new pair chat has no model and no mode yet.
+    let overrides = recording(&sent)
+        .workspace_chat_selection(|_, _| Ok(WorkspaceChatSelection::default()))
+        .remember_workspace_chat_selection(move |_, (_, _, model, _, mode, simplify)| {
+            a.lock().push(json!(["selection", model, mode, simplify]));
+            Ok(())
+        });
+    let host = Host::start(Fake::fresh(overrides).services()).await;
+    let mut raw = phone(&host).await;
+    let args = json!({ "workspace_id": "LOOP-2231", "code": "PA", "text": "go", "simplify": true });
+    let f = raw.call(1, "phone.send", args).await;
+    assert!(f["error"].is_null(), "{f}");
+    assert_eq!(sent.lock()[0], json!(["selection", "", "agent", true]));
+}
+
+#[tokio::test]
 async fn a_diff_is_of_a_changed_file_and_nothing_else() {
     let overrides = Overrides::default()
         .diff_vs_base(|_, _| {

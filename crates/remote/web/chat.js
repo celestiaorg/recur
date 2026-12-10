@@ -846,7 +846,12 @@ class Chat {
     };
     const machine = this.listed?.place || "";
     const els = choices({ mode: mine.mode, model: mine.model, effort: mine.effort, machine, fixed: this.walks, set });
-    if (els) this.picks.replaceChildren(...els);
+    const on = mine.simplify ?? app.models.get(machine)?.simplify ?? true;
+    els.push(h("button.pick.simplify", {
+      "aria-label": "Simplify", "aria-pressed": String(on), title: on ? "Simplify is on" : "Simplify is off",
+      onclick: () => set({ simplify: !on }),
+    }, h("span.face", null, icon("feather"))));
+    this.picks.replaceChildren(...els);
     if (!app.models.has(machine) && app.online() && !this.asking) {
       this.asking = true;
       await app.loadModels(machine).catch(() => {});
@@ -911,7 +916,9 @@ class Chat {
     const { text } = message;
     const entry = { text, after: this.total };
     const key = this.key;
-    const chosen = this.walks ? undefined : picks.get(key);
+    const all = picks.get(key);
+    // A workflow's chat takes only Simplify from the phone.
+    const chosen = this.walks && all ? { simplify: all.simplify } : all;
     // The host keeps it as the chat's own from here on.
     picks.delete(key);
     if (chosen) this.pick = { ...this.pick, ...chosen };

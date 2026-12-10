@@ -729,6 +729,13 @@ fn overrides(
                 Ok(())
             }
         })
+        .remember_workspace_chat_selection({
+            let log = log.clone();
+            move |_, (ws, code, _, _, mode, on): (String, String, String, BTreeMap<String, String>, String, Option<bool>)| {
+                log("remember_workspace_chat_selection", json!({ "ws": ws, "code": code, "mode": mode, "on": on }));
+                Ok(())
+            }
+        })
         .cancel_workspace_message({
             let (st, log) = (at(st), log.clone());
             let services = services.clone();

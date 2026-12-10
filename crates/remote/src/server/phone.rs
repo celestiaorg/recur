@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use recur_agent_tools::display::permission_tools::permission_tool_label;
 use recur_domain::{
-    Agent, ChatItem, Check, Finding, Flags, Plan, Pr, PrSource, Project, Workspace, WorkspaceBrief,
-    WorkspaceChatTab, WorkspaceStart,
+    Agent, CHAT_MODE_AGENT, ChatItem, Check, Finding, Flags, Plan, Pr, PrSource, Project,
+    Workspace, WorkspaceBrief, WorkspaceChatTab, WorkspaceStart,
 };
 use recur_engine::view::modes::{CatalogModel, resolved_default_for_mode};
 use recur_engine::view::pr_merge_action::{MergeActionKind, pr_merge_action};
@@ -508,7 +508,7 @@ async fn models(s: &Services, machine: &str) -> Result<Value> {
             (*mode, json!({ "model": d.model, "effort": effort }))
         })
         .collect();
-    Ok(json!({ "groups": models, "defaults": defaults }))
+    Ok(json!({ "groups": models, "defaults": defaults, "simplify": settings.simplify_enabled() }))
 }
 
 /// Of a project on several machines, the working copy of its row's own.
@@ -758,7 +758,7 @@ async fn chat(
 }
 
 fn pick_json(c: &WorkspaceChatSelection) -> Value {
-    json!({ "mode": c.mode, "model": c.model, "effort": c.flags.get(EFFORT) })
+    json!({ "mode": c.mode, "model": c.model, "effort": c.flags.get(EFFORT), "simplify": c.simplify })
 }
 
 /// The findings the last turn of `items` filed.
@@ -927,6 +927,25 @@ async fn send(s: &Services, args: &Args) -> Result<Value> {
         )
         .await?;
         pick = (m.model_ref.clone(), flags(&m, &chosen.flags, effort)?);
+    }
+    // A pair chat's session may not exist yet; only the selection creates it, as on the desktop.
+    match args.0.get("simplify").and_then(Value::as_bool) {
+        Some(on) if code == "MA" => {
+            s.workspaces
+                .remember_workspace_chat_simplify(ws, code, on)
+                .await?
+        }
+        Some(on) => {
+            // The engine drops a selection with no model and no mode; "" already means agent.
+            let mode = [mode, &chosen.mode, CHAT_MODE_AGENT]
+                .into_iter()
+                .find(|m| !m.is_empty())
+                .unwrap_or_default();
+            s.workspaces
+                .remember_workspace_chat_selection(ws, code, &pick.0, &pick.1, mode, Some(on))
+                .await?
+        }
+        None => {}
     }
     let reply = s
         .workspaces

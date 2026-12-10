@@ -79,6 +79,7 @@ const WAKES: &[&str] = &[
     "questions.answer_question",
     "terminal.open_terminal",
     "workspaces.approve_plan",
+    "workspaces.close_workspace_chat",
     "workspaces.create_workspace_chat",
     "workspaces.delete_workspace",
     "workspaces.engage_loop",

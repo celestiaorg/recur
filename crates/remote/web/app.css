@@ -245,6 +245,9 @@ button.primary:disabled { background: var(--pane-2); border-color: var(--line); 
 .menu button span:not(.counts, .branch, .ck, .dot) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu .branch { max-width: 55%; border: 0; padding: 0; }
 .menu [aria-current="true"] { background: var(--pane-2); }
+.menu .chat { display: flex; }
+.menu .chat:has([aria-current="true"]) { background: var(--pane-2); }
+.menu .chat .close { width: 48px; flex: none; padding: 0; justify-content: center; }
 .about { padding: 0 var(--pad) 10px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .menu + .about { border-top: 1px solid var(--line-soft); margin-top: 6px; padding-top: 10px; }
 .detail h3, .arg h3 { color: var(--muted-t); font-size: .8125rem; font-weight: 500; margin-top: 6px; }

@@ -550,9 +550,18 @@ try {
   await sheet.locator(".chats button").last().click();
   await expect(at(".chat-tabs button")).toHaveCount(3);
   await expect(at(".chat-tabs [aria-current]")).toHaveText("New chat");
+  const firstChat = page.url();
   await shot("20c-new-chat");
   await at(".chat-tabs button").last().click();
   await expect(at(".chat-tabs button")).toHaveCount(4);
+  // Closing the shown one from the sheet hands the screen to its neighbour.
+  const shownChat = decodeURIComponent(page.url().split("/").pop());
+  await at(".heading").click();
+  await sheet.getByRole("button", { name: "Close New chat" }).last().click();
+  await expect.poll(() => calls("close_workspace_chat")).toEqual([{ ws: keysId, code: shownChat }]);
+  await expect(at(".chat-tabs button")).toHaveCount(3);
+  await expect.poll(() => page.url()).toBe(firstChat);
+  await expect(at(".chat-tabs [aria-current]")).toHaveCount(1);
   await back();
   // Removing asks once more, and says what would be lost when the host knows of something.
   const rows = await at(".ws").count();

@@ -330,7 +330,7 @@ workspaces.approve_plan phone
 workspaces.attention_counts desktop custom
 workspaces.cancel_workspace_message phone
 workspaces.clear_workspace_issue desktop
-workspaces.close_workspace_chat desktop
+workspaces.close_workspace_chat phone
 workspaces.create_workspace desktop
 workspaces.create_workspace_chat phone
 workspaces.create_workspace_with desktop

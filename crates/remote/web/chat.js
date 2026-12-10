@@ -810,6 +810,18 @@ class Chat {
     }
   }
 
+  /** Closes a chat; the one that slides into its place takes over when it was this one. */
+  async closeChat(code) {
+    const at = this.info.tabs.findIndex((t) => t.code === code);
+    try {
+      const tabs = await app.call("workspaces.close_workspace_chat", { workspace_id: this.ws, code });
+      if (code === this.code && tabs.length) nav.replace(nav.path("ws", this.ws, tabs[Math.min(at, tabs.length - 1)].code));
+      else this.loadInfo();
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
   /** The workspace: where it is, its chats, findings and plan, and what may be done. */
   sheet() {
     const w = app.workspace(this.ws) || this.info;
@@ -828,9 +840,12 @@ class Chat {
       where && h("p.in", null, placeIcon(this.listed || w), h("span", null, where)),
       info.ran && h("p.faint", null, `Workflow ${info.state}`)),
     h("div.about", null,
-      h("h3", null, "Chats"), h("div.menu.chats", null, info.tabs.map((t) =>
+      h("h3", null, "Chats"), h("div.menu.chats", null, info.tabs.map((t) => h("div.chat", null,
         h("button", { "aria-current": t.code === this.code ? "true" : undefined, onclick: () => goTab(t.code) },
-          this.tabIcon(t), h("span", null, this.tabLabel(t)), t.unseen && h("i.new", { role: "img", "aria-label": "unseen" }))),
+          this.tabIcon(t), h("span", null, this.tabLabel(t)), t.unseen && h("i.new", { role: "img", "aria-label": "unseen" })),
+        info.tabs.length > 1 && !this.closed && h("button.close", {
+          "aria-label": `Close ${this.tabLabel(t)}`, onclick: () => box.close().then(() => this.closeChat(t.code)),
+        }, icon("x")))),
       !this.closed && h("button", { onclick: () => box.close().then(() => this.newChat()) }, icon("plus"), h("span", null, "New chat"))),
       info.plan && [h("h3", null, "Plan"), info.plan.summary && h("p.plan-sum", null, info.plan.summary), planSteps(info.plan.steps)],
       info.findings?.length > 0 && [h("h3", null, plural(info.findings.length, "finding")), findings(info.findings)]));

@@ -44,6 +44,8 @@ struct State {
     unseen: HashSet<Chat>,
     /// Chats a phone opened.
     chats: Vec<Chat>,
+    /// Chats ever opened, so a closed chat's code is never handed out again.
+    next_chat: usize,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -541,6 +543,35 @@ async fn run_turn(st: Shared, services: Services, chat: Chat, message: String) {
     set_busy(&st, &services, &chat, false);
 }
 
+/// A workspace's chats, as `list_workspace_chats` answers.
+fn chat_tabs(st: &State, ws: &str) -> Vec<WorkspaceChatTab> {
+    let tab = |code: &str, title: &str, mode: &str| WorkspaceChatTab {
+        code: code.into(),
+        title: title.into(),
+        mode: mode.into(),
+        unseen: st.unseen.contains(&(ws.to_owned(), code.to_owned())),
+        loop_started: code == "MA",
+        ..Default::default()
+    };
+    let mut tabs = if ws == RUNNING {
+        vec![
+            tab("MA", "", "loop"),
+            tab("PA", "Session refresh", "agent"),
+            tab("PA2", "Review", "review"),
+            tab("PA3", "Plan the rollout to every region", "plan"),
+        ]
+    } else {
+        vec![tab("PA", "New chat", "agent")]
+    };
+    tabs.extend(
+        st.chats
+            .iter()
+            .filter(|(of, _)| of == ws)
+            .map(|(_, code)| tab(code, "", "agent")),
+    );
+    tabs
+}
+
 fn overrides(
     st: &Shared,
     services: &Arc<std::sync::OnceLock<Services>>,
@@ -647,45 +678,29 @@ fn overrides(
         })
         .list_workspace_chats({
             let st = at(st);
-            move |_, ws| {
-                let tab = |code: &str, title: &str, mode: &str| WorkspaceChatTab {
-                    code: code.into(),
-                    title: title.into(),
-                    mode: mode.into(),
-                    unseen: st.lock().unseen.contains(&(ws.clone(), code.to_owned())),
-                    loop_started: code == "MA",
-                    ..Default::default()
-                };
-                let mut tabs = if ws == RUNNING {
-                    vec![
-                        tab("MA", "", "loop"),
-                        tab("PA", "Session refresh", "agent"),
-                        tab("PA2", "Review", "review"),
-                        tab("PA3", "Plan the rollout to every region", "plan"),
-                    ]
-                } else {
-                    vec![tab("PA", "New chat", "agent")]
-                };
-                let opened = st.lock().chats.clone();
-                tabs.extend(
-                    opened
-                        .iter()
-                        .filter(|(of, _)| *of == ws)
-                        .map(|(_, code)| tab(code, "", "agent")),
-                );
-                Ok(tabs)
-            }
+            move |_, ws| Ok(chat_tabs(&st.lock(), &ws))
         })
         .create_workspace_chat({
             let st = at(st);
             move |_, ws| {
                 let mut st = st.lock();
-                let code = format!("PA{}", st.chats.len() + 8);
+                st.next_chat += 1;
+                let code = format!("PA{}", st.next_chat + 7);
                 st.chats.push((ws, code.clone()));
                 Ok(WorkspaceChatTab {
                     code,
                     ..Default::default()
                 })
+            }
+        })
+        .close_workspace_chat({
+            let st = at(st);
+            let log = log.clone();
+            move |_, (ws, code)| {
+                log("close_workspace_chat", json!({ "ws": ws, "code": code }));
+                let mut st = st.lock();
+                st.chats.retain(|(of, c)| !(*of == ws && *c == code));
+                Ok(chat_tabs(&st, &ws))
             }
         })
         .merge_pr({

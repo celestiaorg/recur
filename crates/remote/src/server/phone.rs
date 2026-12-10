@@ -14,17 +14,20 @@ use std::time::Duration;
 use recur_agent_tools::display::permission_tools::permission_tool_label;
 use recur_domain::{
     Agent, CHAT_MODE_AGENT, ChatItem, Check, Finding, Flags, Plan, Pr, PrSource, Project,
-    Workspace, WorkspaceBrief, WorkspaceChatTab, WorkspaceStart,
+    Workspace, WorkspaceBrief, WorkspaceChatTab, WorkspaceStart, normalize_chat_mode,
 };
-use recur_engine::view::modes::{CatalogModel, resolved_default_for_mode};
+use recur_engine::view::modes::{CatalogModel, chat_has_started, resolved_default_for_mode};
 use recur_engine::view::pr_merge_action::{MergeActionKind, pr_merge_action};
+use recur_engine::view::prompts::{
+    PromptTabPick, PromptTabQuery, parse_committed_prompt_line, pick_prompt_tab, prompt_enabled,
+};
 use recur_forge::view::{
     RollupKind, checks_heading, group_checks, pr_attention_labels, pr_checks_rollup, pr_reviewers,
     review_state_label,
 };
 use recur_services::api::{
-    ModelChoice, MoveStep, Sandbox, SandboxAction, SandboxStart, SandboxState,
-    WorkspaceChatSelection, WorkspaceMove, sandbox_of,
+    ModelChoice, MoveStep, PromptActionInfo, PromptCompleteRequestDto, Sandbox, SandboxAction,
+    SandboxStart, SandboxState, WorkspaceChatSelection, WorkspaceMove, sandbox_of,
 };
 use recur_services::{AppEvent, ErrorKind, Services};
 use serde_json::{Value, json};
@@ -41,6 +44,8 @@ pub const METHODS: &[&str] = &[
     "phone.cancel_move",
     "phone.changes",
     "phone.chat",
+    "phone.commands",
+    "phone.complete",
     "phone.create",
     "phone.diff",
     "phone.home",
@@ -69,6 +74,7 @@ pub(super) const MARKDOWN: &str = "phone.markdown";
 const MODES: [&str; 4] = ["agent", "ask", "plan", "review"];
 const MAX_ROWS: usize = 200;
 const MAX_FINDINGS: usize = 50;
+const MAX_HITS: usize = 25;
 const MAX_PIC: usize = 32 * 1024;
 const MAX_THINKING: usize = 8 * 1024;
 /// The one flag of a model that a phone may set.
@@ -137,6 +143,8 @@ pub(super) async fn run(hub: &Hub, device: &str, method: &str, mut args: Args) -
             chat(s, ws, code, before, from, limit).await
         }
         "phone.step" => step(s, &args).await,
+        "phone.commands" => commands(s, args.str("workspace_id")).await,
+        "phone.complete" => complete(s, &args).await,
         "phone.changes" => changes::list(s, &args).await,
         "phone.diff" => changes::diff(s, args).await,
         MARKDOWN => {
@@ -888,22 +896,158 @@ fn flags(model: &ModelChoice, chosen: &Flags, effort: &str) -> Result<Flags> {
     Ok(flags)
 }
 
+/// The prompt actions of a workspace's machine that Settings leaves on.
+async fn prompts(s: &Services, ws: &str) -> Result<Vec<PromptActionInfo>> {
+    let (settings, list) = match s.machines.place(ws) {
+        None => tokio::try_join!(s.settings.get_settings(), s.bundle.list_prompt_actions())?,
+        Some(key) => {
+            let known = s.machines.known(&key);
+            let known = known.ok_or_else(|| bad("that machine has not said what it offers yet"))?;
+            (known.settings.clone(), known.prompts.clone())
+        }
+    };
+    Ok(list
+        .into_iter()
+        .filter(|p| prompt_enabled(&settings, &p.id))
+        .collect())
+}
+
+fn starts_workflow(p: &PromptActionInfo) -> bool {
+    p.mode == "loop" || !p.r#loop.is_empty()
+}
+
+/// The composer's `/` menu: prompt actions, then the skills a person may invoke.
+async fn commands(s: &Services, ws: &str) -> Result<Value> {
+    let w = s.workspaces.get_workspace(ws).await?;
+    let (prompts, skills) = tokio::try_join!(prompts(s, ws), async {
+        Ok(s.code.list_all_skills(&w.project_id, ws).await?)
+    })?;
+    Ok(json!({
+        "prompts": prompts.iter().filter(|p| !starts_workflow(p)).map(|p| json!({
+            "slash": p.slash,
+            "name": p.name,
+            "description": p.description,
+            "args": p.takes_args || !p.args.is_empty(),
+            "complete": p.has_complete,
+            "hint": if p.arg_placeholder.is_empty() {
+                p.args.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(" ")
+            } else {
+                p.arg_placeholder.clone()
+            },
+        })).collect::<Vec<_>>(),
+        "skills": skills.iter().filter(|k| k.user_invocable).map(|k| json!({
+            "name": k.name,
+            "description": k.description,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+/// What a prompt action's complete script suggests for the args typed after it.
+async fn complete(s: &Services, args: &Args) -> Result<Value> {
+    let ws = args.str("workspace_id");
+    let list = prompts(s, ws).await?;
+    let p = list
+        .iter()
+        .find(|p| p.slash == args.str("slash") && p.has_complete)
+        .ok_or_else(|| bad("no such prompt action completes its args"))?;
+    // simplify: the args complete as the first slot's value, as every shipped action has one
+    // slot; several would need the slot the caret is in (`prompt_args_query_at`).
+    let req = PromptCompleteRequestDto {
+        args: args.str("args").trim().to_owned(),
+        workspace_id: ws.to_owned(),
+        ..Default::default()
+    };
+    let res = s.bundle.run_prompt_complete(&p.id, &req).await?;
+    Ok(json!({
+        "hits": res.hits.unwrap_or_default().iter().take(MAX_HITS).map(|h| json!({
+            "insert": if h.insert.is_empty() { &h.label } else { &h.insert },
+            "label": h.label,
+            "detail": h.detail,
+            "badge": h.badge,
+            // Settings are out of a phone's reach, so such a hit only says what is missing.
+            "inert": !h.action.is_empty(),
+        })).collect::<Vec<_>>(),
+        "message": res.message,
+    }))
+}
+
+/// The chat a prompt action runs in, its mode, and whether the chat is new: as on the desktop, an
+/// idle chat in the action's mode (and group), else a new one. `None` keeps the chat it was typed
+/// in.
+async fn route(
+    s: &Services,
+    ws: &str,
+    code: &str,
+    text: &str,
+    tabs: &[WorkspaceChatTab],
+) -> Result<Option<(String, String, bool)>> {
+    let Some((slash, args)) = parse_committed_prompt_line(text) else {
+        return Ok(None);
+    };
+    let list = prompts(s, ws).await?;
+    // As in the engine, text after an action that takes no args is a plain message.
+    let Some(p) = list
+        .iter()
+        .find(|p| p.slash == slash && (args.is_empty() || p.takes_args || !p.args.is_empty()))
+    else {
+        return Ok(None);
+    };
+    if starts_workflow(p) {
+        return Err(CallError::new(
+            ErrorCode::Denied,
+            "this starts a workflow; start it on the desktop",
+        ));
+    }
+    if p.mode.is_empty() {
+        return Ok(None);
+    }
+    let agents = s.agents.list_loop_agents(ws).await?;
+    let group = p.tab_group.trim();
+    let pick = pick_prompt_tab(&PromptTabQuery {
+        tabs,
+        active_code: code,
+        mode: &p.mode,
+        group,
+        is_busy: &|c| busy(&agents, c),
+        tab_mode: &|t| normalize_chat_mode(&t.mode).to_owned(),
+        started: Some(&|t| chat_has_started(Some(&t.title), None)),
+        drafted: None,
+        conductor_locked: None,
+    });
+    let opened = pick == PromptTabPick::Create;
+    let target = match pick {
+        PromptTabPick::Current => code.to_owned(),
+        PromptTabPick::Select(c) => c,
+        PromptTabPick::Create => s.workspaces.create_workspace_chat(ws).await?.code,
+    };
+    if !group.is_empty() {
+        s.workspaces
+            .remember_workspace_chat_prompt_group(ws, &target, group)
+            .await?;
+    }
+    Ok(Some((target, p.mode.clone(), opened)))
+}
+
 async fn send(s: &Services, args: &Args) -> Result<Value> {
     let (ws, code, text) = (args.str("workspace_id"), args.str("code"), args.str("text"));
     if text.trim().is_empty() {
         return Err(CallError::new(ErrorCode::BadArgs, "the message is empty"));
     }
-    let (chosen, tabs) = tokio::try_join!(
-        s.workspaces.workspace_chat_selection(ws, code),
-        s.workspaces.list_workspace_chats(ws),
-    )?;
+    let tabs = s.workspaces.list_workspace_chats(ws).await?;
     // The engine sends what it does not know to the first chat, whose mode was not looked at.
-    let tab = tabs
-        .iter()
-        .find(|t| t.code == code)
-        .ok_or_else(|| CallError::new(ErrorCode::Service, "this chat is gone"))?;
-    let walks = code == "MA" || tab.loop_started;
-    let (mode, model, effort) = (args.str("mode"), args.str("model"), args.str("effort"));
+    if !tabs.iter().any(|t| t.code == code) {
+        return Err(CallError::new(ErrorCode::Service, "this chat is gone"));
+    }
+    let routed = route(s, ws, code, text, &tabs).await?;
+    let code = routed.as_ref().map_or(code, |r| r.0.as_str());
+    let chosen = s.workspaces.workspace_chat_selection(ws, code).await?;
+    let walks = code == "MA" || tabs.iter().any(|t| t.code == code && t.loop_started);
+    let (mode, model, effort) = match &routed {
+        // The phone's choices were for the chat it typed in.
+        Some((_, mode, _)) if code != args.str("code") => (mode.as_str(), "", ""),
+        Some((_, mode, _)) => (mode.as_str(), args.str("model"), args.str("effort")),
+        None => (args.str("mode"), args.str("model"), args.str("effort")),
+    };
     if !mode.is_empty() && (walks || !MODES.contains(&mode)) {
         return Err(bad("a phone may not choose this mode here"));
     }
@@ -950,12 +1094,36 @@ async fn send(s: &Services, args: &Args) -> Result<Value> {
     let reply = s
         .workspaces
         .send_workspace_message(ws, code, text, &pick.0, &pick.1, &[], mode, "", false)
-        .await?;
-    let reply = reply.trim();
-    if reply.is_empty() || reply == INJECTED {
-        return Ok(Value::Null);
+        .await;
+    // The send ends with the turn, so a chat it opened that is still empty ran nothing: the desktop
+    // leaves no chat then, and neither does a phone.
+    let mut moved = routed.is_some();
+    if routed.as_ref().is_some_and(|r| r.2)
+        && (reply.is_err()
+            || s.workspaces
+                .workspace_chat_items(ws, code)
+                .await?
+                .is_empty())
+    {
+        s.workspaces.close_workspace_chat(ws, code).await?;
+        moved = false;
     }
-    // A reply that is not in the transcript is the engine saying why no turn ran.
+    let reply = reply?;
+    let reply = reply.trim();
+    let note = if reply.is_empty() || reply == INJECTED {
+        Value::Null
+    } else {
+        said_elsewhere(s, ws, code, reply).await?
+    };
+    Ok(if moved {
+        json!({ "code": code, "note": note })
+    } else {
+        note
+    })
+}
+
+/// A reply that is not in the transcript is the engine saying why no turn ran.
+async fn said_elsewhere(s: &Services, ws: &str, code: &str, reply: &str) -> Result<Value> {
     let items = s.workspaces.workspace_chat_items(ws, code).await?;
     let said = items
         .iter()

@@ -11,6 +11,7 @@ A phone can follow the agents on a computer that runs Recur, from a page on Recu
 - answer permission requests, questions and decisions, and approve plans
 - find any workspace, and pause, resume or stop it, retry one that stopped on a limit, or remove one you are done with
 - read a chat as it streams, send a message, steer or stop the agent, choose the mode, model and effort of the next message, and open another chat or close one
+- type `/` for prompt actions (such as `/commit` or `/review`) and skills; an action goes to the chat it would go to on the desktop, and suggests its arguments as you type
 - read what changed, in a workspace, a turn or a pull request, file by file
 - start a workspace
 - look at pull requests, their files and their checks, and comment, approve or merge
@@ -92,7 +93,7 @@ Notifications need HTTPS, which Recur's website and `tailscale serve` both provi
 
 ## What a phone may do
 
-A paired phone holds a token for that host only. It may do what is listed at the top of this page and nothing else. It cannot open a terminal, read files other than the changed ones, change any file directly, see or change settings and keys, turn off permission prompts, or start a workflow.
+A paired phone holds a token for that host only. It may do what is listed at the top of this page and nothing else. It cannot open a terminal, read files other than the changed ones, change any file directly, see or change settings and keys, turn off permission prompts, or start a workflow, from a prompt action either.
 
 It can send messages to your agents and approve what they ask for, so treat a paired phone like an unlocked computer. A long request has to be scrolled to its end before it can be allowed, and an approval from the phone allows that one call; "for the rest of the turn" is only on the desktop.
 

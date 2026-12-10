@@ -9,7 +9,9 @@ use http_body_util::{BodyExt as _, Full};
 use hyper::{HeaderMap, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use parking_lot::Mutex;
-use recur_domain::{ChatItem, DiffLine, FileDiff, FileDiffResult, Project, Workspace};
+use recur_domain::{
+    ChatItem, DiffLine, FileDiff, FileDiffResult, Project, Workspace, WorkspaceChatTab,
+};
 use recur_remote::{DeviceKind, METHODS, PHONE_METHODS, Scope};
 use recur_services::api::WorkspaceChatSelection;
 use recur_services::fake::{Fake, Overrides};
@@ -367,6 +369,108 @@ async fn a_send_uses_the_tabs_own_model_and_flags() {
         .await;
     assert_eq!(f["error"]["code"], "badArgs");
     assert_eq!(sent.lock().len(), 1);
+}
+
+#[tokio::test]
+async fn a_prompt_action_goes_where_the_desktop_sends_it() {
+    let sent = Sent::default();
+    let host = Host::start(Fake::fresh(recording(&sent)).services()).await;
+    let mut raw = phone(&host).await;
+    let f = raw
+        .call(1, "phone.commands", json!({ "workspace_id": "LOOP-2231" }))
+        .await;
+    let slashes: Vec<&str> = f["ok"]["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["slash"].as_str().unwrap())
+        .collect();
+    assert!(
+        slashes.contains(&"commit") && !slashes.contains(&"review-and-fix"),
+        "{f}"
+    );
+    assert_eq!(f["ok"]["skills"][0]["name"], "design-audit");
+
+    let send = |text: &str| json!({ "workspace_id": "LOOP-2231", "code": "MA", "text": text, "mode": "ask" });
+    let f = raw.call(2, "phone.send", send("/review-and-fix")).await;
+    assert_eq!(f["error"]["code"], "denied", "{f}");
+    assert!(sent.lock().is_empty());
+    let f = raw.call(3, "phone.send", send("/commit")).await;
+    let code = f["ok"]["code"].as_str().unwrap().to_owned();
+    assert!(code.starts_with("PA"), "{f}");
+    assert_eq!(f["ok"]["note"], "A workflow is running in this tab.");
+    let got = sent.lock()[0].clone();
+    assert_eq!(
+        (&got[1], &got[2], &got[6]),
+        (&json!(code), &json!("/commit"), &json!("agent"))
+    );
+    let tabs = host
+        .services
+        .workspaces
+        .list_workspace_chats("LOOP-2231")
+        .await
+        .unwrap();
+    assert_eq!(
+        tabs.iter().find(|t| t.code == code).unwrap().prompt_group,
+        "ops"
+    );
+
+    // Text after an action that takes no args is a plain message to the chat it was typed in.
+    let args = json!({ "workspace_id": "LOOP-2231", "code": "MA", "text": "/commit and push" });
+    let f = raw.call(4, "phone.send", args).await;
+    assert!(f["ok"].get("code").is_none(), "{f}");
+    let got = sent.lock()[1].clone();
+    assert_eq!(
+        (&got[1], &got[2]),
+        (&json!("MA"), &json!("/commit and push"))
+    );
+}
+
+#[tokio::test]
+async fn an_action_that_ran_nothing_leaves_no_chat() {
+    let sent = Sent::default();
+    let fake = Fake::fresh(recording(&sent));
+    fake.with_seed(|s| {
+        s.chats.insert(
+            "LOOP-2231".into(),
+            vec![WorkspaceChatTab {
+                code: "PA".into(),
+                title: "Fix the login".into(),
+                ..Default::default()
+            }],
+        );
+    });
+    let host = Host::start(fake.services()).await;
+    let mut raw = phone(&host).await;
+    let args = json!({ "workspace_id": "LOOP-2231", "code": "PA", "text": "/commit" });
+    let f = raw.call(1, "phone.send", args).await;
+    // The fake's transcript stays empty, so the chat opened for /commit is closed again.
+    assert_eq!(f["ok"], "A workflow is running in this tab.", "{f}");
+    let went = sent.lock()[0][1].as_str().unwrap().to_owned();
+    assert_ne!(went, "PA");
+    let tabs = host
+        .services
+        .workspaces
+        .list_workspace_chats("LOOP-2231")
+        .await
+        .unwrap();
+    assert!(tabs.iter().all(|t| t.code != went), "{tabs:?}");
+}
+
+#[tokio::test]
+async fn an_actions_args_complete_on_the_host() {
+    let host = Host::start(fake()).await;
+    let mut raw = phone(&host).await;
+    let complete = |slash: &str, args: &str| json!({ "workspace_id": "LOOP-2231", "slash": slash, "args": args });
+    let f = raw
+        .call(1, "phone.complete", complete("fix-checks", "li"))
+        .await;
+    assert_eq!(
+        f["ok"]["hits"],
+        json!([{ "insert": "lint", "label": "lint", "detail": "fail", "badge": "Check", "inert": false }])
+    );
+    let f = raw.call(2, "phone.complete", complete("commit", "")).await;
+    assert_eq!(f["error"]["code"], "badArgs", "{f}");
 }
 
 #[tokio::test]

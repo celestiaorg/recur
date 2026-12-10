@@ -86,8 +86,9 @@ pub trait BundleService: Send + Sync {
     /// TypeScript prompts must use CompiledPromptModule + the macro runtime.
     async fn run_prompt_action(&self, id: &str, rc: &PromptContextDto) -> Result<PromptResultDto>;
 
-    /// RunPromptComplete runs a shebang [[prompt]] complete script.
-    /// TypeScript complete scripts must use CompiledCompleteModule + the macro runtime.
+    /// RunPromptComplete runs a [[prompt]] complete script. A TypeScript one runs on a
+    /// Worker of its own with no language server problems; the desktop runs those with
+    /// CompiledCompleteModule + the macro runtime, which has them.
     async fn run_prompt_complete(
         &self,
         id: &str,

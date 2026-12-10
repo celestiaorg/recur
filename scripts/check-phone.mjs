@@ -292,6 +292,35 @@ try {
   await expect(message).toHaveValue("Half a thought");
   await message.fill("");
 
+  // The `/` menu: prompt actions lead the message, skills go anywhere; an action runs where the host routes it.
+  await message.fill("Use /design");
+  await expect(at(".slash button")).toHaveText(["/design-auditAudit UI polish"]);
+  // An action's args come from its complete script, on the host.
+  await message.fill("/fix-c");
+  await at(".slash button").first().click();
+  await expect(message).toHaveValue("/fix-checks ");
+  await expect(at(".slash button")).toHaveCount(2);
+  await message.pressSequentially("li");
+  await expect(at(".slash button")).toHaveText(["lintCheck · fail"]);
+  await shot("08c-slash-args");
+  await at(".slash button").click();
+  await expect(message).toHaveValue("/fix-checks lint");
+  await expect(at(".slash button")).toHaveCount(0);
+  await message.fill("/comm");
+  await expect(at(".slash button").first()).toContainText("/commit");
+  await shot("08b-slash-menu");
+  await at(".slash button").first().click();
+  await expect(message).toHaveValue("/commit ");
+  await expect(at(".slash button")).toHaveCount(0);
+  const sends = (await calls("send_workspace_message")).length;
+  await at(".composer").getByRole("button", { name: "Send" }).click();
+  await expect.poll(async () => (await calls("send_workspace_message")).slice(sends).map((c) => [c.text, c.mode])).toEqual([["/commit", "agent"]]);
+  // PA has been used, so the ops action gets a chat of its own.
+  await expect(page).toHaveURL(/#\/ws\/LOOP-2231\/PA\d+$/);
+  await expect(at(".user").last()).toHaveText("/commit");
+  await expect(at(".composer").getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+  await page.evaluate(() => location.replace("#/ws/LOOP-2231/PA"));
+
   // Hidden, the phone looks at nothing; shown, it does again.
   const visibility = (state) => page.evaluate((s) => {
     Object.defineProperty(document, "visibilityState", { value: s, configurable: true });
@@ -649,7 +678,7 @@ try {
   await shot("32-move-ask");
   await sheet.getByRole("button", { name: "Move when this turn ends" }).click();
   await expect(sheet).toHaveCount(0);
-  assert.deepEqual(await calls("move_workspace"), [{ workspace: "LOOP-2231", machine: box, stop: false }]);
+  await expect.poll(() => calls("move_workspace")).toEqual([{ workspace: "LOOP-2231", machine: box, stop: false }]);
   const moving = { workspaceId: "LOOP-2231", to: box, toName: "big box", now: "Sending it, 40%", canCancel: true };
   await cmd("moves", { moves: [{ ...moving, step: "preparing" }] });
   await expect(at(".away-note")).toContainText("Moving to big box. Sending it, 40%.");

@@ -18,6 +18,8 @@ const RENDER_GAP = 150;
 /** Longer live text shows unrendered until its block is done. */
 const MAX_LIVE = 24_000;
 const NEAR_BOTTOM = 80;
+/** How long typing pauses before an action's args are completed. */
+const COMPLETE_DELAY = 200;
 const DRAFTS = "recur.drafts";
 const QUEUED = "recur.queued";
 const MAX_DRAFTS = 50;
@@ -217,6 +219,7 @@ class Chat {
         draft(this.key, this.text.value);
         this.grow();
         this.drawButtons();
+        this.suggest();
       },
       onkeydown: (e) => {
         if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) this.send();
@@ -224,8 +227,9 @@ class Chat {
     });
     this.picks = h("div.picks");
     this.buttons = h("div.send");
+    this.slash = h("div.menu.slash", { "aria-label": "Commands" });
     this.card = h("form.composer", { onsubmit: (e) => e.preventDefault() }, this.text, h("div.in-row", null, this.picks, this.buttons));
-    frame.foot.append(this.latest, this.away, this.cards, this.queue, this.card);
+    frame.foot.append(this.latest, this.away, this.cards, this.queue, this.slash, this.card);
 
     this.scroller.addEventListener("scroll", () => {
       if (this.scroller.scrollTop < 900) this.loadOlder();
@@ -936,9 +940,64 @@ class Chat {
     this.buttons.replaceChildren(...[stop, send].filter(Boolean));
   }
 
+  /** The `/` menu: prompt actions while the message is only `/name`, skills after any space, and
+   *  what an action's complete script suggests for the args after it. */
+  async suggest() {
+    const value = this.text.value;
+    const at = this.text.selectionStart;
+    const m = /(?:^|\s)\/([a-z0-9-]*)$/.exec(value.slice(0, at));
+    const typed = !m && /^\/([a-z][a-z0-9-]*)\s+([\s\S]*)$/.exec(value);
+    if (!(m || typed) || !app.online()) return this.slash.replaceChildren();
+    this.commands ??= app.call("phone.commands", { workspace_id: this.ws }).catch(() => (this.commands = null));
+    const list = await this.commands;
+    if (!list || this.text.value !== value) return;
+    if (typed) return this.complete(list, typed[1], typed[2]);
+    const start = at - m[1].length - 1;
+    const lead = start === 0 && !value.slice(at).trim();
+    const q = m[1];
+    const rows = [
+      ...(lead ? list.prompts.map((p) => [p.slash, p.description || p.name, p.args && p.hint]) : []),
+      ...list.skills.map((k) => [k.name, k.description]),
+    ].filter(([name]) => name.includes(q)).sort((a, b) => b[0].startsWith(q) - a[0].startsWith(q)).slice(0, 6);
+    this.slash.replaceChildren(...rows.map(([name, about, hint]) => h("button", {
+      type: "button", onclick: () => this.command(start, at, name),
+    }, h("span", null, h("b", null, `/${name}`), hint && h("i", null, ` ${hint}`), about && h("small", null, about)))));
+  }
+
+  /** Once typing pauses, as on the desktop. */
+  async complete(list, slash, args) {
+    if (!list.prompts.some((p) => p.slash === slash && p.complete)) return this.slash.replaceChildren();
+    const value = this.text.value;
+    await new Promise((r) => setTimeout(r, COMPLETE_DELAY));
+    if (this.text.value !== value) return;
+    const res = await app.call("phone.complete", { workspace_id: this.ws, slash, args }).catch(() => null);
+    if (this.text.value !== value) return;
+    const about = (hit) => [hit.badge, hit.detail].filter(Boolean).join(" · ");
+    this.slash.replaceChildren(...(res?.hits || []).map((hit) => hit.inert
+      ? h("p", null, hit.label)
+      : h("button", { type: "button", onclick: () => this.command(value.length - args.length, value.length, hit.insert, false) },
+        h("span", null, h("b", null, hit.label), about(hit) && h("small", null, about(hit))))),
+    res?.message && h("p", null, res.message));
+  }
+
+  /** Puts `text` in place of `[start, end)`; a command is followed by its args' suggestions. */
+  command(start, end, text, slash = true) {
+    const value = this.text.value;
+    const head = `${value.slice(0, start)}${slash ? `/${text} ` : text}`;
+    this.text.value = head + value.slice(end).replace(/^ /, "");
+    this.text.focus();
+    this.text.setSelectionRange(head.length, head.length);
+    this.slash.replaceChildren();
+    draft(this.key, this.text.value);
+    this.grow();
+    this.drawButtons();
+    if (slash) this.suggest();
+  }
+
   take() {
     const text = this.text.value.trim();
     this.text.value = "";
+    this.slash.replaceChildren();
     draft(this.key, "");
     this.grow();
     this.drawButtons();
@@ -982,8 +1041,18 @@ class Chat {
     this.drawTail();
     this.toBottom();
     try {
-      const note = await post(key, message, { workspace_id: this.ws, code: this.code, text, ...chosen });
+      const out = await post(key, message, { workspace_id: this.ws, code: this.code, text, ...chosen });
       this.sending = this.sending.filter((s) => s !== entry);
+      // A prompt action goes to the chat the host picked for it.
+      const note = out?.code ? out.note : out;
+      // simplify: the host answers once the turn ends, so the phone follows a routed action only
+      // then, without its stream or Stop; a send that answers once routed would follow it live.
+      if (out?.code && out.code !== this.code) {
+        if (note) toast(note, true);
+        if (chosen) picks.set(key, { ...chosen, ...picks.get(key) });
+        if (shownChat(key)) nav.replace(nav.path("ws", this.ws, out.code));
+        return;
+      }
       if (note) this.notes = [note];
       this.drawTail();
       this.tailSoon();

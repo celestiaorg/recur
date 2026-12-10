@@ -389,6 +389,11 @@ body.typing .docked .line { display: none; }
 body.typing .screen .foot { padding-bottom: 8px !important; }
 .screen[data-screen="ws"] .foot > :not(.latest) { width: 100%; max-width: 780px; margin-inline: auto; min-width: 0; }
 .foot > div:empty { display: none; }
+.slash { background: var(--pane); border: 1px solid var(--line-bright); border-radius: 12px; overflow: hidden; }
+.slash button { padding-block: 6px; text-align: left; }
+.slash i { color: var(--faint-t); font-style: normal; }
+.slash p { margin: 0; padding: 10px var(--pad); color: var(--muted-t); font-size: .8125rem; }
+.slash small { display: block; color: var(--muted-t); font-size: .8125rem; overflow: hidden; text-overflow: ellipsis; }
 .composer { background: var(--pane); border: 1px solid var(--line-bright); border-radius: 14px; box-shadow: 0 10px 28px -12px rgb(0 0 0 / .55); }
 .composer:has(textarea:focus) { border-color: color-mix(in srgb, var(--amber) 45%, var(--line-bright)); }
 .composer textarea { border: 0; background: none; min-height: 0; padding: 12px 14px 4px; overflow-y: auto; border-radius: 14px; }

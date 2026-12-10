@@ -58,7 +58,7 @@ A phone's lists and writes are `phone.*` methods (`src/server/phone.rs`, also de
 
 | Call | A phone chooses | The host fills in |
 |---|---|---|
-| `phone.send` | workspace, chat, text; for this message on, a mode (`agent`, `ask`, `plan`, `review`), a model of the host's catalog, and an effort that the catalog offers for it | Otherwise the tab's own model, flags and mode. Other flags stay what the tab has where the model has them, else the model's defaults. Refused when the message would start a workflow, and a mode is refused in a workflow's chat |
+| `phone.send` | workspace, chat, text; for this message on, a mode (`agent`, `ask`, `plan`, `review`), a model of the host's catalog, and an effort that the catalog offers for it | Otherwise the tab's own model, flags and mode. Other flags stay what the tab has where the model has them, else the model's defaults. Refused when the message would start a workflow, and a mode is refused in a workflow's chat. A prompt action with a mode goes where the desktop sends it (`pick_prompt_tab`: an idle chat in its mode and group, else a new one) in that chat's model, and the answer is `{code, note}`. A chat opened for it that is still empty when the send ends is closed, as the desktop opens none for an action that sends nothing |
 | `phone.create` | project, machine, base branch, mode, model, effort, first message | The model's default flags. The host sends the first message when the worktree is ready, so the phone may lock |
 | `phone.move` | workspace, machine, whether it stops what runs; that it recovers, which must be what the host finds too | Why a place is refused, the save that goes on (`places.md`, Ownership and moving) |
 | `answer_permission` | allow or deny, reason | `remember` is refused: the phone showed one call |
@@ -69,6 +69,8 @@ What it reads, and why that is little:
 | Call | Gives | Leaves out |
 |---|---|---|
 | `phone.models` | What a machine offers and its mode defaults | Settings |
+| `phone.commands` | The composer's `/` menu: the prompt actions Settings leaves on, less those that start a workflow, and the skills a person may invoke | Scripts, paths |
+| `phone.complete` | At most 25 suggestions of an action's complete script for the args typed after it, as the first arg; a TypeScript one runs on the host without language server problems | Hits that open settings, as a line that does nothing |
 | `phone.moves`, `phone.move_places` | The moves under way; where a workspace may go, the titles of programs that would end, the names of files a save lacks | Files a move offers to copy |
 | `phone.home`, `phone.inbox`, `phone.prs` | The sidebar, the Inbox and the PR list as rows; mode defaults; whether follow-ups queue; sandboxes' states and the names of profiles | Environments, commands, paths, transcripts, settings |
 | `phone.workspace` | Branch, base, state, chats, plan, PR, at most 50 open findings | The worktree's path |
@@ -79,7 +81,7 @@ What it reads, and why that is little:
 
 On a pull request a phone may comment in the conversation, approve, mark a draft ready and merge; the merge method is the project's, and line notes and other review kinds are refused (`phone::check`). An approval sends the line notes left pending on the desktop, and the confirm counts them. The page offers the merge by the desktop's rule (`pr_merge_action`), without Fix checks, Resolve conflicts and Update with base, which are asked for in the workspace's chat. It may also open another chat in a workspace, retry a workflow, and remove a workspace after reading its discard risk; removing a sandbox's workspace deletes its box.
 
-Permission mode is a machine setting and phones cannot reach settings, so a phone cannot turn on bypass. It can ask an agent to do anything and approve that agent's calls; text it sends expands prompt actions as typing them on the desktop does. `phone.markdown` results are not remembered: it is pure and runs many times a minute while text streams.
+Permission mode is a machine setting and phones cannot reach settings, so a phone cannot turn on bypass. It can ask an agent to do anything and approve that agent's calls; text it sends expands prompt actions (`/name`, and `/name args` for one that takes args) and skills as typing them on the desktop does. `phone.markdown` results are not remembered: it is pure and runs many times a minute while text streams.
 
 A desktop token can open a terminal, so it is worth as much as ssh access. Enforcement is on the host, by method table (`crates/remote/methods.txt`), default deny. "Never read back" means a settings read carries a marker (`recur_remote::REDACTED`) where a credential is set; a write that still has the marker keeps the stored value, an empty one clears it.
 

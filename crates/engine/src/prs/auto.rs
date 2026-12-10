@@ -321,7 +321,7 @@ impl Engine {
             ..ExpandOpts::default()
         };
         let out = match self
-            .run_prompt_action(&CancellationToken::new(), &p, &opts)
+            .run_prompt_action(&CancellationToken::new(), &p, &opts, "")
             .await
         {
             Ok(out) if !out.prompt.trim().is_empty() => out,

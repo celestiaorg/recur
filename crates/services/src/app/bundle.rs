@@ -505,12 +505,6 @@ impl AppServices {
                 message: String::new(),
             });
         }
-        if recur_bundles::is_script_interpreter(&prompt.complete_interpreter) {
-            return Err(Error::new(format!(
-                "prompt {:?} complete is {}: use CompiledCompleteModule",
-                id, prompt.complete_interpreter
-            )));
-        }
         let ctx = RunCtx::background().with_timeout(recur_bundles::PROMPT_COMPLETE_TIMEOUT);
         let mut arg = req.arg.trim().to_owned();
         let params = if req.params.is_empty() {
@@ -545,9 +539,13 @@ impl AppServices {
         }
         self.fill_prompt_git_env(&mut rc, &req.workspace_id);
         rc.bundle_settings = self.bundle_setting_env(&cat, &prompt.bundle_id);
-        let res = recur_bundles::run_prompt_complete_shebang(&ctx, &prompt, rc)
-            .await
-            .map_err(err)?;
+        let res = if recur_bundles::is_script_interpreter(&prompt.complete_interpreter) {
+            let cache = self.cache_dir()?;
+            recur_bundles::run_prompt_complete_type_script(&ctx, &cache, &prompt, &rc).await
+        } else {
+            recur_bundles::run_prompt_complete_shebang(&ctx, &prompt, rc).await
+        }
+        .map_err(err)?;
         Ok(PromptCompleteResultDto {
             hits: Some(res.hits.into_iter().map(to_hit).collect()),
             message: res.message,

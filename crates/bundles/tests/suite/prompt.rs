@@ -600,6 +600,34 @@ async fn run_prompt_type_script() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn run_prompt_complete_type_script_off_the_ui() {
+    let (_g, cache) = temp_dir();
+    let prompt = PromptAction {
+        id: "p-complete".into(),
+        complete_interpreter: INTERPRETER_TYPESCRIPT.into(),
+        complete_body: "return { hits: [{ insert: `${ctx.arg}=${ctx.args}`, label: 'Hit', detail: String(ctx.diagnostics.length) }], message: 'm' }".into(),
+        ..Default::default()
+    };
+    let rc = PromptRunContext {
+        args: "12".into(),
+        complete_arg: "issue".into(),
+        ..Default::default()
+    };
+    let res = run_prompt_complete_type_script(&shebang_ctx(), &cache, &prompt, &rc)
+        .await
+        .unwrap();
+    assert_eq!(res.message, "m");
+    assert_eq!(
+        (
+            res.hits[0].insert.as_str(),
+            res.hits[0].label.as_str(),
+            res.hits[0].detail.as_str()
+        ),
+        ("issue=12", "Hit", "0")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn shipped_commit_prompts_honor_conventional_commits() {
     let (_g, cache) = temp_dir();
     let prompts = chat_prompts();

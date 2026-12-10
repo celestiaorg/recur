@@ -360,6 +360,11 @@ body.typing .docked .line { display: none; }
 .user { margin-inline-start: auto; width: fit-content; max-width: 86%; background: var(--amber-d); border: 1px solid color-mix(in srgb, var(--amber) 16%, transparent); border-radius: 8px; padding: 9px 13px; white-space: pre-wrap; user-select: none; -webkit-user-select: none; }
 .user.sending { border-style: dashed; border-color: var(--line-bright); }
 .user.sending > .faint { display: block; font-size: .75rem; }
+.user .pics { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.user .pics:first-child { margin-top: 0; }
+.user .pics img { display: block; max-width: 200px; max-height: 160px; border-radius: 6px; border: 1px solid var(--line); background: var(--pane-2); }
+.user .pics button { padding: 0; }
+img.whole { display: block; max-width: 100%; margin: 0 auto; }
 .steps-head { min-height: 36px; display: flex; align-items: center; gap: 6px; color: var(--muted-t); font-size: .8125rem; width: 100%; }
 .steps-head .icon { width: .8125rem; height: .8125rem; color: var(--faint-t); transition: rotate .12s; }
 .steps-head[aria-expanded="true"] .icon { rotate: 90deg; }
@@ -413,6 +418,13 @@ body.typing .screen .foot { padding-bottom: 8px !important; }
 .composer:has(textarea:focus) { border-color: color-mix(in srgb, var(--amber) 45%, var(--line-bright)); }
 .composer textarea { border: 0; background: none; min-height: 0; padding: 12px 14px 4px; overflow-y: auto; border-radius: 14px; }
 .in-row { display: flex; align-items: center; gap: 6px; padding: 2px 6px 6px; min-width: 0; }
+.in-row > .ib { width: 40px; height: 40px; }
+.attached { display: flex; gap: 8px; overflow-x: auto; padding: 10px 12px 0; }
+.attached:empty { display: none; }
+.thumb { position: relative; flex: none; }
+.thumb img { display: block; width: 64px; height: 64px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
+.thumb button { position: absolute; top: -6px; right: -6px; width: 24px; height: 24px; border-radius: 12px; display: grid; place-items: center; background: var(--pane-2); border: 1px solid var(--line-bright); color: var(--muted-t); }
+.thumb button .icon { width: .875rem; height: .875rem; }
 .send { flex: none; display: flex; gap: 8px; margin-left: auto; }
 .go, .stop { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; background: var(--amber); color: var(--on-amber); }
 .stop { background: var(--coral); color: #0a0c10; }

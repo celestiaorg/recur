@@ -12,7 +12,7 @@ export class HostError extends Error {
   }
 }
 
-function randomId() {
+export function randomId() {
   return [...crypto.getRandomValues(new Uint8Array(16))]
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");

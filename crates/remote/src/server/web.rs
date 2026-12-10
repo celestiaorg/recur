@@ -47,7 +47,7 @@ const ICONS: &[(&str, &str)] = icons! {
     "app/pocket-knife" "app/queue-pop-out" "app/refresh-cw" "app/search" "app/send"
     "app/server" "app/server-off" "app/settings" "app/sev-critical" "app/sev-high" "app/sev-info" "app/sev-low"
     "app/sev-medium" "app/shield" "app/split" "app/trash" "app/triangle-alert" "app/undo" "app/upload" "app/x"
-    "provider/claude" "provider/codex" "provider/cursor" "provider/generic"
+    "lucide/image-plus" "provider/claude" "provider/codex" "provider/cursor" "provider/generic"
 };
 
 /// One file of `<symbol>`s.

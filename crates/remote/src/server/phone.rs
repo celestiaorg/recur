@@ -1,8 +1,8 @@
 //! What the phone page calls beyond the service methods `methods.txt` gives it: small read models
 //! (a service's own lists carry project environments, whole diffs and transcripts) and writes
 //! that take only what a phone may choose. Of a model's flags that is its effort, from the values
-//! the host's catalog offers. A phone cannot pass attachments, display text or a fresh session,
-//! and cannot start Autopilot. On a pull request it may approve, comment in the conversation,
+//! the host's catalog offers. A phone may attach images to a message, and cannot pass display
+//! text or a fresh session, or start Autopilot. On a pull request it may approve, comment in the conversation,
 //! and merge the way the project's settings say. On a workspace it may run the git actions the
 //! desktop's titlebar offers it then, the same way.
 
@@ -12,12 +12,15 @@ mod steps;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use recur_agent_tools::display::permission_tools::permission_tool_label;
 use recur_domain::{
-    Agent, CHAT_MODE_AGENT, ChatItem, Check, Finding, Flags, Plan, Pr, PrSource, Project, Settings,
-    UPDATE_WORKSPACE_AUTOSTASH, UPDATE_WORKSPACE_CONFLICT, UPDATE_WORKSPACE_NOOP,
-    UpdateWorkspaceResult, Workspace, WorkspaceBrief, WorkspaceChatTab, WorkspaceLandState,
-    WorkspaceStart, effective_merge_method, effective_update_base_method, normalize_chat_mode,
+    Agent, CHAT_MODE_AGENT, ChatAttachment, ChatItem, Check, Finding, Flags, Plan, Pr, PrSource,
+    Project, Settings, UPDATE_WORKSPACE_AUTOSTASH, UPDATE_WORKSPACE_CONFLICT,
+    UPDATE_WORKSPACE_NOOP, UpdateWorkspaceResult, Workspace, WorkspaceBrief, WorkspaceChatTab,
+    WorkspaceLandState, WorkspaceStart, effective_merge_method, effective_update_base_method,
+    normalize_chat_mode,
 };
 use recur_engine::view::modes::{
     CatalogModel, chat_has_started, resolved_default_for_mode, ws_run_active,
@@ -56,6 +59,7 @@ pub const METHODS: &[&str] = &[
     "phone.git",
     "phone.git_actions",
     "phone.home",
+    IMAGE,
     "phone.inbox",
     MARKDOWN,
     "phone.models",
@@ -76,6 +80,8 @@ pub const METHODS: &[&str] = &[
 /// Called many times while text streams, and harmless to run again: its results are not
 /// remembered.
 pub(super) const MARKDOWN: &str = "phone.markdown";
+/// Not remembered either: images would crowd out the results that must be.
+pub(super) const IMAGE: &str = "phone.image";
 
 /// The modes a phone may choose.
 const MODES: [&str; 4] = ["agent", "ask", "plan", "review"];
@@ -106,7 +112,6 @@ pub(super) fn check(method: &str, args: &Args) -> Result<()> {
     let refused = match method {
         // "For the rest of the turn" is more than the one call the phone showed.
         "permissions.answer_permission" => "remember",
-        "questions.answer_question" => "attachments",
         "prs.merge_pr" => "method",
         // A note on a line waits for a review a phone cannot write.
         "prs.add_pr_comment" => "file",
@@ -167,7 +172,8 @@ pub(super) async fn run(hub: &Hub, device: &str, method: &str, mut args: Args) -
             Ok(json!(render(vec![text]).await.remove(0)))
         }
         "phone.sandbox" => sandbox(s, &args).await,
-        "phone.send" => send(s, &args).await,
+        "phone.send" => send(s, &mut args).await,
+        IMAGE => image(s, args.str("workspace_id"), args.str("file")).await,
         "phone.create" => create(s, &args).await,
         "phone.prs" => prs(s).await,
         "phone.pr" => pr(s, args.str("id")).await,
@@ -1037,7 +1043,12 @@ fn row(i: &ChatItem, root: &str, html: &mut impl Iterator<Item = String>) -> Opt
             if text.trim_matches(['\u{2060}', ' ', '\n']).is_empty() && i.attachments.is_empty() {
                 return None;
             }
-            json!({ "k": "user", "text": text.trim(), "images": i.attachments.len(), "ts": i.ts })
+            let images: Vec<_> = i
+                .attachments
+                .iter()
+                .map(|a| json!({ "file": a.url.rsplit('/').next(), "name": a.name }))
+                .collect();
+            json!({ "k": "user", "text": text.trim(), "images": images, "ts": i.ts })
         }
         (_, "thinking") if !i.text.trim().is_empty() => {
             json!({ "k": "think", "text": clip(i.text.trim(), MAX_THINKING) })
@@ -1268,9 +1279,36 @@ async fn route(
     Ok(Some((target, p.mode.clone(), opened)))
 }
 
-async fn send(s: &Services, args: &Args) -> Result<Value> {
+/// An image a user message carries, as a `data:` URL.
+async fn image(s: &Services, ws: &str, file: &str) -> Result<Value> {
+    // The asset fetch percent-decodes and splits on `?`, so only plain names make the URL.
+    let plain = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('.')
+            && s.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c))
+    };
+    if !plain(ws) || !plain(file) {
+        return Err(bad("no such image"));
+    }
+    let a = s
+        .assets
+        .fetch_asset(&format!("/workspaces/{ws}/attachments/{file}"))
+        .await
+        .map_err(|e| CallError::new(ErrorCode::Service, e.message))?;
+    if !a.content_type.starts_with("image/") {
+        return Err(bad("no such image"));
+    }
+    Ok(json!(format!(
+        "data:{};base64,{}",
+        a.content_type,
+        STANDARD.encode(&a.body)
+    )))
+}
+
+async fn send(s: &Services, args: &mut Args) -> Result<Value> {
+    let images: Vec<ChatAttachment> = args.take::<Option<_>>("images")?.unwrap_or_default();
     let (ws, code, text) = (args.str("workspace_id"), args.str("code"), args.str("text"));
-    if text.trim().is_empty() {
+    if text.trim().is_empty() && images.is_empty() {
         return Err(CallError::new(ErrorCode::BadArgs, "the message is empty"));
     }
     let tabs = s.workspaces.list_workspace_chats(ws).await?;
@@ -1333,7 +1371,7 @@ async fn send(s: &Services, args: &Args) -> Result<Value> {
     }
     let reply = s
         .workspaces
-        .send_workspace_message(ws, code, text, &pick.0, &pick.1, &[], mode, "", false)
+        .send_workspace_message(ws, code, text, &pick.0, &pick.1, &images, mode, "", false)
         .await;
     // The send ends with the turn, so a chat it opened that is still empty ran nothing: the desktop
     // leaves no chat then, and neither does a phone.

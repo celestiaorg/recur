@@ -58,11 +58,11 @@ A phone's lists and writes are `phone.*` methods (`src/server/phone.rs`, also de
 
 | Call | A phone chooses | The host fills in |
 |---|---|---|
-| `phone.send` | workspace, chat, text; for this message on, a mode (`agent`, `ask`, `plan`, `review`), a model of the host's catalog, and an effort that the catalog offers for it | Otherwise the tab's own model, flags and mode. Other flags stay what the tab has where the model has them, else the model's defaults. Refused when the message would start a workflow, and a mode is refused in a workflow's chat. A prompt action with a mode goes where the desktop sends it (`pick_prompt_tab`: an idle chat in its mode and group, else a new one) in that chat's model, and the answer is `{code, note}`. A chat opened for it that is still empty when the send ends is closed, as the desktop opens none for an action that sends nothing |
+| `phone.send` | workspace, chat, text, images (`{id, name, mime, data}`, base64, checked as a desktop paste is); for this message on, a mode (`agent`, `ask`, `plan`, `review`), a model of the host's catalog, and an effort that the catalog offers for it | Otherwise the tab's own model, flags and mode. Other flags stay what the tab has where the model has them, else the model's defaults. Refused when the message would start a workflow, and a mode is refused in a workflow's chat. A prompt action with a mode goes where the desktop sends it (`pick_prompt_tab`: an idle chat in its mode and group, else a new one) in that chat's model, and the answer is `{code, note}`. A chat opened for it that is still empty when the send ends is closed, as the desktop opens none for an action that sends nothing |
 | `phone.create` | project, machine, base branch, mode, model, effort, first message | The model's default flags. The host sends the first message when the worktree is ready, so the phone may lock |
 | `phone.move` | workspace, machine, whether it stops what runs; that it recovers, which must be what the host finds too | Why a place is refused, the save that goes on (`places.md`, Ownership and moving) |
 | `answer_permission` | allow or deny, reason | `remember` is refused: the phone showed one call |
-| `answer_question` | choice, text | Attachments are refused |
+| `answer_question` | choice, text, images | |
 
 What it reads, and why that is little:
 
@@ -74,14 +74,14 @@ What it reads, and why that is little:
 | `phone.moves`, `phone.move_places` | The moves under way; where a workspace may go, the titles of programs that would end, the names of files a save lacks | Files a move offers to copy |
 | `phone.home`, `phone.inbox`, `phone.prs` | The sidebar, the Inbox and the PR list as rows; mode defaults; whether follow-ups queue; sandboxes' states and the names of profiles | Environments, commands, paths, transcripts, settings |
 | `phone.workspace` | Branch, base, state, chats, plan, PR, at most 50 open findings | The worktree's path |
-| `phone.chat`, `phone.step` | 200 rows a page, each tool call as a worded line (`phone/steps.rs`, as `crates/panes/chat/src/tools.rs` words it); one call's detail, cut at 64 KB | Tool bodies in the page; the worktree's path in file names |
+| `phone.chat`, `phone.step`, `phone.image` | 200 rows a page, each tool call as a worded line (`phone/steps.rs`, as `crates/panes/chat/src/tools.rs` words it); one call's detail, cut at 64 KB; a user message's image by file name, from that workspace's attachments only, as a `data:` URL | Tool bodies in the page; the worktree's path in file names |
 | `phone.changes` | At most 1,000 changed files of a workspace, a turn (`message_id`) or a PR (`pr_id`), with counts | Lines |
 | `phone.sandbox` | Wakes one, has it sleep, tries again or gives up (`phone.create` starts one) | Keeping it awake, profiles, limits (removing its workspace deletes it) |
 | `phone.diff` | One of those files, 400 lines a page and 20,000 in all, lines cut at 2,000 bytes | Any path the same source does not list as changed: `path` selects from the list and opens nothing |
 
 On a pull request a phone may comment in the conversation, approve, mark a draft ready and merge; the merge method is the project's, and line notes and other review kinds are refused (`phone::check`). An approval sends the line notes left pending on the desktop, and the confirm counts them. The page offers the merge by the desktop's rule (`pr_merge_action`), without Fix checks, Resolve conflicts and Update with base, which are asked for in the workspace's chat. It may also open another chat in a workspace, retry a workflow, and remove a workspace after reading its discard risk; removing a sandbox's workspace deletes its box.
 
-Permission mode is a machine setting and phones cannot reach settings, so a phone cannot turn on bypass. It can ask an agent to do anything and approve that agent's calls; text it sends expands prompt actions (`/name`, and `/name args` for one that takes args) and skills as typing them on the desktop does. `phone.markdown` results are not remembered: it is pure and runs many times a minute while text streams.
+Permission mode is a machine setting and phones cannot reach settings, so a phone cannot turn on bypass. It can ask an agent to do anything and approve that agent's calls; text it sends expands prompt actions (`/name`, and `/name args` for one that takes args) and skills as typing them on the desktop does. `phone.markdown` results are not remembered: it is pure and runs many times a minute while text streams. Nor are `phone.image` results, which would crowd out those that must be.
 
 A desktop token can open a terminal, so it is worth as much as ssh access. Enforcement is on the host, by method table (`crates/remote/methods.txt`), default deny. "Never read back" means a settings read carries a marker (`recur_remote::REDACTED`) where a credential is set; a write that still has the marker keeps the stored value, an empty one clears it.
 

@@ -9,12 +9,12 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 use recur_domain::{
-    Agent, BriefingCounts, BriefingSnapshot, ChatItem, Commit, DiffLine, DiffStat,
+    Agent, BriefingCounts, BriefingSnapshot, ChatImageRef, ChatItem, Commit, DiffLine, DiffStat,
     EscalationOption, FileDiff, FileDiffResult, Finding, InboxItem, PermissionRequest, Plan,
     PlanStep, PrReviewer, UserQuestion, Workspace, WorkspaceBrief, WorkspaceChatTab,
 };
 use recur_remote::{DeviceKind, Devices, Limits, Options, PassThrough, Relay, Server};
-use recur_services::api::WorkspaceChatSelection;
+use recur_services::api::{Asset, AssetError, WorkspaceChatSelection};
 use recur_services::fake::{Answer, Fake, Overrides, Seed};
 use recur_services::machines::MachineState;
 use recur_services::{AppEvent, Error, Services};
@@ -46,6 +46,8 @@ struct State {
     chats: Vec<Chat>,
     /// Chats ever opened, so a closed chat's code is never handed out again.
     next_chat: usize,
+    /// Pasted images by URL: their type and base64 bytes.
+    images: HashMap<String, (String, String)>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -486,7 +488,13 @@ fn set_busy(st: &Shared, services: &Services, chat: &Chat, busy: bool) {
 }
 
 /// A turn as the engine streams one: the user row, a tool step, text, the turn end.
-async fn run_turn(st: Shared, services: Services, chat: Chat, message: String) {
+async fn run_turn(
+    st: Shared,
+    services: Services,
+    chat: Chat,
+    message: String,
+    attachments: Vec<ChatImageRef>,
+) {
     let pause = || tokio::time::sleep(Duration::from_millis(60));
     let tag = |extra: Value| {
         let mut v = json!({ "workspaceId": chat.0, "code": chat.1 });
@@ -496,7 +504,10 @@ async fn run_turn(st: Shared, services: Services, chat: Chat, message: String) {
         v
     };
     let push = |i: ChatItem| st.lock().items.entry(chat.clone()).or_default().push(i);
-    push(text("user", &message));
+    push(ChatItem {
+        attachments,
+        ..text("user", &message)
+    });
     services.emit(event("session.user", tag(json!({ "text": message }))));
     set_busy(&st, &services, &chat, true);
     pause().await;
@@ -593,7 +604,24 @@ fn overrides(
         log.clone(),
         log.clone(),
     );
+    let pasted = at(st);
     Overrides::default()
+        .fetch_asset(move |_, url| {
+            use base64::Engine as _;
+            let (mime, data) = pasted
+                .lock()
+                .images
+                .get(&url)
+                .cloned()
+                .ok_or_else(AssetError::not_found)?;
+            Ok(Asset {
+                content_type: mime,
+                body: base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .unwrap_or_default(),
+                ..Default::default()
+            })
+        })
         .get_briefing(move |seed, ()| Ok(briefing(seed, &a.lock())))
         .list_loop_agents(move |_, ws| Ok(agents(&b.lock(), &ws)))
         .list_pending_permissions(move |_, ()| Ok(c.lock().permissions.clone()))
@@ -868,7 +896,22 @@ fn overrides(
                         })));
                         return Ok("\u{2060}inject".to_owned());
                     }
-                    run_turn(st, services, chat, message).await;
+                    let refs = attachments
+                        .iter()
+                        .map(|a| {
+                            let url = format!("/workspaces/{}/attachments/{}.png", chat.0, a.id);
+                            st.lock()
+                                .images
+                                .insert(url.clone(), (a.mime.clone(), a.data.clone()));
+                            ChatImageRef {
+                                id: a.id.clone(),
+                                name: a.name.clone(),
+                                mime: a.mime.clone(),
+                                url,
+                            }
+                        })
+                        .collect();
+                    run_turn(st, services, chat, message, refs).await;
                     Ok("The working tree is **clean**, and the session tests pass. Nothing else to change.".to_owned())
                 })
             }

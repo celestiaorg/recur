@@ -239,13 +239,6 @@ async fn a_phone_may_not_widen_an_answer() {
             .await;
         assert_eq!(f["error"].is_null(), ok, "{f}");
     }
-    let question = |attachments: Value| json!({ "id": "x", "choice": "", "free_text": "a", "attachments": attachments });
-    for (id, attachments, ok) in [(4, json!([{ "id": "1" }]), false), (5, json!([]), true)] {
-        let f = raw
-            .call(id, "questions.answer_question", question(attachments))
-            .await;
-        assert_eq!(f["error"].is_null(), ok, "{f}");
-    }
     // On a pull request: the project's merge method, the conversation, and an approval.
     let comment = |file: &str| json!({ "pr_id": "482", "file": file, "line": 0, "body": "b", "start_line": 0, "finding_id": "" });
     for (id, method, args, ok) in [
@@ -370,6 +363,81 @@ async fn a_send_uses_the_tabs_own_model_and_flags() {
         .await;
     assert_eq!(f["error"]["code"], "badArgs");
     assert_eq!(sent.lock().len(), 1);
+    let image = json!({ "id": "p1", "name": "a.png", "mime": "image/png", "data": "iVBORw0KGgo=" });
+    let f = raw
+        .call(
+            3,
+            "phone.send",
+            json!({ "workspace_id": "LOOP-2231", "code": "PA", "text": "", "images": [image] }),
+        )
+        .await;
+    assert!(f["error"].is_null(), "{f}");
+    let got = sent.lock()[1].clone();
+    assert_eq!((&got[2], &got[5]), (&json!(""), &json!(1)));
+}
+
+#[tokio::test]
+async fn a_phone_sees_a_messages_images_and_nothing_else() {
+    use recur_domain::ChatImageRef;
+    use recur_services::api::{Asset, AssetError};
+    let overrides = Overrides::default()
+        .workspace_chat_items(|_, _| {
+            Ok(vec![ChatItem {
+                attachments: vec![ChatImageRef {
+                    id: "p1".into(),
+                    name: "shot.png".into(),
+                    mime: "image/png".into(),
+                    url: "/workspaces/LOOP-2231/attachments/p1.png".into(),
+                }],
+                ..item("user", "text", "look ⟦attachment:p1⟧")
+            }])
+        })
+        .fetch_asset(|_, url| match url.as_str() {
+            "/workspaces/LOOP-2231/attachments/p1.png" => Ok(Asset {
+                content_type: "image/png".into(),
+                body: vec![1, 2, 3],
+                ..Default::default()
+            }),
+            "/workspaces/LOOP-2231/attachments/notes.txt" => Ok(Asset {
+                content_type: "text/plain".into(),
+                body: b"secret".to_vec(),
+                ..Default::default()
+            }),
+            _ => Err(AssetError::not_found()),
+        });
+    let host = Host::start(Fake::fresh(overrides).services()).await;
+    let mut raw = phone(&host).await;
+    let f = raw
+        .call(
+            1,
+            "phone.chat",
+            json!({ "workspace_id": "LOOP-2231", "code": "PA" }),
+        )
+        .await;
+    let row = &f["ok"]["rows"][0];
+    assert_eq!(row["text"], "look");
+    assert_eq!(
+        row["images"],
+        json!([{ "file": "p1.png", "name": "shot.png" }])
+    );
+    let image = |file: &str| json!({ "workspace_id": "LOOP-2231", "file": file });
+    let f = raw.call(2, "phone.image", image("p1.png")).await;
+    assert_eq!(f["ok"], "data:image/png;base64,AQID");
+    let bad = [
+        "notes.txt",
+        "../../secrets.json",
+        "..",
+        "..%2F..%2FOTHER%2Fscreenshots%2Fs.png",
+    ];
+    for (id, file) in (3..).zip(bad) {
+        let f = raw.call(id, "phone.image", image(file)).await;
+        assert!(f["ok"].is_null(), "{file}: {f}");
+    }
+    for (id, ws) in [(10, "OTHER/artifacts/x.svg?"), (11, "LOOP-2231%2F..")] {
+        let args = json!({ "workspace_id": ws, "file": "p1.png" });
+        let f = raw.call(id, "phone.image", args).await;
+        assert!(f["ok"].is_null(), "{ws}: {f}");
+    }
 }
 
 #[tokio::test]

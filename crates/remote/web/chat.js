@@ -6,7 +6,7 @@ import { diffLines, fileRows } from "./diff.js";
 import { actions, placeIcon, sandbox, sandboxActs, sandboxIcon } from "./home.js";
 import * as move from "./move.js";
 import * as nav from "./nav.js";
-import { HostError } from "./net.js";
+import { HostError, randomId } from "./net.js";
 import {
   MODES, OFFLINE, act, ago, base, copy, copyButton, dir, duration, findingTitle, h, html, icon, longPress, menu, modeIcon,
   modeLabel, pick, place, plural, reduced, severity, skeleton, toast, visible,
@@ -23,6 +23,15 @@ const COMPLETE_DELAY = 200;
 const DRAFTS = "recur.drafts";
 const QUEUED = "recur.queued";
 const MAX_DRAFTS = 50;
+/** What the host takes as a pasted image; anything else a phone picks is redrawn as JPEG. */
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+/** A larger photo is scaled down to this edge, or redrawn when its file is larger than that. */
+const MAX_EDGE = 2048;
+const MAX_IMAGE = 4 << 20;
+/** A message's images as base64, well under the host's 16 MiB frame. */
+const MAX_ATTACHED = 10 << 20;
+const attachedSize = (images) => images.reduce((n, p) => n + p.data.length, 0);
+const MAX_PICTURES = 32 << 20;
 /** The titlebar's git actions: the agent does those that are prompt actions, the host the rest. */
 const GIT = {
   commit: "git-commit", update: "arrow-up", push: "upload", merge: "git-merge", "open-pr": "git-pull-request",
@@ -32,7 +41,7 @@ const AGENT_GIT = ["commit", "open-pr"];
 const CONFIRM_GIT = ["merge", "force-push-pr"];
 
 // By `<workspace>/<code>`, so they survive a look at another screen and a reload. Queued messages
-// (`{text, id, client}`) wait for the host and for the chat's turn to end, then go in order. Once
+// (`{text, images, id, client}`) wait for the host and for the chat's turn to end, then go in order. Once
 // sent, one keeps its call id until it has an answer, so asking again never runs it twice.
 const drafts = new Map();
 const queued = new Map();
@@ -46,6 +55,19 @@ try {
 }
 /** Mode, model and effort chosen for the next message. */
 const picks = new Map();
+/** Images chosen for the next message (`{id, name, mime, data}`), while the page runs. */
+const attached = new Map();
+/** Images of user messages as `{got, size}` of a `data:` URL, by `<workspace>/<file>`, oldest first. */
+const pictures = new Map();
+/** Message images not yet scrolled near, and what fetches each. */
+const unseen = new WeakMap();
+const seen = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    seen.unobserve(e.target);
+    unseen.get(e.target)?.();
+  }
+}, { rootMargin: "400px" });
 /** First messages the host sends once their worktree is ready. */
 const first = new Map();
 const keyOf = (ws, code) => `${ws}/${code}`;
@@ -58,14 +80,68 @@ function draft(key, text) {
 }
 
 function keepQueue() {
-  const all = [...queued].filter(([, list]) => list.length)
-    .map(([key, list]) => [key, list.map(({ text, id, client }) => ({ text, id, client }))]);
-  localStorage.setItem(QUEUED, JSON.stringify(Object.fromEntries(all)));
+  const all = (images) => Object.fromEntries([...queued].filter(([, list]) => list.length)
+    .map(([key, list]) => [key, list.map(({ text, id, client, ...m }) => ({ text, id, client, images: images ? m.images : undefined }))]));
+  try {
+    localStorage.setItem(QUEUED, JSON.stringify(all(true)));
+  } catch {
+    // simplify: images that do not fit in storage wait in memory only; a reload sends the text alone.
+    localStorage.setItem(QUEUED, JSON.stringify(all(false)));
+  }
 }
 
-function enqueue(key, text) {
-  queued.set(key, [...(queued.get(key) || []), { text }]);
+function enqueue(key, { text, images }) {
+  queued.set(key, [...(queued.get(key) || []), { text, images }]);
   keepQueue();
+}
+
+/** Images go back to the composer. */
+function reattach(key, images = []) {
+  const all = [...images, ...(attached.get(key) || [])];
+  if (all.length) attached.set(key, all);
+  else attached.delete(key);
+}
+
+/** A picked file as the host takes it: a large photo is scaled down, another type redrawn. */
+async function prepare(file) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height));
+  let blob = file;
+  if (scale < 1 || file.size > MAX_IMAGE || !IMAGE_TYPES.includes(file.type)) {
+    const canvas = h("canvas", { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) });
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.85));
+  }
+  bitmap.close();
+  if (!blob) throw new Error("unreadable");
+  const url = await new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
+  return { id: `phone-${randomId()}`, name: file.name, mime: blob.type, data: url.slice(url.indexOf(",") + 1) };
+}
+
+/** A user message's image, fetched once. */
+function fetchPicture(ws, file) {
+  const key = `${ws}/${file}`;
+  let p = pictures.get(key);
+  if (!p) {
+    p = { got: app.call("phone.image", { workspace_id: ws, file }), size: 0 };
+    pictures.set(key, p);
+    p.got.then((src) => {
+      p.size = src.length;
+      let total = 0;
+      for (const x of pictures.values()) total += x.size;
+      for (const [k, x] of pictures) {
+        if (total <= MAX_PICTURES || x === p) break;
+        total -= x.size;
+        pictures.delete(k);
+      }
+    }, () => pictures.get(key) === p && pictures.delete(key));
+  }
+  return p.got;
 }
 
 function dequeue(key, entry) {
@@ -75,7 +151,7 @@ function dequeue(key, entry) {
 }
 
 export function forget() {
-  for (const m of [drafts, queued, picks, first]) m.clear();
+  for (const m of [drafts, queued, picks, first, attached, pictures]) m.clear();
 }
 
 let view = null;
@@ -122,7 +198,7 @@ export function online() {
       continue;
     }
     dequeue(key, head);
-    failed(key, head.text, new HostError("outcomeUnknown", "The connection was lost: this may or may not have been sent. Check before trying again."));
+    failed(key, head, new HostError("outcomeUnknown", "The connection was lost: this may or may not have been sent. Check before trying again."));
   }
 }
 
@@ -136,7 +212,7 @@ function flush(ws, code) {
   if (!next || next.going || !app.online()) return;
   const shown = shownChat(key);
   if (shown) return shown.deliver(next);
-  post(key, next, { workspace_id: ws, code, text: next.text }).catch((e) => waits(key, next) || failed(key, next.text, e));
+  post(key, next, { workspace_id: ws, code, text: next.text, images: next.images }).catch((e) => waits(key, next) || failed(key, next, e));
 }
 
 /** Sends a message; one that waited leaves the queue once the host answered, and the next goes. */
@@ -169,10 +245,11 @@ async function post(key, entry, args) {
 const waits = (key, entry) => Boolean(queued.get(key)?.includes(entry));
 
 /** It was not sent, or nobody knows: the person decides. */
-function failed(key, text, e) {
+function failed(key, message, e) {
   const shown = shownChat(key);
-  if (shown) return shown.failed(text, e);
-  draft(key, [text, drafts.get(key)].filter(Boolean).join("\n\n"));
+  if (shown) return shown.failed(message, e);
+  draft(key, [message.text, drafts.get(key)].filter(Boolean).join("\n\n"));
+  reattach(key, message.images);
   toast(e.message, true);
 }
 
@@ -181,6 +258,7 @@ function unqueue(key) {
   const back = list.filter((m) => !m.going);
   if (!back.length) return false;
   draft(key, [...back.map((m) => m.text), drafts.get(key)].filter(Boolean).join("\n\n"));
+  reattach(key, back.flatMap((m) => m.images || []));
   queued.set(key, list.filter((m) => m.going));
   keepQueue();
   return true;
@@ -235,7 +313,11 @@ class Chat {
     this.picks = h("div.picks");
     this.buttons = h("div.send");
     this.slash = h("div.menu.slash", { "aria-label": "Commands" });
-    this.card = h("form.composer", { onsubmit: (e) => e.preventDefault() }, this.text, h("div.in-row", null, this.picks, this.buttons));
+    this.file = h("input", { type: "file", accept: "image/*", multiple: true, hidden: true, onchange: () => this.pickImages() });
+    this.attach = h("button.ib", { "aria-label": "Add images", onclick: () => this.file.click() }, icon("image-plus"));
+    this.strip = h("div.attached");
+    this.card = h("form.composer", { onsubmit: (e) => e.preventDefault() },
+      this.strip, this.text, h("div.in-row", null, this.attach, this.picks, this.buttons), this.file);
     frame.foot.append(this.latest, this.away, this.cards, this.queue, this.slash, this.card);
 
     this.scroller.addEventListener("scroll", () => {
@@ -248,6 +330,7 @@ class Chat {
     this.list.append(...skeleton(4, "div.skel.prose"));
     this.drawTop();
     this.drawComposer();
+    this.drawAttached();
     this.reload();
   }
 
@@ -579,7 +662,7 @@ class Chat {
   row(r, last) {
     switch (r.k) {
       case "user": {
-        const el = h("div.user", null, r.text, r.images > 0 && h("span.faint", null, ` ${plural(r.images, "image")}`));
+        const el = h("div.user", null, r.text, r.images?.length > 0 && h("div.pics", null, ...r.images.map((p) => this.picture(p))));
         return longPress(el, () => menu("Message", [["copy", "Copy", () => copy(r.text)]]));
       }
       case "text":
@@ -589,6 +672,17 @@ class Chat {
       default:
         return h("p.note", null, r.text);
     }
+  }
+
+  /** Fetched once scrolled near, shown once it came; a tap opens it whole. */
+  picture({ file, name }) {
+    const img = h("img", { alt: name || "Image" });
+    const el = h("button", { "aria-label": `Open ${name || "image"}`, onclick: () => img.src && nav.sheet({ title: name || "Image", body: h("img.whole", { src: img.src, alt: name || "Image" }), full: true }) }, img);
+    unseen.set(el, () => fetchPicture(this.ws, file).then((src) => {
+      img.src = src;
+    }, () => el.replaceChildren(h("span.faint", null, name || "Image"))));
+    seen.observe(el);
+    return el;
   }
 
   /** "completed in 42s", what it filed, and what it changed. */
@@ -736,6 +830,7 @@ class Chat {
     const els = [
       ...this.notes.map((n) => h("p.note", null, n)),
       ...this.sending.map((s) => h("div.user.sending", null, s.text,
+        s.images?.length > 0 && h("div.pics", null, ...s.images.map((p) => h("img", { src: `data:${p.mime};base64,${p.data}`, alt: p.name }))),
         h("span.faint", null, s.error || (this.info?.settingUp ? "Sends when the worktree is ready" : "Sending…")))),
     ];
     if (this.live && !this.live.done) els.push(this.live.el);
@@ -751,14 +846,17 @@ class Chat {
   drawQueue() {
     const list = (queued.get(this.key) || []).filter((m) => !m.going);
     this.queue.replaceChildren(...list.map((entry) => h("div.queued", null,
-      h("span.caps", null, app.online() ? "Queued" : "Waiting to send"), h("span.line", null, entry.text),
+      h("span.caps", null, app.online() ? "Queued" : "Waiting to send"),
+      h("span.line", null, [entry.text, entry.images?.length && plural(entry.images.length, "image")].filter(Boolean).join(" · ")),
       h("button.act", { "aria-label": "Remove from queue", onclick: () => {
-        const { text } = entry;
+        const { text, images } = entry;
         dequeue(this.key, entry);
         draft(this.key, [text, this.text.value].filter(Boolean).join("\n\n"));
-        this.text.value = drafts.get(this.key);
+        reattach(this.key, images);
+        this.text.value = drafts.get(this.key) || "";
         this.grow();
         this.drawQueue();
+        this.drawAttached();
         this.drawButtons();
       } }, icon("x")))));
   }
@@ -944,8 +1042,44 @@ class Chat {
     }
   }
 
+  get images() {
+    return attached.get(this.key) || [];
+  }
+
+  setImages(list) {
+    if (list.length) attached.set(this.key, list);
+    else attached.delete(this.key);
+    this.drawAttached();
+    this.drawButtons();
+  }
+
+  async pickImages() {
+    const files = [...this.file.files];
+    this.file.value = "";
+    try {
+      const got = await Promise.all(files.map(prepare));
+      let room = MAX_ATTACHED - attachedSize(this.images);
+      const fit = [];
+      for (const p of got) {
+        if (p.data.length > room) continue;
+        fit.push(p);
+        room -= p.data.length;
+      }
+      this.setImages([...this.images, ...fit]);
+      if (fit.length < got.length) toast("Images over 10 MB in all go in another message.", true);
+    } catch {
+      toast(files.length > 1 ? "These images could not be read." : "This image could not be read.", true);
+    }
+  }
+
+  drawAttached() {
+    this.strip.replaceChildren(...this.images.map((p) => h("span.thumb", null,
+      h("img", { src: `data:${p.mime};base64,${p.data}`, alt: p.name }),
+      h("button", { "aria-label": `Remove ${p.name || "image"}`, onclick: () => this.setImages(this.images.filter((x) => x !== p)) }, icon("x")))));
+  }
+
   drawButtons() {
-    const has = Boolean(this.text.value.trim());
+    const has = Boolean(this.text.value.trim()) || this.images.length > 0;
     const online = app.online() && !this.closed;
     const queues = !app.online() && !this.closed;
     this.text.placeholder = app.online() && this.closed ? (app.sandbox(this.ws)?.closed ? app.sandbox(this.ws).closed : app.away(this.listed) ? `${app.away(this.listed).name} is offline` : "Read-only") : !online ? `${app.name()} is offline`
@@ -963,6 +1097,7 @@ class Chat {
       onclick: (e) => this.stop(e.currentTarget),
     }, icon("octagon-x"));
     this.buttons.replaceChildren(...[stop, send].filter(Boolean));
+    this.attach.disabled = Boolean(this.closed);
   }
 
   /** The `/` menu: prompt actions while the message is only `/name`, skills after any space, and
@@ -1020,40 +1155,45 @@ class Chat {
   }
 
   take() {
-    const text = this.text.value.trim();
+    const message = { text: this.text.value.trim(), images: this.images };
     this.text.value = "";
     this.slash.replaceChildren();
     draft(this.key, "");
+    attached.delete(this.key);
+    this.drawAttached();
     this.grow();
     this.drawButtons();
-    return text;
+    return message;
   }
 
   send(other) {
     const ask = app.inbox?.questions.find((q) => q.workspaceId === this.ws && q.agentCode === this.code);
     const steer = other ? !this.steersFirst : this.steersFirst;
-    const text = this.text.value.trim();
-    if (!text || this.closed) return;
-    this.take();
+    if ((!this.text.value.trim() && !this.images.length) || this.closed) return;
+    if (attachedSize(this.images) > MAX_ATTACHED) {
+      toast("Images are over 10 MB in all. Remove some to send.", true);
+      return;
+    }
+    const message = this.take();
     if (ask && app.online()) {
       // As on the desktop, a message to a chat that asked is the answer.
-      app.call("questions.answer_question", { id: ask.id, choice: "", free_text: text, attachments: [] })
-        .catch((e) => this.restore(text, e))
+      app.call("questions.answer_question", { id: ask.id, choice: "", free_text: message.text, attachments: message.images })
+        .catch((e) => this.restore(message, e))
         .finally(() => app.refresh());
       return;
     }
     if (!app.online() || (this.running && !steer)) {
-      enqueue(this.key, text);
+      enqueue(this.key, message);
       this.drawQueue();
       return;
     }
-    this.deliver({ text });
+    this.deliver(message);
   }
 
-  /** `message` is `{text}`, or a queued message. */
+  /** `message` is `{text, images}`, or a queued message. */
   async deliver(message) {
-    const { text } = message;
-    const entry = { text, after: this.total };
+    const { text, images } = message;
+    const entry = { text, images, after: this.total };
     const key = this.key;
     const all = picks.get(key);
     // A workflow's chat takes only Simplify from the phone.
@@ -1066,7 +1206,7 @@ class Chat {
     this.drawTail();
     this.toBottom();
     try {
-      const out = await post(key, message, { workspace_id: this.ws, code: this.code, text, ...chosen });
+      const out = await post(key, message, { workspace_id: this.ws, code: this.code, text, images, ...chosen });
       this.sending = this.sending.filter((s) => s !== entry);
       // A prompt action goes to the chat the host picked for it.
       const note = out?.code ? out.note : out;
@@ -1085,24 +1225,26 @@ class Chat {
       this.sending = this.sending.filter((s) => s !== entry);
       if (chosen && e.code !== "outcomeUnknown") picks.set(key, { ...chosen, ...picks.get(key) });
       if (waits(key, message)) this.drawTail();
-      else this.failed(text, e, entry);
+      else this.failed(message, e, entry);
     }
   }
 
-  failed(text, e, entry = { text, after: this.total }) {
+  failed(message, e, entry = { ...message, after: this.total }) {
     if (e.code === "outcomeUnknown") {
       entry.error = e.message;
       this.sending.push(entry);
       this.drawTail();
     } else {
       this.drawTail();
-      this.restore(text, e);
+      this.restore(message, e);
     }
   }
 
-  restore(text, e) {
+  restore({ text, images }, e) {
     this.text.value = [text, this.text.value].filter(Boolean).join("\n\n");
     draft(this.key, this.text.value);
+    reattach(this.key, images);
+    this.drawAttached();
     this.grow();
     this.drawButtons();
     toast(e.message, true);
@@ -1110,9 +1252,10 @@ class Chat {
 
   stop(button) {
     if (unqueue(this.key)) {
-      this.text.value = drafts.get(this.key);
+      this.text.value = drafts.get(this.key) || "";
       this.grow();
       this.drawQueue();
+      this.drawAttached();
     }
     return act(button, () => app.call("workspaces.cancel_workspace_message", { workspace_id: this.ws, code: this.code }));
   }

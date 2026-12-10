@@ -281,6 +281,15 @@ try {
   assert.deepEqual([sent[1].mode, sent[1].flags], ["", { effort: "high" }]);
   assert.deepEqual(await calls("remember_workspace_chat_selection"), [{ ws: "LOOP-2231", code: "PA", mode: "ask", on: false }]);
 
+  // An image goes with a message, and comes back in the transcript.
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  await at(".composer input[type=file]").setInputFiles({ name: "dot.png", mimeType: "image/png", buffer: png });
+  await expect(at(".attached img")).toHaveCount(1);
+  await at(".composer").getByRole("button", { name: "Send" }).click();
+  await expect(at(".attached img")).toHaveCount(0);
+  await expect(at(".user:not(.sending) .pics img").last()).toHaveAttribute("src", /^data:image\/png;base64,/);
+  assert.deepEqual((await calls("send_workspace_message")).at(-1).attachments, 1);
+
   await cmd("busy", { ws: "LOOP-2231", code: "PA", on: true });
   await at(".composer").getByRole("button", { name: "Stop", exact: true }).click();
   await expect.poll(() => calls("cancel_workspace_message")).toEqual([{ ws: "LOOP-2231", code: "PA" }]);

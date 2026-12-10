@@ -101,7 +101,6 @@ async fn a_phone_may_call_only_the_allowlist() {
     // Their sample arguments set what a phone may not (`phone::a_phone_may_not_widen_an_answer`).
     let narrowed = [
         "permissions.answer_permission",
-        "questions.answer_question",
         "prs.add_pr_comment",
         "prs.merge_pr",
         "prs.submit_review",

@@ -42,6 +42,8 @@ const MAX_CLIENT_ID: usize = 64;
 const MAX_PENDING_OPS: usize = 256;
 /// Streaming text a client has rendered at once.
 const MAX_RENDERING: usize = 4;
+/// Message images a client has fetched at once.
+const MAX_IMAGING: usize = 2;
 
 /// Not a service method: the in-process window sets app focus directly.
 pub(crate) const SET_APP_FOCUSED: &str = "client.set_app_focused";
@@ -138,6 +140,7 @@ pub(super) struct Conn {
     blocks: Mutex<HashMap<String, u64>>,
     refused: Mutex<Option<String>>,
     rendering: Arc<tokio::sync::Semaphore>,
+    imaging: Arc<tokio::sync::Semaphore>,
     /// One chunked reply at a time: a resent call and its first run may both answer.
     chunked: tokio::sync::Mutex<()>,
 }
@@ -565,6 +568,7 @@ async fn serve(hub: Arc<Hub>, ws: Ws, hello: Hello, manager: bool) {
         blocks: Mutex::default(),
         refused: Mutex::default(),
         rendering: Arc::new(tokio::sync::Semaphore::new(MAX_RENDERING)),
+        imaging: Arc::new(tokio::sync::Semaphore::new(MAX_IMAGING)),
         chunked: tokio::sync::Mutex::default(),
         device,
     });
@@ -798,6 +802,20 @@ fn call(hub: &Arc<Hub>, conn: &Arc<Conn>, ops: &mpsc::Sender<Op>, op: Op) {
             let Ok(_slot) = Arc::clone(&conn.rendering).try_acquire_owned() else {
                 return conn.fail(id, CallError::new(ErrorCode::Busy, "still rendering"));
             };
+            let result = execute(hub, conn.client_key.clone(), conn.device.id.clone(), op).await;
+            conn.reply(id, &body(result)).await;
+        });
+        return;
+    }
+    if op.method == phone::IMAGE {
+        let (hub, conn) = (Arc::clone(hub), Arc::clone(conn));
+        tokio::spawn(async move {
+            let Ok(_slot) = Arc::clone(&conn.imaging).acquire_owned().await else {
+                return;
+            };
+            if conn.closed.is_cancelled() {
+                return;
+            }
             let result = execute(hub, conn.client_key.clone(), conn.device.id.clone(), op).await;
             conn.reply(id, &body(result)).await;
         });

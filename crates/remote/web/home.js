@@ -37,6 +37,7 @@ export function open(frame) {
     draw();
   };
   const draw = () => {
+    if (holding) return void (held = draw);
     frame.title(h("h1", null, "Workspaces"), h("span.connecting-note", null, `Connecting to ${app.name()}…`), h("span.grow"), gear());
     list.replaceChildren(...tree(query, toggle));
   };
@@ -192,7 +193,108 @@ function row({ w, nested, last, below }) {
   nested && w.steps?.length > 0 && h("span.step-of", null, w.steps.join(" ")),
   h("span.grow"),
   w.pr && checkIcon(w.pr.checks), counts(w.diff), chip(n));
-  return longPress(el, () => actions(w));
+  longPress(el, () => actions(w));
+  return removable(w) ? swipeable(w, el) : el;
+}
+
+const removable = (w) => !w.main && !app.away(w) && !w.gone && !app.running(w);
+
+// Its history stays; what is not committed or merged does not, and the host says so first.
+async function remove(w, more) {
+  const risk = await app.call("workspaces.workspace_discard_risk", { id: w.id }).catch(() => "");
+  menu(`Remove ${w.title}?`, [["trash", "Remove", async () => {
+    try {
+      await app.call("workspaces.remove_workspace", { id: w.id });
+      toast("Removed");
+      // From its own chat, which is gone with it.
+      if (more) back();
+      app.refresh(true);
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }]], h("div.about", null, h("p", null, risk || "It leaves the lists. Its chats are kept on the host."),
+    app.sandbox(w.id) && h("p", null, "Its sandbox is deleted.")));
+}
+
+const REVEAL = 88;
+/** The row swiped open, which a redraw keeps open: `{id, box, shut}`. */
+let swiped = null;
+/** A redraw would drop the drag under the finger, so it waits for the release. */
+let holding = false;
+let held = null;
+addEventListener("pointerdown", (e) => {
+  if (swiped && !swiped.box.contains(e.target)) swiped.shut();
+}, true);
+
+/** Swiping a row left shows Remove under it. */
+function swipeable(w, el) {
+  const box = h("div.swipe", null, h("button.swipe-act", { tabindex: "-1", "aria-hidden": "true", onclick: () => {
+    shut();
+    remove(w);
+  } }, icon("trash"), "Remove"), el);
+  const isOpen = () => swiped?.id === w.id;
+  const slide = (px, ease) => {
+    el.style.transition = ease ? "" : "none";
+    el.style.transform = px ? `translateX(${px}px)` : "";
+  };
+  const open = () => {
+    if (!isOpen()) swiped?.shut();
+    swiped = { id: w.id, box, shut };
+    slide(-REVEAL, true);
+  };
+  function shut() {
+    if (isOpen()) swiped = null;
+    slide(0, true);
+  }
+  if (isOpen()) {
+    swiped = { id: w.id, box, shut };
+    slide(-REVEAL);
+  }
+  let at = null;
+  let x = 0;
+  let sliding = false;
+  let slid = false;
+  el.addEventListener("pointerdown", (e) => {
+    at = [e.clientX, e.clientY];
+    sliding = false;
+    slid = false;
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (!at) return;
+    const dx = e.clientX - at[0];
+    if (!sliding) {
+      if (Math.abs(dx) < 10) return;
+      if (Math.abs(dx) < Math.abs(e.clientY - at[1])) return void (at = null);
+      sliding = true;
+      holding = true;
+      el.setPointerCapture(e.pointerId);
+    }
+    x = Math.min(0, Math.max(-REVEAL * 1.5, (isOpen() ? -REVEAL : 0) + dx));
+    slide(x);
+  });
+  const end = () => {
+    if (!at) return;
+    at = null;
+    if (!sliding) return;
+    slid = true;
+    if (x < -REVEAL / 2) open();
+    else shut();
+    holding = false;
+    // After the click that ends a mouse drag, which the old row cancels.
+    if (held) setTimeout(held);
+    held = null;
+  };
+  el.addEventListener("pointerup", end);
+  el.addEventListener("pointercancel", end);
+  // The tap that ends a swipe, or lands on an open row, only closes it.
+  el.addEventListener("click", (e) => {
+    if (!slid && !isOpen()) return;
+    if (!slid) shut();
+    slid = false;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+  return box;
 }
 
 function moveItem(w) {
@@ -218,22 +320,6 @@ export function actions(w, head, more) {
     }
   };
   const box = app.sandbox(w.id);
-  // Its history stays; what is not committed or merged does not, and the host says so first.
-  const remove = async () => {
-    const risk = await app.call("workspaces.workspace_discard_risk", { id: w.id }).catch(() => "");
-    menu(`Remove ${w.title}?`, [["trash", "Remove", async () => {
-      try {
-        await app.call("workspaces.remove_workspace", { id: w.id });
-        toast("Removed");
-        // From its own chat, which is gone with it.
-        if (more) back();
-        app.refresh(true);
-      } catch (e) {
-        toast(e.message, true);
-      }
-    }]], h("div.about", null, h("p", null, risk || "It leaves the lists. Its chats are kept on the host."),
-      box && h("p", null, "Its sandbox is deleted.")));
-  };
   return menu(w.main ? "Working copy" : w.title, [
     !more && ["message-code", "Open workspace", () => go(path("ws", w.id))],
     ["file-diff", "Changes", () => go(path("changes", w.id)), counts(w.diff)],
@@ -254,6 +340,6 @@ export function actions(w, head, more) {
     !w.main && (app.machines().length > 0 || box || app.home.profiles?.length > 0) && !w.gone && moveItem(w),
     w.branch && ["copy", "Copy branch", () => copy(w.branch), h("span.branch", null, visible(w.branch))],
     w.main && ["plus", "New workspace", () => create.open(w.project)],
-    !w.main && !away && !app.running(w) && ["trash", "Remove…", remove],
+    removable(w) && ["trash", "Remove…", () => remove(w, more)],
   ], head, more);
 }

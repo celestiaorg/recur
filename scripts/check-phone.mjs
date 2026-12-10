@@ -600,6 +600,36 @@ try {
   await expect.poll(() => page.url()).toBe(firstChat);
   await expect(at(".chat-tabs [aria-current]")).toHaveCount(1);
   await back();
+  // Swiping a row left shows Remove, which asks the same.
+  const swiped = at(".ws").filter({ hasText: "Investigate why" });
+  const rect = await swiped.boundingBox();
+  await page.mouse.move(rect.x + rect.width - 20, rect.y + rect.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(rect.x + rect.width - 140, rect.y + rect.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await expect(sheet).toHaveCount(0);
+  await shot("20c-swipe");
+  await at(".swipe").filter({ hasText: "Investigate why" }).locator(".swipe-act").click();
+  await expect(sheet.getByRole("heading")).toContainText("Remove Investigate why");
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  if (engine === "chromium") {
+    // A touch drag ends with no click, and the tap after it still closes the row.
+    const cdp = await page.context().newCDPSession(page);
+    const y = rect.y + rect.height / 2;
+    const touch = (type, x) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
+    const here = page.url();
+    // Twice: a redraw held through the first drag can replace the row before the tap.
+    for (let round = 0; round < 2; round++) {
+      await touch("touchStart", rect.x + rect.width - 20);
+      for (let i = 1; i <= 8; i++) await touch("touchMove", rect.x + rect.width - 20 - i * 15);
+      await touch("touchEnd");
+      await expect(swiped).toHaveCSS("transform", "matrix(1, 0, 0, 1, -88, 0)");
+      await page.touchscreen.tap(rect.x + 40, y);
+      await expect(swiped).toHaveCSS("transform", "none");
+      assert.equal(page.url(), here);
+    }
+  }
   // Removing asks once more, and says what would be lost when the host knows of something.
   const rows = await at(".ws").count();
   await at(".ws").filter({ hasText: "Investigate why" }).click({ button: "right" });

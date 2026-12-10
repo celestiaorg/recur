@@ -182,6 +182,11 @@ img.pic { background: var(--c, none); }
 .note.setup { margin: 0; padding: 8px var(--pad) 0; text-align: left; }
 .note.setup[hidden] { display: none; }
 .ws .branch { flex: 0 1 auto; border-width: 0 1px; }
+.swipe { position: relative; overflow: hidden; background: var(--coral); }
+.swipe > .ws { background: var(--bg); touch-action: pan-y; transition: transform .2s ease-out; }
+.swipe > .ws:active { background: color-mix(in srgb, var(--text) 6%, var(--bg)); }
+.swipe-act { position: absolute; inset: 0 0 0 auto; width: 88px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--on-badge); font-size: .75rem; font-weight: 500; }
+.swipe-act .icon { width: 1.125rem; height: 1.125rem; }
 .step-of { background: var(--pane-2); border: 0; color: var(--faint-t); }
 .none { padding: 6px var(--r) 10px calc(var(--l) + 5px); font: .75rem/1.5 var(--mono); color: var(--faint-t); }
 

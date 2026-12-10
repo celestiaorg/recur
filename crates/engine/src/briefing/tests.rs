@@ -665,6 +665,45 @@ async fn mark_workspace_unread_raises_the_cue_until_viewed() {
 }
 
 #[tokio::test]
+async fn reading_a_finished_chat_clears_its_inbox_card() {
+    let te = TestEngine::new(None);
+    let id = "W1";
+    te.store.add_workspace(auth()).unwrap();
+    te.store
+        .create_session(Session {
+            workspace_id: id.into(),
+            config_json: r#"{"code":"PA","title":"OAuth question"}"#.into(),
+            ..Session::default()
+        })
+        .unwrap();
+    te.store
+        .upsert_agent(id, agent("PA", "OAuth question", "working", ""));
+    te.engine.mark_workspace_viewed(id, 100);
+    te.engine
+        .touch_workspace_activity(id, CHAT_TURN_FINISHED_SUMMARY, te.engine.now());
+    te.engine.update_agent_status(id, "PA", "idle");
+
+    let inbox = || te.engine.briefing_snapshot().workspaces.unwrap_or_default();
+    assert_eq!(reason0(&inbox()[0]), BRIEF_REASON_UNSEEN_CHAT);
+    te.engine.mark_workspace_chat_seen(id, "PA");
+    assert!(inbox().is_empty());
+    let coordinator = te.engine.coordinator_snapshot().workspaces.unwrap();
+    assert_eq!(reason0(&coordinator[0]), BRIEF_REASON_RECENT_CHAT);
+
+    te.engine.mark_workspace_unread(id);
+    let cards = inbox();
+    assert_eq!(cards[0].bucket, BRIEF_BUCKET_PICKUP);
+    assert!(cards[0].changed_since_viewed);
+    te.engine
+        .mark_workspace_viewed(id, cards[0].last_activity_at);
+    assert!(inbox().is_empty());
+
+    te.store.update_workspace(id, |w| w.diff.add = 1);
+    assert_eq!(reason0(&inbox()[0]), BRIEF_REASON_DIRTY_IDLE);
+    te.close().await;
+}
+
+#[tokio::test]
 async fn touch_workspace_activity_is_monotonic() {
     let te = TestEngine::new(None);
     te.store

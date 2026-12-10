@@ -538,7 +538,7 @@ class Chat {
     const els = group(this.rows).map((b, n, list) => {
       const last = n === list.length - 1;
       const id = `${b.steps ? "s" : "m"}${b.rows[0].i}`;
-      const json = JSON.stringify(b.rows) + (last && this.running) + this.openGroups.get(id) + (b.rows[0].k === "turn" && last);
+      const json = JSON.stringify(b.rows) + (last && this.running) + this.openGroups.get(id) + (b.rows[0].k === "turn" && [last, this.running, Boolean(this.closed), this.walks].join());
       const had = this.blocks.get(id);
       const el = had?.json === json ? had.el : b.steps ? this.steps(b.rows, id, last && this.running) : this.row(b.rows[0], last);
       el.dataset.i = b.rows[0].i;
@@ -593,7 +593,10 @@ class Chat {
       h("span", null, r.ms ? `completed in ${duration(r.ms)}` : "completed"),
       found.length > 0 && h("span", null, "·"), found.length > 0 && h("span.cyan", null, plural(found.length, "finding")),
       copyButton("Copy reply", reply),
-      r.files && h("a.act", { href: nav.path("turn", ...ids), "aria-label": "Changes this turn", title: "Changes this turn" }, icon("file-diff"))));
+      r.files && h("a.act", { href: nav.path("turn", ...ids), "aria-label": "Changes this turn", title: "Changes this turn" }, icon("file-diff")),
+      r.id && !this.closed && h("button.act", { "aria-label": "Fork", title: "Fork", onclick: () => this.fork(r.id) }, icon("split")),
+      r.id && !this.closed && !last && !this.walks && !this.running &&
+        h("button.act", { "aria-label": "Reset to here", title: "Reset to here", onclick: () => this.reset(r) }, icon("undo"))));
     if (found.length) box.append(findings(found));
     if (r.files && last && !this.running) {
       const card = h("div.card.changed", null, ...skeleton(1));
@@ -607,6 +610,43 @@ class Chat {
       }, () => card.remove());
     }
     return box;
+  }
+
+  /** Branches the chat at a finished turn: a new chat here, or a new workspace. */
+  fork(id) {
+    const run = (method, open) => async () => {
+      try {
+        open(await app.call(method, { workspace_id: this.ws, code: this.code, message_id: id }));
+      } catch (e) {
+        toast(e.message, true);
+      }
+    };
+    menu("Fork", [
+      ["split", "Fork chat", run("workspaces.fork_workspace_chat", (tab) => {
+        if (!tab.code) throw new Error("Could not fork this chat.");
+        nav.replace(nav.path("ws", this.ws, tab.code));
+      })],
+      ["plus", "Fork to new workspace", run("workspaces.fork_workspace_chat_to_workspace", (w) => {
+        if (!w.id) throw new Error("Could not fork to a new workspace.");
+        app.refresh(true);
+        nav.go(nav.path("ws", w.id));
+      })],
+    ]);
+  }
+
+  /** Drops every later message, and the files a later turn changed. */
+  reset(r) {
+    const files = this.rows.some((x) => x.i > r.i && x.k === "turn" && x.files);
+    menu("Reset to this point?", [["undo", "Reset", async () => {
+      try {
+        await app.call("workspaces.reset_workspace_chat", { workspace_id: this.ws, code: this.code, message_id: r.id });
+        await this.loadRows({ limit: PAGE }, true);
+      } catch (e) {
+        toast(e.message, true);
+      }
+    }]], h("div.about", null, h("p", null, files
+      ? "Files in the worktree go back to how they were at the end of this turn, and every later message in this chat is removed. This cannot be undone."
+      : "Every later message in this chat is removed. Files in the worktree are not changed. This cannot be undone.")));
   }
 
   /** A run of steps folds to its summary; while it runs the newest one shows. */

@@ -46,7 +46,7 @@ const ICONS: &[(&str, &str)] = icons! {
     "app/notebook-pen" "app/octagon-x" "app/moon" "app/pause" "app/pencil" "app/play" "app/plug" "app/plus"
     "app/pocket-knife" "app/queue-pop-out" "app/refresh-cw" "app/search" "app/send"
     "app/server" "app/server-off" "app/settings" "app/sev-critical" "app/sev-high" "app/sev-info" "app/sev-low"
-    "app/sev-medium" "app/shield" "app/trash" "app/triangle-alert" "app/x"
+    "app/sev-medium" "app/shield" "app/split" "app/trash" "app/triangle-alert" "app/undo" "app/x"
     "provider/claude" "provider/codex" "provider/cursor" "provider/generic"
 };
 

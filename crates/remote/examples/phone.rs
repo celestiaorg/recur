@@ -722,6 +722,26 @@ fn overrides(
                 Ok(())
             }
         })
+        .fork_workspace_chat({
+            let (st, log) = (at(st), log.clone());
+            move |_, (ws, code, id)| {
+                log("fork_workspace_chat", json!({ "ws": ws, "code": code, "id": id }));
+                let mut st = st.lock();
+                let code = format!("PA{}", st.chats.len() + 8);
+                st.chats.push((ws, code.clone()));
+                Ok(WorkspaceChatTab {
+                    code,
+                    ..Default::default()
+                })
+            }
+        })
+        .reset_workspace_chat({
+            let log = log.clone();
+            move |_, (ws, code, id)| {
+                log("reset_workspace_chat", json!({ "ws": ws, "code": code, "id": id }));
+                Ok(())
+            }
+        })
         .mark_workspace_unread({
             let log = log.clone();
             move |_, ws| {

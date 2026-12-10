@@ -339,8 +339,8 @@ workspaces.delete_workspace desktop
 workspaces.engage_loop desktop
 workspaces.engage_loop_with desktop
 workspaces.fetch_working_copy_upstream desktop custom
-workspaces.fork_workspace_chat desktop
-workspaces.fork_workspace_chat_to_workspace desktop
+workspaces.fork_workspace_chat phone
+workspaces.fork_workspace_chat_to_workspace phone
 workspaces.get_workspace desktop
 workspaces.get_workspace_feed desktop
 workspaces.last_assistant_text desktop
@@ -366,7 +366,7 @@ workspaces.remember_workspace_chat_simplify desktop
 workspaces.remove_workspace phone
 workspaces.reopen_workspace_chat desktop
 workspaces.reorder_workspace_chats desktop
-workspaces.reset_workspace_chat desktop
+workspaces.reset_workspace_chat phone
 workspaces.restart_loop desktop
 workspaces.resume_loop phone
 workspaces.retry_loop phone

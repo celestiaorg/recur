@@ -135,7 +135,9 @@ impl Tool for AskUserTool {
 you need a decision without pausing the whole workspace. Provide a clear question and \
 optional 2-4 options. This ends your current turn: the chat goes idle and their answer \
 arrives later as a user message. An inbox notification is raised. Do NOT use escalate \
-from interactive chats: that is for non-interactive workflow agents only."
+from interactive chats: that is for non-interactive workflow agents only. Not for plan or \
+design approval: switch_mode to plan and file it with submit_plan, which the human reviews \
+and approves in the Plan panel."
     }
 
     fn schema(&self) -> String {

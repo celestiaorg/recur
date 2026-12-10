@@ -1559,18 +1559,15 @@ impl AgentChat {
                     .text_size(px(12.5))
                     .line_height(relative(1.55))
                     .text_color(hsla(t.text));
+                let qmd = self.md(format!("{rk}-askq"), &q, None, false, cx);
                 body = body.child(
                     div()
                         .when(!ctx.is_empty(), |d| d.mb(px(12.5 * 0.55)))
-                        .child(text(q).id(SharedString::from(format!("{rk}-askq")))),
+                        .child(qmd),
                 );
                 if !ctx.is_empty() {
-                    body = body.child(
-                        text(ctx)
-                            .id(SharedString::from(format!("{rk}-askc")))
-                            .size(12.)
-                            .color(t.faint),
-                    );
+                    let cmd = self.md(format!("{rk}-askc"), &ctx, Some(muted_sheet()), false, cx);
+                    body = body.child(cmd);
                 }
                 p.push(Part::Other, div().px(px(10.)).py(px(8.)).child(body));
             }

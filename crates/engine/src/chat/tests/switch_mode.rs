@@ -777,3 +777,78 @@ fn every_chat_mode_can_ask_permission() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn approving_a_plan_moves_its_chat_to_agent_and_starts_it() {
+    use recur_agent_tools::{Host, PlanSubmission};
+    let runner = capture("go", "ok");
+    let fx = Fx::new(Some(runner.provider()));
+    let ws = fx.workspace("go").await;
+    fx.send_mode(&ws.id, "PA", "plan it", "sonnet", CHAT_MODE_PLAN)
+        .await;
+    let h = crate::host::EngineHost::new(Arc::downgrade(fx.eng()));
+    h.submit_plan(
+        &ws.id,
+        "PA",
+        PlanSubmission {
+            summary: "Add the toggle".into(),
+            body: "Edit settings.rs.".into(),
+            steps: vec!["Add the toggle".into()],
+            ..PlanSubmission::default()
+        },
+    )
+    .await;
+    assert_eq!(fx.eng().approve_plan(&ws.id), "Plan approved.");
+    assert!(
+        eventually(Duration::from_secs(5), || runner.specs.lock().len() == 2).await,
+        "approve starts a turn"
+    );
+    let go = runner.specs.lock()[1].clone();
+    assert!(go.prompt.contains("approved the plan"), "{}", go.prompt);
+    assert!(go.prompt.contains("Edit settings.rs."), "{}", go.prompt);
+    assert!(has_tool(&go, "Edit"), "the go turn runs in Agent mode");
+    assert_eq!(
+        fx.eng().workspace_chat_selection(&ws.id, "PA").2,
+        CHAT_MODE_AGENT
+    );
+    fx.te.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn approving_mid_plan_turn_waits_for_it_then_starts_agent() {
+    use recur_agent_tools::{Host, PlanSubmission};
+    let r = HoldInject::new();
+    let fx = Fx::new(Some(r.provider()));
+    let ws = fx.workspace("go-live").await;
+    let first = spawn_send(&fx, &ws.id, "plan it", CHAT_MODE_PLAN);
+    within_hang(&r.started, "plan turn starts").await;
+    let h = crate::host::EngineHost::new(Arc::downgrade(fx.eng()));
+    h.submit_plan(
+        &ws.id,
+        "PA",
+        PlanSubmission {
+            summary: "Add the toggle".into(),
+            body: "Edit settings.rs.".into(),
+            steps: vec!["Add the toggle".into()],
+            ..PlanSubmission::default()
+        },
+    )
+    .await;
+    assert_eq!(fx.eng().approve_plan(&ws.id), "Plan approved.");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        r.injected.lock().is_empty(),
+        "the go must not steer the Plan turn"
+    );
+    assert_eq!(r.runs(), 1);
+    r.release.cancel();
+    join_hang(first, "plan turn").await;
+    assert!(
+        eventually(Duration::from_secs(5), || r.runs() == 2).await,
+        "approve starts a turn once the Plan turn ends"
+    );
+    let go = r.last_spec().unwrap();
+    assert!(go.prompt.contains("approved the plan"), "{}", go.prompt);
+    assert!(has_tool(&go, "Edit"), "the go turn runs in Agent mode");
+    fx.te.close().await;
+}

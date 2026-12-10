@@ -300,9 +300,10 @@ export function longPress(el, run) {
 }
 
 /**
- * The desktop's picker chip, choosing from a sheet. `groups` is `[label, [[value, text]]]`;
- * `off(value)` greys a choice out. `tiered` puts a search on top, and a tab per named group when
- * there are several, like the desktop's model picker.
+ * The desktop's picker chip, choosing from a sheet. `groups` is `[label, [[value, text]], icon]`;
+ * `off(value)` greys a choice out. `tiered` puts a search on top, and when there are several named
+ * groups a column of them beside the list, which shows the picked group's options, like the
+ * desktop's model picker.
  */
 export function pick({ label, value, groups, face, onchange, off, tiered, className = "" }) {
   let list = [];
@@ -320,16 +321,18 @@ export function pick({ label, value, groups, face, onchange, off, tiered, classN
   };
   let box;
   const choices = h("div");
+  const column = h("nav", { "aria-label": `${label} groups` });
+  const named = () => list.filter(([name]) => name);
   const rows = () => {
-    const tabs = tiered && list.filter(([name]) => name).length > 1;
+    const tiers = tiered && named().length > 1;
     const q = query.toLowerCase();
     const shownGroups = list
-      .filter(([name]) => !tabs || q || !name || name === tier)
+      .filter(([name]) => !tiers || q || !name || name === tier)
       .map(([name, options]) => [name, options.filter(([, t]) => !q || `${name} ${t}`.toLowerCase().includes(q))])
       .filter(([, options]) => options.length);
     if (!shownGroups.length) return [empty("search", "Nothing matches")];
     return shownGroups.flatMap(([name, options]) => [
-      name && (!tabs || q) && h("h3.caps.pick-group", null, name),
+      name && (!tiers || q) && h("h3.caps.pick-group", null, name),
       h("div.menu", null, options.map(([v]) => h("button", {
         value: v,
         "aria-current": v === current ? "true" : null,
@@ -341,44 +344,54 @@ export function pick({ label, value, groups, face, onchange, off, tiered, classN
           draw();
           onchange(v);
         },
-      }, show(v), v === current && icon("check")))),
+      }, tiers && name ? h("span", null, text(v)) : show(v), v === current && icon("check")))),
     ].filter(Boolean));
   };
-  const redraw = () => choices.replaceChildren(...rows());
+  const redraw = () => {
+    choices.replaceChildren(...rows());
+    column.hidden = !!query;
+    for (const b of column.children) b.setAttribute("aria-current", String(b.value === tier));
+  };
+  const drawColumn = () => {
+    const chosen = list.find(([, options]) => options.some(([v]) => v === current))?.[0];
+    column.replaceChildren(...named().map(([name, , glyph]) => h("button", {
+      value: name, onclick: () => {
+        tier = name;
+        redraw();
+      },
+    }, glyph && icon(glyph), h("span", null, name), name === chosen && h("i", { role: "img", "aria-label": "has the current choice" }))));
+  };
   const top = () => {
-    if (!tiered) return null;
-    const named = list.filter(([name]) => name);
+    if (!tiered) return [choices];
     query = "";
-    tier = list.find(([, options]) => options.some(([v]) => v === current))?.[0] || named[0]?.[0];
+    tier = list.find(([, options]) => options.some(([v]) => v === current))?.[0] || named()[0]?.[0];
+    drawColumn();
     const field = h("input", {
       type: "search", "aria-label": `Search ${label.toLowerCase()}s`, placeholder: "Search",
       autocapitalize: "off", autocomplete: "off", spellcheck: "false",
       oninput: () => {
         query = field.value.trim();
-        seg.hidden = !!query;
         redraw();
       },
     });
-    const seg = h("div.seg", { role: "tablist" }, named.map(([name]) => h("button", {
-      role: "tab", "aria-selected": String(name === tier), onclick: (e) => {
-        tier = name;
-        for (const b of seg.children) b.setAttribute("aria-selected", String(b === e.currentTarget));
-        redraw();
-      },
-    }, name)));
-    return [h("div.search", null, icon("search"), field), named.length > 1 && seg];
+    const search = h("div.search", null, icon("search"), field);
+    if (named().length < 2) return [search, choices];
+    return [search, h("div.tiered", null, column, choices)];
   };
   const open = () => {
-    const head = top();
+    const body = top();
     redraw();
-    box = sheet({ title: label, body: [...(head || []).filter(Boolean), choices] });
+    // Full height, so switching groups does not resize the sheet.
+    box = sheet({ title: label, body, full: tiered && named().length > 1 });
   };
   const el = h(`button.pick${className}`, { "aria-haspopup": "dialog", onclick: open }, shown, icon("chevron-down"));
   el.fill = (next, at) => {
     list = next;
     current = at;
     draw();
-    if (box?.panel.isConnected) redraw();
+    if (!box?.panel.isConnected) return;
+    if (tiered) drawColumn();
+    redraw();
   };
   el.fill(groups, value);
   return el;

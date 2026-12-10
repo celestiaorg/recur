@@ -104,7 +104,7 @@ body[data-screen="pair"] #toasts { top: calc(env(safe-area-inset-top) + 8px); }
 .row { width: 100%; display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 9px var(--r) 9px var(--l); border-bottom: 1px solid var(--line-soft); position: relative; user-select: none; -webkit-user-select: none; }
 .row:active, .ws:active, .file:active, .step:active, .menu button:active, .project-head:active, .finding:active,
 .ib:active, .act:active, .text:active, .tab:active, button.heading:active, .changes:active, .where:active, .more:active, .group-head:active, .sched:active,
-.steps-head:active, .seg button:active, .chat-tabs button:active, .docked:active, .option:active, .pager button:active:not(:disabled),
+.steps-head:active, .seg button:active, .tiered > nav button:active, .chat-tabs button:active, .docked:active, .option:active, .pager button:active:not(:disabled),
 :is(.actions, .setting, .answer) :is(button, .button):not(.primary, .pick, :disabled):active { background: var(--press); }
 :is(button.primary, .go, .stop):active:not(:disabled) { filter: brightness(.88); }
 .row.read { opacity: .7; }
@@ -209,6 +209,16 @@ button.primary:disabled { background: var(--pane-2); border-color: var(--line); 
 .pick > .icon { width: .75rem; height: .75rem; color: var(--faint-t); }
 .pick:focus-visible { outline: 2px solid var(--amber); }
 .pick-group { padding: 14px var(--pad) 6px; }
+.sheet-body:has(> .tiered) { display: flex; flex-direction: column; }
+.tiered { flex: 1 0 auto; display: flex; align-items: flex-start; }
+.tiered > nav { position: sticky; top: 0; flex: none; width: 38%; max-width: 11rem; padding: 4px; }
+.tiered > nav button { width: 100%; min-height: 44px; padding: 0 10px; display: flex; align-items: center; gap: 8px; border-radius: 8px; color: var(--muted-t); font-size: .875rem; text-align: left; }
+.tiered > nav button span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tiered > nav [aria-current="true"] { background: var(--pane-2); color: var(--text); }
+.tiered > nav .icon { flex: none; width: .875rem; height: .875rem; }
+.tiered > nav i { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }
+.tiered > div { flex: 1; min-width: 0; align-self: stretch; border-left: 1px solid var(--line-soft); }
+.tiered > nav[hidden] + div { border: 0; }
 .menu button > .icon:last-child:not(:first-child) { color: var(--amber-t); }
 .pick.mode, .pick.effort { flex: none; }
 .pick.simplify { flex: none; }

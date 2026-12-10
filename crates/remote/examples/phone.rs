@@ -1142,15 +1142,26 @@ fn big_box() -> Seed {
 
 fn big_box_offers() -> recur_services::machines::Known {
     recur_services::machines::Known {
-        models: vec![recur_services::api::ModelGroup {
-            label: "Big box only".into(),
-            models: vec![recur_services::api::ModelChoice {
-                model_ref: "claude-code/big".into(),
-                label: "Big model".into(),
+        models: vec![
+            recur_services::api::ModelGroup {
+                label: "Big box only".into(),
+                models: vec![recur_services::api::ModelChoice {
+                    model_ref: "claude-code/big".into(),
+                    label: "Big model".into(),
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }],
-            ..Default::default()
-        }],
+            },
+            recur_services::api::ModelGroup {
+                provider: "codex".into(),
+                label: "Codex".into(),
+                models: vec![recur_services::api::ModelChoice {
+                    model_ref: "codex/gpt-big".into(),
+                    label: "GPT big".into(),
+                    ..Default::default()
+                }],
+            },
+        ],
         ..Default::default()
     }
 }

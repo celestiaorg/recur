@@ -643,7 +643,17 @@ try {
   await shot("26-place-rows");
   await far.click();
   await expect(at(".bar .place")).toHaveAttribute("aria-label", "On big box");
-  await peek(at(".pick.model"), (s) => expect(s).toContainText("Big model"));
+  await peek(at(".pick.model"), async (s) => {
+    const group = (name) => s.locator(".tiered nav button").filter({ hasText: name }).click();
+    await expect(s).toHaveClass(/\bfull\b/);
+    const height = (await s.boundingBox()).height;
+    await group("Big box only");
+    await expect(s.locator(".tiered .menu button")).toHaveText(["Big model"]);
+    if ((await s.boundingBox()).height !== height) throw new Error("model sheet resized on a group switch");
+    await group("Codex");
+    await expect(s.locator(".tiered .menu button")).toHaveText(["GPT big"]);
+    await shot("26a-model-groups");
+  });
   await at(".heading").click();
   await expect(sheet).toContainText("big box");
   await page.keyboard.press("Escape");

@@ -25,12 +25,6 @@ function run(cmd, args, env = {}) {
 const lock = readFileSync(join(root, "Cargo.lock"), "utf8");
 const bindgen = lock.match(/name = "wasm-bindgen"\nversion = "([^"]+)"/)[1];
 const target = process.env.CARGO_TARGET_DIR || join(root, "target");
-const tools = join(target, "tools");
-const cli = join(tools, "bin/wasm-bindgen");
-const have = spawnSync(cli, ["--version"], { encoding: "utf8" }).stdout?.trim();
-if (have !== `wasm-bindgen ${bindgen}`) {
-  run("cargo", ["install", "-q", "wasm-bindgen-cli", "--version", bindgen, "--locked", "--root", tools]);
-}
 spawnSync("rustup", ["target", "add", "wasm32-unknown-unknown"], { stdio: "ignore" });
 const brewClang = "/opt/homebrew/opt/llvm/bin/clang";
 const cc = process.platform === "darwin" && !process.env.CC_wasm32_unknown_unknown && existsSync(brewClang)
@@ -44,6 +38,13 @@ run("cargo", ["build", "-q", "-p", "recur-phone-link", "--profile", "wasm", "--t
   RUSTFLAGS: '--cfg getrandom_backend="wasm_js"',
   ...cc,
 });
+// After the build: mbx prunes target/ to a dangling link that cargo build recreates and cargo install does not.
+const tools = join(target, "tools");
+const cli = join(tools, "bin/wasm-bindgen");
+const have = spawnSync(cli, ["--version"], { encoding: "utf8" }).stdout?.trim();
+if (have !== `wasm-bindgen ${bindgen}`) {
+  run("cargo", ["install", "-q", "wasm-bindgen-cli", "--version", bindgen, "--locked", "--root", tools]);
+}
 const wasm = mkdtempSync(join(tmpdir(), "recur-phone-wasm-"));
 run(cli, [
   join(target, "wasm32-unknown-unknown/wasm/recur_phone_link.wasm"),

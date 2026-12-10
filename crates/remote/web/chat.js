@@ -1184,9 +1184,9 @@ export function choices({ mode, model, effort, machine = "", fixed, set }) {
   if (!offers) return [modes];
   const all = offers.groups.flatMap((g) => g.models);
   const at = model || offers.defaults?.[now]?.model || "";
-  const groups = offers.groups.map((g) => [g.label, g.models.map((m) => [m.ref, m.label])]);
+  const groups = offers.groups.map((g) => [g.label, g.models.map((m) => [m.ref, m.label]), PROVIDER[g.provider] || "generic"]);
   const known = all.find((m) => m.ref === at);
-  if (!known) groups.unshift(["", [[at, at ? at.slice(at.indexOf("/") + 1) : "Default model"]]]);
+  if (!known) groups.unshift(["Current", [[at, at ? at.slice(at.indexOf("/") + 1) : "Default model"]], PROVIDER[at.split("/")[0]] || "generic"]);
   const models = pick({
     label: "Model", value: at, groups, className: ".model", tiered: true,
     face: (ref, text) => [icon(PROVIDER[ref.split("/")[0]] || "generic"), h("span", null, text)],

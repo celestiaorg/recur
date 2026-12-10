@@ -211,7 +211,8 @@ async fn run(c: &Call, command: &str, wait: Duration) -> (String, bool) {
         out_task.abort();
         err_task.abort();
     }
-    let note = (!drained).then_some("exec: WaitDelay expired before I/O complete");
+    let note =
+        (!drained && failure.is_none()).then_some("exec: WaitDelay expired before I/O complete");
     let out = frame(
         &stdout.lock().string(),
         &stderr.lock().string(),

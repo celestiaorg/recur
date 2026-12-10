@@ -1605,7 +1605,14 @@ impl Router {
                 "Setting up project there",
             );
         }
-        let ensured = self.ensure_project(&machine, &w.project_id).await;
+        // The workspace's own code is on the machine it leaves, whoever else has the project.
+        let from = self
+            .remote(&j.from)
+            .map(|r| r.key.clone())
+            .unwrap_or_default();
+        let ensured = self
+            .ensure_project_from(&machine, &w.project_id, Some(&from))
+            .await;
         ensured.map_err(|e| {
             // It copies from the source, or from any that has it.
             let away = [&j.to, &j.from].into_iter().find(|k| !self.reachable(k));

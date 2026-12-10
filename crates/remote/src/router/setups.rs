@@ -36,6 +36,16 @@ impl Router {
     /// Has `machine` (empty for this one) get a project, and returns what it is called here then.
     /// A call while that goes on waits for it.
     pub async fn ensure_project(&self, machine: &str, project: &str) -> Result<String> {
+        self.ensure_project_from(machine, project, None).await
+    }
+
+    /// As `ensure_project`, with the code from `from` (empty for this one) when it is named.
+    pub(super) async fn ensure_project_from(
+        &self,
+        machine: &str,
+        project: &str,
+        from: Option<&str>,
+    ) -> Result<String> {
         // Right after a start this machine's own are not known yet, and they come first.
         if self.joined.lock().projects.is_none() {
             self.read_projects("").await?;
@@ -63,7 +73,8 @@ impl Router {
                     };
                     setups.insert(key.clone(), setup);
                     let me = self.me.upgrade().ok_or_else(|| Error::new("closing"))?;
-                    self.handle.spawn(me.set_project_up(key, cancel));
+                    let from = from.map(str::to_owned);
+                    self.handle.spawn(me.set_project_up(key, from, cancel));
                     rx
                 }
             }
@@ -76,10 +87,15 @@ impl Router {
         }
     }
 
-    async fn set_project_up(self: Arc<Self>, key: (String, String), cancel: CancellationToken) {
+    async fn set_project_up(
+        self: Arc<Self>,
+        key: (String, String),
+        from: Option<String>,
+        cancel: CancellationToken,
+    ) {
         let token = random_hex(8);
         let installed = tokio::select! {
-            r = self.install(&key, &token) => r,
+            r = self.install(&key, from.as_deref(), &token) => r,
             () = cancel.cancelled() => {
                 if let Ok(s) = self.at_place(&key.0) {
                     let _ = s.projects.cancel_project_install(&token).await;
@@ -136,7 +152,12 @@ impl Router {
             .collect()
     }
 
-    async fn install(&self, key: &(String, String), token: &str) -> Result<String> {
+    async fn install(
+        &self,
+        key: &(String, String),
+        only: Option<&str>,
+        token: &str,
+    ) -> Result<String> {
         let (machine, project) = key;
         let there = self.at_place(machine)?;
         // One source, and no other in its place when that fails: which machine's code a person
@@ -148,7 +169,10 @@ impl Router {
         });
         let all = all.count();
         let sources = self.sources(project);
-        let source = sources.iter().min_by_key(|(place, _)| !place.is_empty());
+        let source = sources
+            .iter()
+            .filter(|(place, _)| only.is_none_or(|f| place == f))
+            .min_by_key(|(place, _)| !place.is_empty());
         let (place, from) =
             source.ok_or_else(|| Error::new("no machine that has this project can be reached"))?;
         let mut install = from.projects.export_project(project).await?;
@@ -168,7 +192,7 @@ impl Router {
                 Err(e) => cloning = format!("{host} cannot be cloned there: {}", e.message),
             }
         }
-        if !place.is_empty() && all > 1 {
+        if !place.is_empty() && all > 1 && only.is_none() {
             let why = "Several machines have this project, and none of them is this one. Set it up there by hand, or give that machine access to its remote.";
             return Err(Error::new([cloning.as_str(), why].join("\n").trim()));
         }

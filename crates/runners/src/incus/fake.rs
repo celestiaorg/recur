@@ -358,10 +358,12 @@ impl World {
         }
         let d = i.dir.display().to_string();
         let mut script = script;
+        // In one pass: the temp dir may itself be under one of these.
         for at in ["/run/recur/", "/gate/", "/tmp/", "/opt/"] {
-            script = script.replace(at, &format!("{d}{at}"));
+            script = script.replace(at, &format!("\0{at}"));
             std::fs::create_dir_all(format!("{d}{at}")).unwrap();
         }
+        let script = script.replace('\0', &d);
         let home = match root {
             true => i.dir.join("root"),
             false => i.dir.join("home/recur"),

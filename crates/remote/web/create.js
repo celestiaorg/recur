@@ -1,7 +1,7 @@
 // New workspace: the desktop's prompt with its project and branch above and its pickers below.
 
 import { app } from "./app.js";
-import { arriving, choices } from "./chat.js";
+import { arriving, choices, simplifyPick } from "./chat.js";
 import { go, path, sheet } from "./nav.js";
 import { act, h, icon, pick, pic, toast } from "./ui.js";
 
@@ -56,7 +56,7 @@ export function open(project) {
     const prompt = state.text.trim();
     const made = await app.call("phone.create", {
       project_id: state.project, base_branch: state.base, mode: state.mode,
-      model: state.model, effort: state.effort, prompt,
+      model: state.model, effort: state.effort, simplify: state.simplify, prompt,
       ...(elsewhere && { machine: state.machine }),
     });
     arriving(made.id, made.code, prompt);
@@ -123,11 +123,12 @@ export function open(project) {
     for (const b of list) groups.set(b.group, [...(groups.get(b.group) || []), [b.name, b.name]]);
     branch.fill([first, ...[...groups].map(([label, names]) => [label || "Branches", names])], state.base);
   }
-  const drawPicks = () => picks.replaceChildren(...choices({ ...state, machine: models(), set: (change) => {
+  const set = (change) => {
     Object.assign(state, change);
     keep();
     drawPicks();
-  } }));
+  };
+  const drawPicks = () => picks.replaceChildren(...choices({ ...state, machine: models(), set }), simplifyPick(state.simplify, models(), set));
 
   const box = sheet({
     title: "New workspace", full: true,

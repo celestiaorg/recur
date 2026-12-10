@@ -1,3 +1,3 @@
 ### Added
 
-- The phone's chat composer has a Simplify toggle, like the desktop's. It takes effect with the next message you send.
+- The phone's chat composer and New workspace sheet have a Simplify toggle, like the desktop's. In a chat it takes effect with the next message you send.

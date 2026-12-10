@@ -905,11 +905,7 @@ class Chat {
     };
     const machine = this.listed?.place || "";
     const els = choices({ mode: mine.mode, model: mine.model, effort: mine.effort, machine, fixed: this.walks, set });
-    const on = mine.simplify ?? app.models.get(machine)?.simplify ?? true;
-    els.push(h("button.pick.simplify", {
-      "aria-label": "Simplify", "aria-pressed": String(on), title: on ? "Simplify is on" : "Simplify is off",
-      onclick: () => set({ simplify: !on }),
-    }, h("span.face", null, icon("feather"))));
+    els.push(simplifyPick(mine.simplify, machine, set));
     this.picks.replaceChildren(...els);
     if (!app.models.has(machine) && app.online() && !this.asking) {
       this.asking = true;
@@ -1164,6 +1160,15 @@ function detail(s, openChild) {
 }
 
 const pre = (text, label, bad) => h("div.code", null, h(bad ? "pre.bad" : "pre", null, text), copyButton(label, () => text));
+
+/** On unless turned off here or in the host's settings. */
+export function simplifyPick(simplify, machine, set) {
+  const on = simplify ?? app.models.get(machine)?.simplify ?? true;
+  return h("button.pick.simplify", {
+    "aria-label": "Simplify", "aria-pressed": String(on), title: on ? "Simplify is on" : "Simplify is off",
+    onclick: () => set({ simplify: !on }),
+  }, h("span.face", null, icon("feather")));
+}
 
 /** The mode, model and effort chips of a composer. */
 export function choices({ mode, model, effort, machine = "", fixed, set }) {

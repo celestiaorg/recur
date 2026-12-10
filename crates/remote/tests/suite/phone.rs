@@ -746,6 +746,35 @@ async fn a_create_sends_its_message_once_the_worktree_is_ready() {
     );
 }
 
+#[tokio::test]
+async fn a_create_remembers_simplify_for_its_first_chat() {
+    let sent = Sent::default();
+    let (a, b) = (Arc::clone(&sent), Arc::clone(&sent));
+    let overrides = recording(&sent)
+        .list_workspace_chats(move |_, ws| {
+            a.lock().push(json!(["chats", ws]));
+            Ok(vec![])
+        })
+        .remember_workspace_chat_selection(move |_, (ws, code, _, _, mode, simplify)| {
+            b.lock()
+                .push(json!(["selection", ws, code, mode, simplify]));
+            Ok(())
+        });
+    let host = Host::start(Fake::fresh(overrides).services()).await;
+    let mut raw = phone(&host).await;
+    let args =
+        json!({ "project_id": "storefront", "mode": "agent", "prompt": "go", "simplify": false });
+    let f = raw.call(1, "phone.create", args).await;
+    assert!(f["error"].is_null(), "{f}");
+    assert_eq!(
+        sent.lock()[1..3],
+        [
+            json!(["chats", "W-1"]),
+            json!(["selection", "W-1", "PA", "agent", false])
+        ]
+    );
+}
+
 fn item(role: &str, kind: &str, text: &str) -> ChatItem {
     ChatItem {
         role: role.into(),

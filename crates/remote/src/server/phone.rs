@@ -1139,6 +1139,7 @@ async fn said_elsewhere(s: &Services, ws: &str, code: &str, reply: &str) -> Resu
 
 async fn create(s: &Services, args: &Args) -> Result<Value> {
     let (mode, model, prompt) = (args.str("mode"), args.str("model"), args.str("prompt"));
+    let simplify = args.0.get("simplify").and_then(Value::as_bool);
     if !MODES.contains(&mode) {
         return Err(bad(
             "a phone may create Agent, Ask, Plan and Review workspaces",
@@ -1175,6 +1176,7 @@ async fn create(s: &Services, args: &Args) -> Result<Value> {
                 mode: mode.to_owned(),
                 model: model.to_owned(),
                 flags: chosen,
+                simplify,
                 text: prompt.to_owned(),
                 ..WorkspaceStart::default()
             },
@@ -1201,9 +1203,11 @@ async fn create(s: &Services, args: &Args) -> Result<Value> {
         .create_workspace(&project, "", args.str("base_branch"), mode, "", "", None)
         .await?;
     const CODE: &str = "PA";
+    // Lists to create PA, which the remember needs.
+    let _ = s.workspaces.list_workspace_chats(&w.id).await;
     let _ = s
         .workspaces
-        .remember_workspace_chat_selection(&w.id, CODE, model, &chosen, mode, None)
+        .remember_workspace_chat_selection(&w.id, CODE, model, &chosen, mode, simplify)
         .await;
     let _ = s
         .workspaces

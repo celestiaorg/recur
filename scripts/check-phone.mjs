@@ -510,6 +510,10 @@ try {
   assert.ok(Math.abs(projectPic.width - 22) < 1, `project picture is ${projectPic.width}px wide`);
   await sheet.getByRole("button", { name: "payments-api" }).click();
   await choose(chip(sheet, "Base branch"), "develop");
+  const newSimplify = sheet.getByRole("button", { name: "Simplify" });
+  await expect(newSimplify).toHaveAttribute("aria-pressed", "true");
+  await newSimplify.click();
+  await expect(newSimplify).toHaveAttribute("aria-pressed", "false");
   await shot("18-new");
   await sheet.getByRole("button", { name: "Create workspace" }).click();
   await expect(at(".sending")).toContainText("Sends when the worktree is ready");

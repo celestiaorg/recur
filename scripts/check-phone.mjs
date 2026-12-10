@@ -394,15 +394,18 @@ try {
   await at(".latest").click();
   await expect(at(".latest")).toBeHidden();
   // An unseen chat opens where its last turn starts.
-  await cmd("unseen", { ws: "LOOP-2224", code: "PA" });
-  await cmd("items", { ws: "LOOP-2224", code: "PA", items: [
+  await cmd("unseen", { ws: "LOOP-2231", code: "PA2" });
+  await cmd("items", { ws: "LOOP-2231", code: "PA2", items: [
     ...Array.from({ length: 8 }, (_, n) => ({ role: "user", kind: "text", text: `Earlier ${n}` })),
     { role: "user", kind: "text", text: "The unseen one" },
     { role: "assistant", kind: "text", text: "A long answer.\n\n".repeat(60) },
     { role: "assistant", kind: "turn", messageId: "u", durationMs: 1000 },
   ] });
-  await go("#/ws/LOOP-2224/PA");
+  await go("#/ws/LOOP-2231/PA2");
+  await expect(at(".chat-tabs")).toBeVisible();
   await expect(at(".user").last()).toBeInViewport();
+  const gap = await at(".user").last().evaluate((el) => el.getBoundingClientRect().top - el.closest(".body").getBoundingClientRect().top);
+  assert.ok(Math.abs(gap - 12) < 2, `the unseen turn lands at the top, not ${gap}px down`);
 
   // ---- what waits ----
   const request = {

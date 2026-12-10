@@ -499,7 +499,7 @@ class Chat {
     const last = this.rows.findLast((r) => r.k === "user");
     const el = last && this.list.querySelector(`[data-i="${last.i}"]`);
     if (!el) return;
-    const top = el.offsetTop - 12 - (this.tabs.hidden ? 0 : this.tabs.offsetHeight);
+    const top = el.offsetTop - 12;
     if (top < this.scroller.scrollTop) this.scroller.scrollTop = top;
     this.stick = this.nearBottom();
   }

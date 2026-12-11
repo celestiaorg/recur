@@ -155,6 +155,7 @@ impl AgentChat {
         }
         let ranges = self.block_ranges.clone();
         let n = blocks.len();
+        let tail_steps = crate::blocks::tail_steps_block(blocks, &msgs);
         // Consecutive stubs lay out as one spacer: a long windowed transcript is a handful of
         // nodes plus its live blocks, whatever its length.
         let mut stubs: Vec<(String, f32)> = Vec::new();
@@ -186,7 +187,7 @@ impl AgentChat {
                     &msgs,
                     *start,
                     rows,
-                    bi + 1 == n,
+                    tail_steps == Some(bi),
                     first_checkpoint,
                     window,
                     cx,

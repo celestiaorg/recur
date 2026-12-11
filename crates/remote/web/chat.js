@@ -636,12 +636,16 @@ class Chat {
 
   draw() {
     const kept = new Map();
-    const els = group(this.rows).map((b, n, list) => {
+    const blocks = group(this.rows);
+    // A steer sent mid-tool lands below the step still running: that group stays the tail.
+    const tail = blocks.findLastIndex((b) => b.steps || b.rows[0].k !== "user");
+    const els = blocks.map((b, n, list) => {
       const last = n === list.length - 1;
+      const live = n === tail && this.running;
       const id = `${b.steps ? "s" : "m"}${b.rows[0].i}`;
-      const json = JSON.stringify(b.rows) + (last && this.running) + this.openGroups.get(id) + (b.rows[0].k === "turn" && [last, this.running, Boolean(this.closed), this.walks].join());
+      const json = JSON.stringify(b.rows) + live + this.openGroups.get(id) + (b.rows[0].k === "turn" && [last, this.running, Boolean(this.closed), this.walks].join());
       const had = this.blocks.get(id);
-      const el = had?.json === json ? had.el : b.steps ? this.steps(b.rows, id, last && this.running) : this.row(b.rows[0], last);
+      const el = had?.json === json ? had.el : b.steps ? this.steps(b.rows, id, live) : this.row(b.rows[0], last);
       el.dataset.i = b.rows[0].i;
       kept.set(id, { json, el });
       return el;

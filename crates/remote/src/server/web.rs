@@ -53,10 +53,10 @@ const ICONS: &[(&str, &str)] = icons! {
     "app/github" "app/globe" "app/grid" "app/hard-drive" "app/hat-glasses" "app/house"
     "app/inbox" "app/inbox-empty" "app/layout-list" "app/lightbulb" "app/list-todo" "app/loader"
     "app/message" "app/message-code" "app/message-question" "app/message-square" "app/monitor" "app/notebook"
-    "app/notebook-pen" "app/octagon-x" "app/moon" "app/pause" "app/pencil" "app/play" "app/plug" "app/plus"
+    "app/notebook-pen" "app/octagon-x" "app/moon" "app/pause" "app/pencil" "app/play" "app/plug" "app/plus" "app/prompt"
     "app/pocket-knife" "app/queue-pop-out" "app/refresh-cw" "app/search" "app/send"
     "app/server" "app/server-off" "app/settings" "app/sev-critical" "app/sev-high" "app/sev-info" "app/sev-low"
-    "app/sev-medium" "app/shield" "app/split" "app/trash" "app/triangle-alert" "app/undo" "app/upload" "app/x"
+    "app/sev-medium" "app/shield" "app/slash" "app/split" "app/trash" "app/triangle-alert" "app/undo" "app/upload" "app/x"
     "lucide/image-plus" "provider/claude" "provider/codex" "provider/cursor" "provider/generic"
 };
 

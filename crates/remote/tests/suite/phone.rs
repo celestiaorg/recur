@@ -455,20 +455,25 @@ async fn a_prompt_action_goes_where_the_desktop_sends_it() {
         .map(|p| p["slash"].as_str().unwrap())
         .collect();
     assert!(
-        slashes.contains(&"commit") && !slashes.contains(&"review-and-fix"),
+        slashes.contains(&"commit") && slashes.contains(&"review-and-fix"),
         "{f}"
     );
     assert_eq!(f["ok"]["skills"][0]["name"], "design-audit");
 
     let send = |text: &str| json!({ "workspace_id": "LOOP-2231", "code": "MA", "text": text, "mode": "ask" });
-    let f = raw.call(2, "phone.send", send("/review-and-fix")).await;
-    assert_eq!(f["error"]["code"], "denied", "{f}");
-    assert!(sent.lock().is_empty());
+    // A workflow's action engages in a chat of its own, in Autopilot.
+    raw.call(2, "phone.send", send("/review-and-fix")).await;
+    let got = sent.lock()[0].clone();
+    assert!(got[1].as_str().unwrap().starts_with("PA"), "{got}");
+    assert_eq!(
+        (&got[2], &got[6]),
+        (&json!("/review-and-fix"), &json!("loop"))
+    );
     let f = raw.call(3, "phone.send", send("/commit")).await;
     let code = f["ok"]["code"].as_str().unwrap().to_owned();
     assert!(code.starts_with("PA"), "{f}");
     assert_eq!(f["ok"]["note"], "A workflow is running in this tab.");
-    let got = sent.lock()[0].clone();
+    let got = sent.lock()[1].clone();
     assert_eq!(
         (&got[1], &got[2], &got[6]),
         (&json!(code), &json!("/commit"), &json!("agent"))
@@ -488,7 +493,7 @@ async fn a_prompt_action_goes_where_the_desktop_sends_it() {
     let args = json!({ "workspace_id": "LOOP-2231", "code": "MA", "text": "/commit and push" });
     let f = raw.call(4, "phone.send", args).await;
     assert!(f["ok"].get("code").is_none(), "{f}");
-    let got = sent.lock()[1].clone();
+    let got = sent.lock()[2].clone();
     assert_eq!(
         (&got[1], &got[2]),
         (&json!("MA"), &json!("/commit and push"))
@@ -561,7 +566,7 @@ async fn a_phone_chooses_only_what_the_catalog_offers() {
         a
     };
     for (id, extra) in [
-        (1, json!({ "mode": "loop" })),
+        (1, json!({ "mode": "autopilot" })),
         (2, json!({ "mode": "bypassPermissions" })),
         (3, json!({ "mode": " agent" })),
         (4, json!({ "model": "evil" })),
@@ -737,7 +742,7 @@ async fn the_page_draws_only_icons_the_host_has() {
 }
 
 #[tokio::test]
-async fn a_phone_cannot_start_a_workflow() {
+async fn a_phone_starts_autopilot_in_the_workflow_and_policy_it_picked() {
     let sent = Sent::default();
     // As the engine: a code it does not know has no mode of its own, and sends to PA.
     let overrides = recording(&sent).workspace_chat_selection(|_, (_, code)| {
@@ -746,14 +751,84 @@ async fn a_phone_cannot_start_a_workflow() {
             ..Default::default()
         })
     });
-    let host = Host::start(Fake::fresh(overrides).services()).await;
+    let fake = Fake::fresh(overrides);
+    fake.with_seed(|s| {
+        s.chats.insert(
+            "LOOP-2231".into(),
+            vec![WorkspaceChatTab {
+                code: "PA".into(),
+                title: "New chat".into(),
+                mode: "loop".into(),
+                ..Default::default()
+            }],
+        );
+    });
+    let host = Host::start(fake.services()).await;
     let mut raw = phone(&host).await;
-    for (id, code) in [(1, "PA"), (2, "x"), (3, " PA"), (4, ""), (5, "PA99")] {
+    let f = raw.call(1, "phone.models", json!({})).await;
+    let workflow = f["ok"]["workflows"][0]["id"].as_str().unwrap().to_owned();
+    let policy = f["ok"]["policies"][0]["id"].as_str().unwrap().to_owned();
+    assert!(f["ok"]["autopilot"]["workflow"].is_string(), "{f}");
+
+    for (id, code) in [(2, "x"), (3, " PA"), (4, ""), (5, "PA99")] {
         let args = json!({ "workspace_id": "LOOP-2231", "code": code, "text": "go" });
         let f = raw.call(id, "phone.send", args).await;
         assert!(f["error"].is_object(), "{code}: {f}");
     }
+    let send = |code: &str, workflow: &str| {
+        json!({
+            "workspace_id": "LOOP-2231", "code": code, "text": "go", "mode": "loop",
+            "workflow": workflow, "policy": policy,
+        })
+    };
+    let f = raw.call(6, "phone.send", send("PA", "not.offered")).await;
+    assert_eq!(f["error"]["code"], "badArgs", "{f}");
+    // A workflow's own chat keeps the run it has.
+    let f = raw.call(7, "phone.send", send("MA", &workflow)).await;
+    assert_eq!(f["error"]["code"], "badArgs", "{f}");
     assert!(sent.lock().is_empty());
+
+    let f = raw.call(8, "phone.send", send("PA", &workflow)).await;
+    assert!(f["error"].is_null(), "{f}");
+    assert_eq!(sent.lock()[0][6], "loop");
+    let tabs = host
+        .services
+        .workspaces
+        .list_workspace_chats("LOOP-2231")
+        .await
+        .unwrap();
+    let pa = tabs.iter().find(|t| t.code == "PA").unwrap();
+    assert_eq!((&pa.loop_id, &pa.policy_id), (&workflow, &policy));
+    let f = raw
+        .call(
+            9,
+            "phone.chat",
+            json!({ "workspace_id": "LOOP-2231", "code": "PA" }),
+        )
+        .await;
+    assert_eq!(
+        (&f["ok"]["pick"]["workflow"], &f["ok"]["pick"]["policy"]),
+        (&json!(workflow), &json!(policy))
+    );
+
+    // An action that runs in the Autopilot chat it was typed in keeps the policy picked there.
+    let other = raw.call(10, "phone.models", json!({})).await["ok"]["policies"][1]["id"].clone();
+    let args = json!({
+        "workspace_id": "LOOP-2231", "code": "PA", "text": "/review-and-fix", "policy": other,
+    });
+    let f = raw.call(11, "phone.send", args).await;
+    assert!(f["error"].is_null(), "{f}");
+    assert_eq!(sent.lock()[1][1], "PA");
+    let tabs = host
+        .services
+        .workspaces
+        .list_workspace_chats("LOOP-2231")
+        .await
+        .unwrap();
+    assert_eq!(
+        tabs.iter().find(|t| t.code == "PA").unwrap().policy_id,
+        other
+    );
 }
 
 #[tokio::test]

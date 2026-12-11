@@ -337,6 +337,10 @@ class Chat {
         if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) this.send();
       },
     });
+    // The message's commands drawn as chips behind the textarea, whose own text hides meanwhile.
+    this.ink = h("div.ink", { "aria-hidden": "true" });
+    this.text.addEventListener("scroll", () => (this.ink.scrollTop = this.text.scrollTop));
+    this.write = h("div.write", null, this.ink, this.text);
     this.picks = h("div.picks");
     this.buttons = h("div.send");
     this.slash = h("div.menu.slash", { "aria-label": "Commands" });
@@ -344,7 +348,7 @@ class Chat {
     this.attach = h("button.ib", { "aria-label": "Add images", onclick: () => this.file.click() }, icon("image-plus"));
     this.strip = h("div.attached");
     this.card = h("form.composer", { onsubmit: (e) => e.preventDefault() },
-      this.strip, this.text, h("div.in-row", null, this.attach, this.picks, this.buttons), this.file);
+      this.strip, this.write, h("div.in-row", null, this.attach, this.picks, this.buttons), this.file);
     frame.foot.append(this.latest, this.away, this.cards, this.queue, this.slash, this.card);
 
     this.scroller.addEventListener("scroll", () => {
@@ -856,21 +860,19 @@ class Chat {
   /** What the chat waits for. */
   status() {
     if (this.info?.error) return null;
-    const dots = h("span.dots", { "aria-hidden": "true" }, h("i"), h("i"), h("i"));
-    const line = (...text) => h("p.working", { role: "status" }, dots, ...text);
-    if (this.info?.settingUp) return line("Setting up the worktree…");
+    if (this.info?.settingUp) return working("Setting up the worktree…");
     if (app.runsNothing(this.listed)) return null;
-    if (this.running) return line(h("span.clock", null, this.elapsed()));
+    if (this.running) return working(h("span.clock", null, this.elapsed()));
     const kids = app.home?.workspaces.filter((w) => w.parent === this.ws && w.reports === this.code).length;
-    if (kids) return line(`Waiting for ${plural(kids, "subagent")}…`);
+    if (kids) return working(`Waiting for ${plural(kids, "subagent")}…`);
     const state = this.info?.state;
-    return this.info?.ran && ["queued", "planning", "coding", "reviewing", "verifying"].includes(state) ? line(`Workflow ${state}`) : null;
+    return this.info?.ran && ["queued", "planning", "coding", "reviewing", "verifying"].includes(state) ? working(`Workflow ${state}`) : null;
   }
 
   drawTail() {
     const els = [
       ...this.notes.map((n) => h("p.note", null, n)),
-      ...this.sending.map((s) => h("div.user.sending", null, s.text,
+      ...this.sending.map((s) => s.routes && !s.error ? working(`Running ${s.text.split(/\s/)[0]}…`) : h("div.user.sending", null, s.text,
         s.images?.length > 0 && h("div.pics", null, ...s.images.map((p) => h("img", { src: `data:${p.mime};base64,${p.data}`, alt: p.name }))),
         h("span.faint", null, s.error || (this.info?.settingUp ? "Sends when the worktree is ready" : "Sending…")))),
     ];
@@ -1030,6 +1032,32 @@ class Chat {
     this.text.style.height = "auto";
     const most = (globalThis.visualViewport?.height || innerHeight) * 0.4;
     this.text.style.height = `${Math.min(this.text.scrollHeight, most)}px`;
+    this.paint();
+  }
+
+  /** Draws the message's commands as the desktop's composer chips them. */
+  paint() {
+    const text = this.text.value;
+    if (text.includes("/") && !this.known && app.online()) this.loadCommands().then(() => this.known && this.paint());
+    const marks = chips(text, this.known);
+    this.write.classList.toggle("inked", marks.length > 0);
+    if (!marks.length) return this.ink.replaceChildren();
+    const out = [];
+    let at = 0;
+    for (const [start, end, kind] of marks) {
+      out.push(text.slice(at, start), h(`mark.k-${kind}`, null, text.slice(start, end)));
+      at = end;
+    }
+    this.ink.replaceChildren(...out, text.slice(at), "\n");
+    this.ink.scrollTop = this.text.scrollTop;
+  }
+
+  /** The `/` menu's commands, asked for once. */
+  loadCommands() {
+    this.commands ??= app.call("phone.commands", { workspace_id: this.ws })
+      .then((list) => (this.known = list))
+      .catch(() => (this.commands = null));
+    return this.commands;
   }
 
   get walks() {
@@ -1072,7 +1100,7 @@ class Chat {
       this.drawPicks();
     };
     const machine = this.listed?.place || "";
-    const state = { ...mine, machine, fixed: this.walks, set };
+    const state = { ...mine, machine, fixed: this.walks, autopilot: true, set };
     const load = !app.models.has(machine) && app.online() && !this.asking && app.loadModels(machine);
     this.choices ||= choices();
     this.choices.fill(state);
@@ -1134,20 +1162,23 @@ class Chat {
     const m = /(?:^|\s)\/([a-z0-9-]*)$/.exec(value.slice(0, at));
     const typed = !m && /^\/([a-z][a-z0-9-]*)\s+([\s\S]*)$/.exec(value);
     if (!(m || typed) || !app.online()) return this.slash.replaceChildren();
-    this.commands ??= app.call("phone.commands", { workspace_id: this.ws }).catch(() => (this.commands = null));
-    const list = await this.commands;
+    const list = await this.loadCommands();
     if (!list || this.text.value !== value) return;
     if (typed) return this.complete(list, typed[1], typed[2]);
     const start = at - m[1].length - 1;
     const lead = start === 0 && !value.slice(at).trim();
     const q = m[1];
+    // As the desktop's menu: what each command is, by its icon and tag.
     const rows = [
-      ...(lead ? list.prompts.map((p) => [p.slash, p.description || p.name, p.args && p.hint]) : []),
-      ...list.skills.map((k) => [k.name, k.description]),
+      ...(lead ? list.prompts.map((p) => [p.slash, p.description || p.name, p.workflow ? "workflow" : "prompt", p.slots]) : []),
+      ...list.skills.map((k) => [k.name, k.description || (k.scope === "user" ? "user" : "workspace"), "skill"]),
     ].filter(([name]) => name.includes(q)).sort((a, b) => b[0].startsWith(q) - a[0].startsWith(q)).slice(0, 6);
-    this.slash.replaceChildren(...rows.map(([name, about, hint]) => h("button", {
-      type: "button", onclick: () => this.command(start, at, name),
-    }, h("span", null, h("b", null, `/${name}`), hint && h("i", null, ` ${hint}`), about && h("small", null, about)))));
+    // As on the desktop, an action that takes no args runs as it is picked.
+    this.slash.replaceChildren(...rows.map(([name, about, kind, slots = []]) => h("button", {
+      type: "button", onclick: () => (kind !== "skill" && !slots.length ? this.run(`/${name}`) : this.command(start, at, name)),
+    }, kindIcon(kind),
+    h("span", null, h("b", null, `/${name}`), ...slots.map((s) => h("i.slot", null, s)), about && h("small", null, about)),
+    KIND[kind][1] && h("em.tag", null, KIND[kind][1]))));
   }
 
   /** Once typing pauses, as on the desktop. */
@@ -1161,9 +1192,15 @@ class Chat {
     const about = (hit) => [hit.badge, hit.detail].filter(Boolean).join(" · ");
     this.slash.replaceChildren(...(res?.hits || []).map((hit) => hit.inert
       ? h("p", null, hit.label)
-      : h("button", { type: "button", onclick: () => this.command(value.length - args.length, value.length, hit.insert, false) },
+      : h("button", { type: "button", onclick: () => this.run(value.slice(0, value.length - args.length) + hit.insert) },
         h("span", null, h("b", null, hit.label), about(hit) && h("small", null, about(hit))))),
     res?.message && h("p", null, res.message));
+  }
+
+  /** Sends `text` as the message, as picking an action whose args are filled does on the desktop. */
+  run(text) {
+    this.text.value = text;
+    this.send();
   }
 
   /** Puts `text` in place of `[start, end)`; a command is followed by its args' suggestions. */
@@ -1219,7 +1256,8 @@ class Chat {
   /** `message` is `{text, images}`, or a queued message. */
   async deliver(message) {
     const { text, images } = message;
-    const entry = { text, images, after: this.total };
+    // As on the desktop, an action that runs in another chat shows there, not here.
+    const entry = { text, images, after: this.total, routes: Boolean(action(text, this.known)?.routes) };
     const key = this.key;
     const all = picks.get(key);
     // A workflow's chat takes only Simplify from the phone.
@@ -1234,10 +1272,8 @@ class Chat {
     try {
       const out = await post(key, message, { workspace_id: this.ws, code: this.code, text, images, ...chosen });
       this.sending = this.sending.filter((s) => s !== entry);
-      // A prompt action goes to the chat the host picked for it.
+      // A prompt action goes to the chat the host picked for it, which answers once its turn begins.
       const note = out?.code ? out.note : out;
-      // simplify: the host answers once the turn ends, so the phone follows a routed action only
-      // then, without its stream or Stop; a send that answers once routed would follow it live.
       if (out?.code && out.code !== this.code) {
         if (note) toast(note, true);
         if (chosen) picks.set(key, { ...chosen, ...picks.get(key) });
@@ -1368,18 +1404,31 @@ function simplifyPick(simplify, machine, set) {
   }, h("span.face", null, icon("feather"), h("span", null, on ? "On" : "Off")));
 }
 
-/** The mode, model and effort chips of a composer, with what each shows. */
-function parts({ mode, model, effort, machine = "", fixed, set }) {
+/** The mode, model and effort chips of a composer, with what each shows; in Autopilot, its workflow and policy. */
+function parts({ mode, model, effort, workflow, policy, machine = "", fixed, autopilot, set }) {
   if (fixed) return { mode: "loop", rows: [["Mode", h("span.pick.fixed", null, h("span.face", null, modeIcon("loop"), modeLabel("loop")))]] };
-  const now = MODES.includes(mode) ? mode : "agent";
+  const offered = autopilot ? [...MODES, "loop"] : MODES;
+  const now = offered.includes(mode) ? mode : "agent";
   const modes = pick({
     label: "Mode", value: now, className: ".mode",
-    groups: [["", MODES.map((m) => [m, modeLabel(m)])]],
+    groups: [["", offered.map((m) => [m, modeLabel(m)])]],
     face: (m, text) => [modeIcon(m), text],
     onchange: (m) => set({ mode: m }),
   });
   const offers = app.models.get(machine);
   if (!offers) return { mode: now, loading: app.asking.has(machine), rows: [["Mode", modes]] };
+  if (now === "loop") {
+    // As the desktop dock: the conductor's model is the host's setting.
+    const named = (label, list, at, key) => {
+      const options = list.map((x) => [x.id, x.name || x.id]);
+      if (at && !list.some((x) => x.id === at)) options.unshift([at, at]);
+      return pick({ label, value: at, groups: [["", options]], className: ".model", onchange: (v) => set({ [key]: v }) });
+    };
+    const flow = workflow || offers.autopilot?.workflow || "";
+    return { mode: now, name: (offers.workflows || []).find((x) => x.id === flow)?.name || flow, rows: [["Mode", modes],
+      ["Workflow", named("Workflow", offers.workflows || [], flow, "workflow")],
+      ["Policy", named("Policy", offers.policies || [], policy || offers.autopilot?.policy || "", "policy")]] };
+  }
   const all = offers.groups.flatMap((g) => g.models);
   const at = model || offers.defaults?.[now]?.model || "";
   const groups = offers.groups.map((g) => [g.label, g.models.map((m) => [m.ref, m.label]), PROVIDER[g.provider] || "generic"]);
@@ -1430,4 +1479,34 @@ export function choices() {
   };
   return el;
 }
+/** The action leading `text` that the engine runs: text after one that takes no args is a message. */
+function action(text, list) {
+  const lead = /^\/([a-z][a-z0-9-]*)(?=\s|$)/.exec(text);
+  const p = lead && list?.prompts.find((x) => x.slash === lead[1]);
+  return p && (p.slots.length || !text.slice(lead[0].length).trim()) ? p : null;
+}
+
+/** A status line under the transcript. */
+const working = (...text) => h("p.working", { role: "status" }, h("span.dots", { "aria-hidden": "true" }, h("i"), h("i"), h("i")), ...text);
+
+/** `[start, end, kind]` of each command in `text`, as the engine reads them: an action leading
+ *  it, and skills between spaces anywhere. */
+export function chips(text, list) {
+  if (!list) return [];
+  const out = [];
+  const p = action(text, list);
+  if (p) out.push([0, p.slash.length + 1, p.workflow ? "workflow" : "prompt"]);
+  const skills = new Set(list.skills.map((k) => k.name));
+  for (const m of text.matchAll(/(^|\s)\/([a-z][a-z0-9-]*)(?=\s|$)/g)) {
+    const start = m.index + m[1].length;
+    if (skills.has(m[2]) && !(out.length && start === 0)) out.push([start, start + m[2].length + 1, "skill"]);
+  }
+  return out;
+}
+const KIND = { workflow: ["refresh-cw", "Workflow"], prompt: ["prompt", "Prompt"], skill: ["slash", ""] };
+const kindIcon = (kind) => {
+  const el = icon(KIND[kind][0]);
+  el.classList.add(`k-${kind}`);
+  return el;
+};
 const PROVIDER = { "claude-code": "claude", codex: "codex", chatgpt: "codex", cursor: "cursor" };

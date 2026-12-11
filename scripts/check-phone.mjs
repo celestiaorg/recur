@@ -245,6 +245,12 @@ try {
   // Mode, model and effort for the next message, from the host's catalog, behind one chip.
   await at(".pick.choices").click();
   await shot("07a-choices-sheet");
+  // Autopilot picks the workflow and policy it runs instead of a model and effort.
+  await choose(sheet.locator(".pick.mode"), "loop");
+  await expect(chip(sheet, "Workflow")).toBeVisible();
+  await expect(chip(sheet, "Policy")).toBeVisible();
+  await expect(sheet.locator(".pick.effort")).toHaveCount(0);
+  await shot("08a-autopilot-picks");
   await choose(sheet.locator(".pick.mode"), "ask");
   await peek(sheet.locator(".pick.model"), async (s) => {
     await shot("08a-model-sheet");
@@ -309,29 +315,50 @@ try {
   // The `/` menu: prompt actions lead the message, skills go anywhere; an action runs where the host routes it.
   await message.fill("Use /design");
   await expect(at(".slash button")).toHaveText(["/design-auditAudit UI polish"]);
+  // As in the desktop's composer, the commands in a message show as chips.
+  await message.fill("/fix-checks lint and /design-audit then /nope, /design-audit,");
+  await expect(at(".ink mark")).toHaveText(["/fix-checks", "/design-audit"]);
+  await expect(at(".ink mark.k-prompt")).toHaveCount(1);
+  await shot("08d-composer-chips");
+  await message.fill("/commit now");
+  await expect(at(".ink mark")).toHaveCount(0);
   // An action's args come from its complete script, on the host.
   await message.fill("/fix-c");
+  await expect(at(".slash button").first().locator(".slot")).toHaveText(["check"]);
   await at(".slash button").first().click();
   await expect(message).toHaveValue("/fix-checks ");
   await expect(at(".slash button")).toHaveCount(2);
   await message.pressSequentially("li");
   await expect(at(".slash button")).toHaveText(["lintCheck · fail"]);
   await shot("08c-slash-args");
+  // As on the desktop, picking what fills an action's args runs it.
+  const fixes = (await calls("send_workspace_message")).length;
   await at(".slash button").click();
-  await expect(message).toHaveValue("/fix-checks lint");
-  await expect(at(".slash button")).toHaveCount(0);
+  await expect.poll(async () => (await calls("send_workspace_message")).slice(fixes).map((c) => c.text)).toEqual(["/fix-checks lint"]);
+  await expect(page).toHaveURL(/#\/ws\/LOOP-2231\/PA\d+$/);
+  await page.evaluate(() => location.replace("#/ws/LOOP-2231/PA"));
+  await expect(message).toHaveValue("");
+  // As on the desktop, each command says what it is: a workflow, a prompt or a skill.
+  await message.fill("/re");
+  await expect(at(".slash .k-workflow").first()).toBeVisible();
+  await expect(at(".slash .k-prompt").first()).toBeVisible();
+  await expect(at(".slash button").filter({ hasText: "/review-and-fix" }).locator(".tag")).toHaveText("Workflow");
+  await shot("08b-slash-menu");
   await message.fill("/comm");
   await expect(at(".slash button").first()).toContainText("/commit");
-  await shot("08b-slash-menu");
-  await at(".slash button").first().click();
-  await expect(message).toHaveValue("/commit ");
-  await expect(at(".slash button")).toHaveCount(0);
+  await expect(at(".slash button").first().locator(".tag")).toHaveText("Prompt");
+  // An action that takes no args runs as it is picked. It may run in another chat, so it shows
+  // as running, not as a message here, and the phone follows it there once its turn begins.
+  await cmd("hold", { on: true });
   const sends = (await calls("send_workspace_message")).length;
-  await at(".composer").getByRole("button", { name: "Send" }).click();
+  await at(".slash button").first().click();
+  await expect(at(".user.sending")).toHaveCount(0);
   await expect.poll(async () => (await calls("send_workspace_message")).slice(sends).map((c) => [c.text, c.mode])).toEqual([["/commit", "agent"]]);
   // PA has been used, so the ops action gets a chat of its own.
   await expect(page).toHaveURL(/#\/ws\/LOOP-2231\/PA\d+$/);
   await expect(at(".user").last()).toHaveText("/commit");
+  await expect(at(".composer").getByRole("button", { name: "Stop", exact: true })).toHaveCount(1);
+  await cmd("hold", { on: false });
   await expect(at(".composer").getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
   await page.evaluate(() => location.replace("#/ws/LOOP-2231/PA"));
 

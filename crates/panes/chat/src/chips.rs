@@ -139,6 +139,16 @@ fn quote_preview(quote: &str) -> String {
     preview
 }
 
+fn quote_tip(quote: &str) -> String {
+    let quote = quote.trim();
+    let mut chars = quote.chars();
+    let mut tip: String = chars.by_ref().take(600).collect();
+    if chars.next().is_some() {
+        tip.push('…');
+    }
+    tip
+}
+
 fn ico14(name: IconName, color: Color) -> AnyElement {
     div()
         .flex_none()
@@ -277,7 +287,7 @@ impl AgentChat {
                     None,
                     Some(220.),
                     None,
-                    String::new(),
+                    quote_tip(quote),
                     window,
                     cx,
                 );
@@ -626,16 +636,25 @@ impl AgentChat {
         };
         let (el, w, h): (AnyElement, f32, f32) = match &chip {
             Segment::Quote(quote) => {
-                let (el, w, _) = shell(
+                let (el, w, tip) = shell(
                     ico14(IconName::Quote, t.muted),
                     quote_preview(quote),
                     t.line,
                     t.pane_2,
                     false,
-                    String::new(),
+                    quote_tip(quote),
                     window,
                 );
-                (el.child(x).into_any_element(), w + 4., 22.)
+                (
+                    recur_ui::tooltip::titled(
+                        SharedString::from(format!("{id}-tip")),
+                        tip,
+                        el.child(x),
+                    )
+                    .into_any_element(),
+                    w + 4.,
+                    22.,
+                )
             }
             Segment::File { path, dir } => {
                 let parsed = parse_file_mention_chip(path);

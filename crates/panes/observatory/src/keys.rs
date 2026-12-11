@@ -105,7 +105,7 @@ impl Observatory {
             return;
         }
         if mod_ && !m.shift && !m.alt && lower == "l" {
-            if !self.props.can_add_editor_mention || in_context(ev, &["ChatComposer"]) {
+            if !self.props.can_add_editor_mention {
                 return;
             }
             let path = self.focused_path();

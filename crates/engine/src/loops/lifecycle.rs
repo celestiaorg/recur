@@ -439,7 +439,7 @@ impl Engine {
             l.run_started = true;
             l.group = Group::Active;
             if l.is_main {
-                l.replace_goal(goal, "");
+                l.replace_goal(&crate::view::composer::expand_quotes(goal), "");
             } else if is_unnamed_workspace(l) {
                 let t = provisional_workspace_title(goal);
                 let t = if t.is_empty() { goal.to_owned() } else { t };

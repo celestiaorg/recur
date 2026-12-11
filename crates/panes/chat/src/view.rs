@@ -4,11 +4,11 @@
 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, AvailableSpace, Bounds, Context, DragMoveEvent, Element,
-    ElementId, Entity, ExternalPaths, GlobalElementId, InspectorElementId, InteractiveElement,
-    IntoElement, KeystrokeEvent, LayoutId, ParentElement, Pixels, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, point, px,
-    size,
+    AnyElement, App, AppContext as _, AvailableSpace, Bounds, ClickEvent, Context, DragMoveEvent,
+    Element, ElementId, Entity, ExternalPaths, GlobalElementId, InspectorElementId,
+    InteractiveElement, IntoElement, KeystrokeEvent, LayoutId, ParentElement, Pixels, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas,
+    div, point, px, size,
 };
 use recur_ui::guard::Guarded;
 use recur_ui::selection;
@@ -21,7 +21,11 @@ use crate::chat::{AgentChat, ChatEvent};
 use crate::style::hsla;
 use crate::transcript_ui::NEAR_BOTTOM_PX;
 
-fn quote_selection_hint(sel: Entity<selection::State>, scroll: ScrollHandle) -> AnyElement {
+fn quote_selection_hint(
+    sel: Entity<selection::State>,
+    scroll: ScrollHandle,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     canvas(
         move |_, window, cx| {
             let state = sel.read(cx);
@@ -38,7 +42,12 @@ fn quote_selection_hint(sel: Entity<selection::State>, scroll: ScrollHandle) -> 
                 "Ctrl+L"
             };
             let mut hint = recur_ui::style::card(t.pane_2, t.line, 5.)
+                .id("quote-selection-hint")
                 .debug_selector(|| "quote-selection-hint".into())
+                .occlude()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hsla(t.pane)))
+                .on_click(on_click)
                 .flex()
                 .items_center()
                 .gap(px(6.))
@@ -92,6 +101,25 @@ fn quote_selection_hint(sel: Entity<selection::State>, scroll: ScrollHandle) -> 
 }
 
 impl AgentChat {
+    /// Quotes the transcript selection into the draft; false when there is nothing to quote.
+    fn quote_selected(
+        &mut self,
+        sel: &Entity<selection::State>,
+        chat_key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.props.readonly || self.props.reset_key != chat_key {
+            return false;
+        }
+        let text = sel.read(cx).text();
+        if text.is_empty() {
+            return false;
+        }
+        self.quote_transcript_selection(&text, window, cx);
+        true
+    }
+
     /// The window-level keys (`svelte:window onkeydown` and the effects' `keydown`
     /// listeners), plus the keys a focused prompt slot hands the chat.
     pub(crate) fn intercept_keys(cx: &mut Context<Self>) -> Subscription {
@@ -420,8 +448,13 @@ impl AgentChat {
             // Text selects across messages, as the page selects across the transcript.
             let chat_key = self.props.reset_key.clone();
             let sel = selection::state(format!("chat-selection-{chat_key}"), window, cx);
-            quote_hint = (!self.props.readonly && !restoring)
-                .then(|| quote_selection_hint(sel.clone(), self.scroll.clone()));
+            quote_hint = (!self.props.readonly && !restoring).then(|| {
+                let (click_sel, key) = (sel.clone(), chat_key.clone());
+                let on_click = cx.guarded_listener(move |c, _: &ClickEvent, window, cx| {
+                    c.quote_selected(&click_sel, &key, window, cx);
+                });
+                quote_selection_hint(sel.clone(), self.scroll.clone(), on_click)
+            });
             let scope = selection::scope(&sel, false, area, cx);
             div()
                 .flex_1()
@@ -436,16 +469,10 @@ impl AgentChat {
                         if k.key != "l" || !m.secondary(cx) || m.shift || m.alt {
                             return;
                         }
-                        if !sel.read(cx).is_focused(window) {
-                            return;
-                        }
-                        cx.stop_propagation();
-                        if c.props.readonly || c.props.reset_key != chat_key {
-                            return;
-                        }
-                        let text = sel.read(cx).text();
-                        if !text.is_empty() {
-                            c.quote_transcript_selection(&text, window, cx);
+                        if sel.read(cx).is_focused(window)
+                            && c.quote_selected(&sel, &chat_key, window, cx)
+                        {
+                            cx.stop_propagation();
                         }
                     },
                 ))

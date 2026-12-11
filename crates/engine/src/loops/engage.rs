@@ -249,7 +249,11 @@ impl Engine {
         rec.loop_chat_code = code.to_owned();
         let (g, d) = self.chat_loop_goal(workspace_id, code);
         let display = if g == goal.trim() { d } else { String::new() };
-        rec.replace_goal(goal, &display);
+        let goal = match display.as_str() {
+            "" => expand_quotes(goal),
+            _ => goal.into(),
+        };
+        rec.replace_goal(&goal, &display);
         if self.has_open_sibling_walk(workspace_id, code) {
             life.unlock();
             self.dispatch_fresh_chat_walk(rec).await;
@@ -258,7 +262,7 @@ impl Engine {
         let (lid, pid, g, d) = (
             loop_id.to_owned(),
             policy_id.to_owned(),
-            goal.to_owned(),
+            goal.into_owned(),
             display.clone(),
         );
         self.store.update_workspace(workspace_id, |w| {

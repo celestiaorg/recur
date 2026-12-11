@@ -544,8 +544,13 @@ async fn loop_engage_passes_the_full_transcript_quote_to_the_planner() {
     let runner = CaptureScript::new(|_| maestro_fixture("plan-quote", "OK."));
     let t = TestEngine::new(Some(runner.provider()));
     let (ws, _repo) = scratch(&t, "scratch").await;
+    t.store.update_workspace(&ws, |w| w.is_main = true);
     let wire = crate::view::composer::Segment::Quote("first\n  @notes.md".into()).wire();
     send(&t, &ws, "PA", &wire, "").await;
+    assert_eq!(
+        t.store.workspace(&ws).unwrap().goal,
+        "> first\n>   @notes.md"
+    );
     wait_for(Duration::from_secs(10), "the planner turn", || {
         !runner.with_role(AgentRole::Maestro).is_empty()
     })

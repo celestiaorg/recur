@@ -383,6 +383,22 @@ async fn quote_hint_follows_the_visible_transcript_selection(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn clicking_the_quote_hint_quotes_the_selection(cx: &mut TestAppContext) {
+    let mut h = boot(cx, Overrides::default(), ws_props(), ws_hooks());
+    h.set_messages(vec![AgentMsg {
+        body: "```\nquote me\n```".into(),
+        ts: Some(1),
+        ..Default::default()
+    }]);
+    h.click("md-pre-content");
+    h.keys("secondary-a");
+    assert!(h.has("quote-selection-hint"));
+    h.click("quote-selection-hint");
+    assert!(h.has("chip:quote me"));
+    assert!(!h.has("quote-selection-hint"));
+}
+
+#[gpui::test]
 async fn cmd_l_appends_the_transcript_selection_to_the_draft(cx: &mut TestAppContext) {
     let mut h = boot(cx, Overrides::default(), ws_props(), ws_hooks());
     h.set_messages(vec![AgentMsg {
@@ -410,7 +426,7 @@ async fn cmd_l_appends_the_transcript_selection_to_the_draft(cx: &mut TestAppCon
     assert!(!h.has("quote-selection-hint"));
     h.keys("secondary-l");
     assert_eq!(h.input(), draft);
-    assert!(!observed.get());
+    assert!(observed.replace(false));
 
     h.cx.simulate_keystrokes("secondary-a");
     h.cx.run_until_parked();

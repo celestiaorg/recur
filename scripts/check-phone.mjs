@@ -535,6 +535,8 @@ try {
   await newSimplify().click();
   await expect(newSimplify()).toHaveAttribute("aria-pressed", "false");
   await page.keyboard.press("Escape");
+  await sheet.locator("input[type=file]").setInputFiles({ name: "dot.png", mimeType: "image/png", buffer: png });
+  await expect(sheet.locator(".attached img")).toHaveCount(1);
   await shot("18-new");
   await sheet.getByRole("button", { name: "Create workspace" }).click();
   await expect(at(".sending")).toContainText("Sends when the worktree is ready");
@@ -545,7 +547,7 @@ try {
   await expect(at(".user").last()).toHaveText("Add a retry to the webhook sender");
   assert.deepEqual(await calls("create_workspace"), [{ project: "payments", name: "", base: "develop", mode: "plan", prompt: "" }]);
   const opening = (await calls("send_workspace_message"))[count0];
-  assert.deepEqual([opening.ws, opening.mode, opening.display], ["WS-NEW", "plan", ""]);
+  assert.deepEqual([opening.ws, opening.mode, opening.display, opening.attachments], ["WS-NEW", "plan", "", 1]);
   await expect(at(".turn")).toHaveCount(1);
   await back();
 

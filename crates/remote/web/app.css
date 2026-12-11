@@ -500,6 +500,7 @@ body.typing .screen .foot { padding-bottom: 8px !important; }
 .picks.top { flex: none; padding: 0 8px; border-bottom: 1px solid var(--line-soft); padding-bottom: 6px; }
 .picks.top .pick { max-width: 55%; }
 .picks.top .branch-pick { flex: none; max-width: 40%; }
+.task .attached { padding: 12px var(--pad) 0; }
 .task textarea { flex: 1; min-height: 8rem; border: 0; background: none; padding: 14px var(--pad); }
 .sheet-foot .in-row { padding: 0; }
 .sheet-foot .primary { flex: none; min-height: 44px; padding: 0 14px; }

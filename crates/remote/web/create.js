@@ -1,7 +1,7 @@
 // New workspace: the desktop's prompt with its project and branch above and its pickers below.
 
 import { app } from "./app.js";
-import { arriving, choices } from "./chat.js";
+import { addImages, arriving, attached, choices, thumbs } from "./chat.js";
 import { go, path, sheet } from "./nav.js";
 import { act, h, icon, pick, pic, toast } from "./ui.js";
 
@@ -45,6 +45,16 @@ export function open(project) {
   const note = h("p.note.setup", { hidden: true });
   const chosen = choices();
   const picks = h("div.picks", null, chosen);
+  const images = () => attached.get("new") || [];
+  const setImages = (list) => {
+    if (list.length) attached.set("new", list);
+    else attached.delete("new");
+    strip.replaceChildren(...thumbs(images(), (p) => setImages(images().filter((x) => x !== p))));
+  };
+  const strip = h("div.attached");
+  const file = h("input", { type: "file", accept: "image/*", multiple: true, hidden: true,
+    onchange: async () => setImages(await addImages(file, images)) });
+  const attach = h("button.ib", { "aria-label": "Add images", onclick: () => file.click() }, icon("image-plus"));
   const text = h("textarea", {
     "aria-label": "Prompt", placeholder: "What should the agent do?", value: state.text,
     oninput: () => {
@@ -57,12 +67,13 @@ export function open(project) {
     const prompt = state.text.trim();
     const made = await app.call("phone.create", {
       project_id: state.project, base_branch: state.base, mode: state.mode,
-      model: state.model, effort: state.effort, simplify: state.simplify, prompt,
+      model: state.model, effort: state.effort, simplify: state.simplify, prompt, images: images(),
       ...(elsewhere && { machine: state.machine }),
     });
-    arriving(made.id, made.code, prompt);
+    arriving(made.id, made.code, prompt, images());
     state.text = "";
     keep();
+    setImages([]);
     app.refresh(true);
     await go(path("ws", made.id, made.code));
   }).then(ready), "aria-label": "Create workspace" }, "Create");
@@ -134,9 +145,10 @@ export function open(project) {
 
   const box = sheet({
     title: "New workspace", full: true,
-    body: h("div.task", null, chips, note, text),
-    foot: h("div.in-row", null, picks, create),
+    body: h("div.task", null, chips, note, strip, text, file),
+    foot: h("div.in-row", null, attach, picks, create),
   });
+  setImages(images());
   placed();
   ready();
   branches();

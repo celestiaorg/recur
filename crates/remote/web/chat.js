@@ -55,8 +55,9 @@ try {
 }
 /** Mode, model and effort chosen for the next message. */
 const picks = new Map();
-/** Images chosen for the next message (`{id, name, mime, data}`), while the page runs. */
-const attached = new Map();
+/** Images chosen for the next message (`{id, name, mime, data}`), while the page runs; `new` holds
+ *  a new workspace's. */
+export const attached = new Map();
 /** Images of user messages as `{got, size}` of a `data:` URL, by `<workspace>/<file>`, oldest first. */
 const pictures = new Map();
 /** Message images not yet scrolled near, and what fetches each. */
@@ -123,6 +124,32 @@ async function prepare(file) {
   return { id: `phone-${randomId()}`, name: file.name, mime: blob.type, data: url.slice(url.indexOf(",") + 1) };
 }
 
+/** The images an input picked, after those `have()` gives, as many as fit in one message. */
+export async function addImages(input, have) {
+  const files = [...input.files];
+  input.value = "";
+  try {
+    const got = await Promise.all(files.map(prepare));
+    let room = MAX_ATTACHED - attachedSize(have());
+    const fit = [];
+    for (const p of got) {
+      if (p.data.length > room) continue;
+      fit.push(p);
+      room -= p.data.length;
+    }
+    if (fit.length < got.length) toast("Images over 10 MB in all go in another message.", true);
+    return [...have(), ...fit];
+  } catch {
+    toast(files.length > 1 ? "These images could not be read." : "This image could not be read.", true);
+    return have();
+  }
+}
+
+/** A composer's images, each with a button that removes it. */
+export const thumbs = (list, remove) => list.map((p) => h("span.thumb", null,
+  h("img", { src: `data:${p.mime};base64,${p.data}`, alt: p.name }),
+  h("button", { "aria-label": `Remove ${p.name || "image"}`, onclick: () => remove(p) }, icon("x"))));
+
 /** A user message's image, fetched once. */
 function fetchPicture(ws, file) {
   const key = `${ws}/${file}`;
@@ -160,8 +187,8 @@ export function open(frame, [ws, code]) {
   return new Chat(frame, ws || "", code || "");
 }
 
-export function arriving(ws, code, text) {
-  first.set(keyOf(ws, code), text);
+export function arriving(ws, code, text, images) {
+  first.set(keyOf(ws, code), { text, images });
 }
 
 /** Events reach queued messages of chats that are not on screen too. */
@@ -281,7 +308,7 @@ class Chat {
     this.blocks = new Map();
     this.openGroups = new Map();
     this.unread = 0;
-    this.sending = first.has(this.key) ? [{ text: first.get(this.key), after: 0 }] : [];
+    this.sending = first.has(this.key) ? [{ ...first.get(this.key), after: 0 }] : [];
 
     this.older = h("div.older", { hidden: true }, h("span.spinner"));
     this.list = h("div.transcript");
@@ -1070,28 +1097,11 @@ class Chat {
   }
 
   async pickImages() {
-    const files = [...this.file.files];
-    this.file.value = "";
-    try {
-      const got = await Promise.all(files.map(prepare));
-      let room = MAX_ATTACHED - attachedSize(this.images);
-      const fit = [];
-      for (const p of got) {
-        if (p.data.length > room) continue;
-        fit.push(p);
-        room -= p.data.length;
-      }
-      this.setImages([...this.images, ...fit]);
-      if (fit.length < got.length) toast("Images over 10 MB in all go in another message.", true);
-    } catch {
-      toast(files.length > 1 ? "These images could not be read." : "This image could not be read.", true);
-    }
+    this.setImages(await addImages(this.file, () => this.images));
   }
 
   drawAttached() {
-    this.strip.replaceChildren(...this.images.map((p) => h("span.thumb", null,
-      h("img", { src: `data:${p.mime};base64,${p.data}`, alt: p.name }),
-      h("button", { "aria-label": `Remove ${p.name || "image"}`, onclick: () => this.setImages(this.images.filter((x) => x !== p)) }, icon("x")))));
+    this.strip.replaceChildren(...thumbs(this.images, (p) => this.setImages(this.images.filter((x) => x !== p))));
   }
 
   drawButtons() {

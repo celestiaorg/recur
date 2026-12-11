@@ -59,7 +59,7 @@ A phone's lists and writes are `phone.*` methods (`src/server/phone.rs`, also de
 | Call | A phone chooses | The host fills in |
 |---|---|---|
 | `phone.send` | workspace, chat, text, images (`{id, name, mime, data}`, base64, checked as a desktop paste is); for this message on, a mode (`agent`, `ask`, `plan`, `review`), a model of the host's catalog, and an effort that the catalog offers for it | Otherwise the tab's own model, flags and mode. Other flags stay what the tab has where the model has them, else the model's defaults. Refused when the message would start a workflow, and a mode is refused in a workflow's chat. A prompt action with a mode goes where the desktop sends it (`pick_prompt_tab`: an idle chat in its mode and group, else a new one) in that chat's model, and the answer is `{code, note}`. A chat opened for it that is still empty when the send ends is closed, as the desktop opens none for an action that sends nothing |
-| `phone.create` | project, machine, base branch, mode, model, effort, first message | The model's default flags. The host sends the first message when the worktree is ready, so the phone may lock |
+| `phone.create` | project, machine, base branch, mode, model, effort, first message and its images | The model's default flags. The host sends the first message when the worktree is ready, so the phone may lock |
 | `phone.move` | workspace, machine, whether it stops what runs; that it recovers, which must be what the host finds too | Why a place is refused, the save that goes on (`places.md`, Ownership and moving) |
 | `answer_permission` | allow or deny, reason | `remember` is refused: the phone showed one call |
 | `answer_question` | choice, text, images | |

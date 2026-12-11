@@ -1,9 +1,9 @@
 //! What the phone page calls beyond the service methods `methods.txt` gives it: small read models
 //! (a service's own lists carry project environments, whole diffs and transcripts) and writes
 //! that take only what a phone may choose. Of a model's flags that is its effort, from the values
-//! the host's catalog offers. A phone may attach images to a message, and cannot pass display
-//! text or a fresh session, or start Autopilot. On a pull request it may approve, comment in the conversation,
-//! and merge the way the project's settings say. On a workspace it may run the git actions the
+//! the host's catalog offers. A phone may attach images to a message or a new workspace, and
+//! cannot pass display text or a fresh session, or start Autopilot. On a pull request it may
+//! approve, comment in the conversation, and merge the way the project's settings say. On a workspace it may run the git actions the
 //! desktop's titlebar offers it then, the same way.
 
 mod changes;
@@ -175,7 +175,7 @@ pub(super) async fn run(hub: &Hub, device: &str, method: &str, mut args: Args) -
         "phone.sandbox" => sandbox(s, &args).await,
         "phone.send" => send(s, &mut args).await,
         IMAGE => image(s, args.str("workspace_id"), args.str("file")).await,
-        "phone.create" => create(s, &args).await,
+        "phone.create" => create(s, &mut args).await,
         "phone.prs" => prs(s).await,
         "phone.pr" => pr(s, args.str("id")).await,
         "phone.push_key" => Ok(json!(push(hub)?.public_key())),
@@ -1499,7 +1499,8 @@ async fn said_elsewhere(s: &Services, ws: &str, code: &str, reply: &str) -> Resu
     })
 }
 
-async fn create(s: &Services, args: &Args) -> Result<Value> {
+async fn create(s: &Services, args: &mut Args) -> Result<Value> {
+    let images: Vec<ChatAttachment> = args.take::<Option<_>>("images")?.unwrap_or_default();
     let (mode, model, prompt) = (args.str("mode"), args.str("model"), args.str("prompt"));
     let simplify = args.0.get("simplify").and_then(Value::as_bool);
     if !MODES.contains(&mode) {
@@ -1540,6 +1541,7 @@ async fn create(s: &Services, args: &Args) -> Result<Value> {
                 flags: chosen,
                 simplify,
                 text: prompt.to_owned(),
+                attachments: images,
                 ..WorkspaceStart::default()
             },
             ..SandboxStart::default()
@@ -1587,7 +1589,9 @@ async fn create(s: &Services, args: &Args) -> Result<Value> {
         }
         let sent = s
             .workspaces
-            .send_workspace_message(&id, CODE, &prompt, &model, &chosen, &[], &mode, "", false)
+            .send_workspace_message(
+                &id, CODE, &prompt, &model, &chosen, &images, &mode, "", false,
+            )
             .await;
         if let Err(e) = sent {
             tracing::warn!("remote: the first message to {id}: {e}");

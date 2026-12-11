@@ -786,9 +786,10 @@ async fn a_create_sends_its_message_once_the_worktree_is_ready() {
         .iter()
         .find(|m| !m.flags.is_empty())
         .unwrap();
-    let f = raw
-        .call(6, "phone.create", create("agent", &model.model_ref, "go"))
-        .await;
+    let mut args = create("agent", &model.model_ref, "go");
+    args["images"] =
+        json!([{ "id": "p1", "name": "a.png", "mime": "image/png", "data": "iVBORw0KGgo=" }]);
+    let f = raw.call(6, "phone.create", args).await;
     assert_eq!(f["ok"], json!({ "id": "W-1", "code": "PA" }));
     assert_eq!(
         sent.lock()[0],
@@ -806,8 +807,8 @@ async fn a_create_sends_its_message_once_the_worktree_is_ready() {
     until("the message", || sent.lock().len() == 2).await;
     let got = sent.lock()[1].clone();
     assert_eq!(
-        json!([got[0], got[1], got[2], got[3], got[6]]),
-        json!(["W-1", "PA", "go", model.model_ref, "agent"])
+        json!([got[0], got[1], got[2], got[3], got[5], got[6]]),
+        json!(["W-1", "PA", "go", model.model_ref, 1, "agent"])
     );
     assert!(
         got[4].get("x").is_none() && !got[4].as_object().unwrap().is_empty(),

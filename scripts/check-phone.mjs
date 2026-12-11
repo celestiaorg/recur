@@ -242,19 +242,24 @@ try {
   await shot("07-workspace-sheet");
   await page.goBack();
 
-  // Mode, model and effort for the next message, from the host's catalog.
-  await choose(at(".pick.mode"), "ask");
-  await peek(at(".pick.model"), async (s) => {
+  // Mode, model and effort for the next message, from the host's catalog, behind one chip.
+  await at(".pick.choices").click();
+  await shot("07a-choices-sheet");
+  await choose(sheet.locator(".pick.mode"), "ask");
+  await peek(sheet.locator(".pick.model"), async (s) => {
     await shot("08a-model-sheet");
     await s.getByRole("searchbox").fill("haiku");
     await expect(s.locator(".menu button")).toHaveText(["Haiku 4.5"]);
   });
-  await at(".pick.model").click();
+  await sheet.locator(".pick.model").click();
   await sheet.locator(".menu button").nth(1).click();
-  const simplify = at(".composer").getByRole("button", { name: "Simplify" });
+  const simplify = sheet.getByRole("button", { name: "Simplify" });
   await expect(simplify).toHaveAttribute("aria-pressed", "true");
   await simplify.click();
-  await expect(simplify).toHaveAttribute("aria-pressed", "false");
+  await expect(sheet.getByRole("button", { name: "Simplify" })).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Escape");
+  await expect(at(".pick.choices")).toHaveAttribute("aria-label", /^Ask, /);
+  await expect(at(".pick.choices .simplify")).toHaveCount(0);
   // Steering while a turn streams, queueing one for after it, and stopping.
   await cmd("hold", { on: true });
   await message.fill("Is the tree clean?");
@@ -514,7 +519,9 @@ try {
   await expect(sheet).toHaveCount(0);
   await tab("new");
   await expect(prompt).toHaveValue("Add a retry to the webhook sender");
+  await sheet.locator(".pick.choices").click();
   await choose(chip(sheet, "Mode"), "plan");
+  await page.keyboard.press("Escape");
   await chip(sheet, "Project").click();
   await shot("18a-project");
   // The project's letter stays a square beside its name, not stretched across the row.
@@ -522,10 +529,12 @@ try {
   assert.ok(Math.abs(projectPic.width - 22) < 1, `project picture is ${projectPic.width}px wide`);
   await sheet.getByRole("button", { name: "payments-api" }).click();
   await choose(chip(sheet, "Base branch"), "develop");
-  const newSimplify = sheet.getByRole("button", { name: "Simplify" });
-  await expect(newSimplify).toHaveAttribute("aria-pressed", "true");
-  await newSimplify.click();
-  await expect(newSimplify).toHaveAttribute("aria-pressed", "false");
+  await sheet.locator(".pick.choices").click();
+  const newSimplify = () => sheet.getByRole("button", { name: "Simplify" });
+  await expect(newSimplify()).toHaveAttribute("aria-pressed", "true");
+  await newSimplify().click();
+  await expect(newSimplify()).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Escape");
   await shot("18-new");
   await sheet.getByRole("button", { name: "Create workspace" }).click();
   await expect(at(".sending")).toContainText("Sends when the worktree is ready");
@@ -685,7 +694,8 @@ try {
   await shot("26-place-rows");
   await far.click();
   await expect(at(".bar .place")).toHaveAttribute("aria-label", "On big box");
-  await peek(at(".pick.model"), async (s) => {
+  await at(".pick.choices").click();
+  await peek(sheet.locator(".pick.model"), async (s) => {
     const group = (name) => s.locator(".tiered nav button").filter({ hasText: name }).click();
     await expect(s).toHaveClass(/\bfull\b/);
     const height = (await s.boundingBox()).height;
@@ -696,6 +706,7 @@ try {
     await expect(s.locator(".tiered .menu button")).toHaveText(["GPT big"]);
     await shot("26a-model-groups");
   });
+  await page.keyboard.press("Escape");
   await at(".heading").click();
   await expect(sheet).toContainText("big box");
   await page.keyboard.press("Escape");
@@ -709,7 +720,9 @@ try {
   await expect(sheet.locator(".setup")).toBeHidden();
   await choose(chip(sheet, "Runs on"), box);
   await expect(sheet.locator(".setup")).toHaveText("payments-api is not on big box yet. Recur sets it up there for you.");
+  await sheet.locator(".pick.choices").click();
   await peek(sheet.locator(".pick.model"), (s) => expect(s).toContainText("Big model"));
+  await page.keyboard.press("Escape");
   await sheet.getByLabel("Prompt").fill("Run it over there");
   await shot("27-runs-on");
   const made = (await calls("create_workspace")).length;

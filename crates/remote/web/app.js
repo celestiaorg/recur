@@ -35,6 +35,8 @@ export const app = {
   inbox: null,
   prs: null,
   models: new Map(),
+  /** Machines whose models are being asked for. */
+  asking: new Set(),
   call: (method, args) => app.host.call(method, args),
   online: () => app.host?.state === "online",
   name: () => app.host?.welcome?.name || localStorage.getItem("recur.host") || "The host",
@@ -324,7 +326,14 @@ async function loadMoves() {
 
 /** What a machine offers, "" being the host: `{groups, defaults}`. */
 async function loadModels(machine = "") {
-  if (!app.models.has(machine)) app.models.set(machine, await app.call("phone.models", { machine }));
+  if (!app.models.has(machine)) {
+    app.asking.add(machine);
+    try {
+      app.models.set(machine, await app.call("phone.models", { machine }));
+    } finally {
+      app.asking.delete(machine);
+    }
+  }
   return app.models.get(machine);
 }
 

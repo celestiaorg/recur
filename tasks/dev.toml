@@ -66,7 +66,7 @@ trap 'rm -f "$tmp"' EXIT
     printf '\n```\n\n'
   done
 } > "$tmp"
-mkdir -p target
+mkdir -p "$(readlink target || echo target)"
 mv "$tmp" "$out"
 '''
 

@@ -1,7 +1,7 @@
 // New workspace: the desktop's prompt with its project and branch above and its pickers below.
 
 import { app } from "./app.js";
-import { arriving, choices, simplifyPick } from "./chat.js";
+import { arriving, choices } from "./chat.js";
 import { go, path, sheet } from "./nav.js";
 import { act, h, icon, pick, pic, toast } from "./ui.js";
 
@@ -43,7 +43,8 @@ export function open(project) {
 
   const chips = h("div.picks.top");
   const note = h("p.note.setup", { hidden: true });
-  const picks = h("div.picks");
+  const chosen = choices();
+  const picks = h("div.picks", null, chosen);
   const text = h("textarea", {
     "aria-label": "Prompt", placeholder: "What should the agent do?", value: state.text,
     oninput: () => {
@@ -105,8 +106,9 @@ export function open(project) {
       note.hidden = !missing && !sandbox;
       note.textContent = sandbox ? sandbox.note : missing ? `${projects.find((p) => p.id === state.project).name} is not on ${name(state.machine)} yet. Recur sets it up there for you.` : "";
     }
+    const load = app.loadModels(models());
     drawPicks();
-    app.loadModels(models()).then(drawPicks, () => {});
+    load.then(drawPicks, drawPicks);
   }
   const branch = pick({ label: "Base branch", value: "", groups: [["", [["", "main"]]]], className: ".branch-pick",
     face: (_, name) => [icon("git-branch"), h("span", null, name)],
@@ -128,7 +130,7 @@ export function open(project) {
     keep();
     drawPicks();
   };
-  const drawPicks = () => picks.replaceChildren(...choices({ ...state, machine: models(), set }), simplifyPick(state.simplify, models(), set));
+  const drawPicks = () => chosen.fill({ ...state, machine: models(), set });
 
   const box = sheet({
     title: "New workspace", full: true,

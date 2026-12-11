@@ -1045,14 +1045,16 @@ class Chat {
       this.drawPicks();
     };
     const machine = this.listed?.place || "";
-    const els = choices({ mode: mine.mode, model: mine.model, effort: mine.effort, machine, fixed: this.walks, set });
-    els.push(simplifyPick(mine.simplify, machine, set));
-    this.picks.replaceChildren(...els);
-    if (!app.models.has(machine) && app.online() && !this.asking) {
+    const state = { ...mine, machine, fixed: this.walks, set };
+    const load = !app.models.has(machine) && app.online() && !this.asking && app.loadModels(machine);
+    this.choices ||= choices();
+    this.choices.fill(state);
+    if (!this.choices.isConnected) this.picks.replaceChildren(this.choices);
+    if (load) {
       this.asking = true;
-      await app.loadModels(machine).catch(() => {});
+      await load.catch(() => {});
       this.asking = false;
-      if (app.models.has(machine) && !this.gone) this.drawPicks();
+      if (!this.gone) app.models.has(machine) ? this.drawPicks() : this.choices.fill(state);
     }
   }
 
@@ -1348,17 +1350,17 @@ function detail(s, openChild) {
 const pre = (text, label, bad) => h("div.code", null, h(bad ? "pre.bad" : "pre", null, text), copyButton(label, () => text));
 
 /** On unless turned off here or in the host's settings. */
-export function simplifyPick(simplify, machine, set) {
+function simplifyPick(simplify, machine, set) {
   const on = simplify ?? app.models.get(machine)?.simplify ?? true;
   return h("button.pick.simplify", {
     "aria-label": "Simplify", "aria-pressed": String(on), title: on ? "Simplify is on" : "Simplify is off",
     onclick: () => set({ simplify: !on }),
-  }, h("span.face", null, icon("feather")));
+  }, h("span.face", null, icon("feather"), h("span", null, on ? "On" : "Off")));
 }
 
-/** The mode, model and effort chips of a composer. */
-export function choices({ mode, model, effort, machine = "", fixed, set }) {
-  if (fixed) return [h("span.pick.fixed", null, h("span.face", null, modeIcon("loop"), modeLabel("loop")))];
+/** The mode, model and effort chips of a composer, with what each shows. */
+function parts({ mode, model, effort, machine = "", fixed, set }) {
+  if (fixed) return { mode: "loop", rows: [["Mode", h("span.pick.fixed", null, h("span.face", null, modeIcon("loop"), modeLabel("loop")))]] };
   const now = MODES.includes(mode) ? mode : "agent";
   const modes = pick({
     label: "Mode", value: now, className: ".mode",
@@ -1367,7 +1369,7 @@ export function choices({ mode, model, effort, machine = "", fixed, set }) {
     onchange: (m) => set({ mode: m }),
   });
   const offers = app.models.get(machine);
-  if (!offers) return [modes];
+  if (!offers) return { mode: now, loading: app.asking.has(machine), rows: [["Mode", modes]] };
   const all = offers.groups.flatMap((g) => g.models);
   const at = model || offers.defaults?.[now]?.model || "";
   const groups = offers.groups.map((g) => [g.label, g.models.map((m) => [m.ref, m.label]), PROVIDER[g.provider] || "generic"]);
@@ -1378,14 +1380,44 @@ export function choices({ mode, model, effort, machine = "", fixed, set }) {
     face: (ref, text) => [icon(PROVIDER[ref.split("/")[0]] || "generic"), h("span", null, text)],
     onchange: (m) => set({ model: m, effort: undefined }),
   });
+  const said = { name: known?.label || groups[0][1][0][1] };
+  const rows = [["Mode", modes], ["Model", models]];
   const efforts = known?.flags?.find((f) => f.id === "effort")?.options;
-  if (!efforts?.length) return [modes, models];
-  const fallback = model ? efforts.find((o) => o.default) || efforts[0] : null;
-  const level = efforts.find((o) => o.value === (effort ?? offers.defaults?.[now]?.effort)) || fallback || efforts[0];
-  return [modes, models, pick({
-    label: "Effort", value: level.value, className: ".effort",
-    groups: [["", efforts.map((o) => [o.value, o.label])]],
-    onchange: (v) => set({ model: at, effort: v }),
-  })];
+  if (efforts?.length) {
+    const fallback = model ? efforts.find((o) => o.default) || efforts[0] : null;
+    const level = efforts.find((o) => o.value === (effort ?? offers.defaults?.[now]?.effort)) || fallback || efforts[0];
+    said.effort = level.label;
+    rows.push(["Effort", pick({
+      label: "Effort", value: level.value, className: ".effort",
+      groups: [["", efforts.map((o) => [o.value, o.label])]],
+      onchange: (v) => set({ model: at, effort: v }),
+    })]);
+  }
+  return { mode: now, ...said, rows };
+}
+
+/**
+ * A composer's mode, model, effort and Simplify behind one chip, like mobile chat apps: the chip
+ * shows them (Simplify only when on), its sheet changes them. `fill(state)` redraws both, so an open sheet stays open.
+ */
+export function choices() {
+  const face = h("span.face");
+  const body = h("div.card");
+  const el = h("button.pick.choices", {
+    "aria-haspopup": "dialog",
+    onclick: () => nav.sheet({ title: "Select mode and model", body: h("div.settings", null, body) }),
+  }, face, icon("chevron-down"));
+  el.fill = (state) => {
+    const { mode, name, effort, loading, rows } = parts(state);
+    const simplify = simplifyPick(state.simplify, state.machine || "", state.set);
+    const on = simplify.getAttribute("aria-pressed") === "true";
+    rows.push(["Simplify", simplify]);
+    body.replaceChildren(...rows.map(([label, control]) => h("div.setting", null, h("span", null, label), control)));
+    face.replaceChildren(...[modeIcon(mode), state.fixed && h("span", null, modeLabel(mode)), on && h("span.simplify", { title: "Simplify is on" }, icon("feather")),
+      name && h("span", null, name), effort && h("span.effort", null, effort),
+      loading && h("span.wait", { "aria-hidden": "true" }, h("b"), h("b"))].filter(Boolean));
+    el.setAttribute("aria-label", [modeLabel(mode), on && "Simplify on", name, effort, loading && "loading models"].filter(Boolean).join(", "));
+  };
+  return el;
 }
 const PROVIDER = { "claude-code": "claude", codex: "codex", chatgpt: "codex", cursor: "cursor" };

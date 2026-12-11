@@ -225,10 +225,16 @@ button.primary:disabled { background: var(--pane-2); border-color: var(--line); 
 .tiered > div { flex: 1; min-width: 0; align-self: stretch; border-left: 1px solid var(--line-soft); }
 .tiered > nav[hidden] + div { border: 0; }
 .menu button > .icon:last-child:not(:first-child) { color: var(--amber-t); }
-.pick.mode, .pick.effort { flex: none; }
-.pick.simplify { flex: none; }
+.pick .face .icon { flex: none; }
+.pick.choices { min-height: 32px; padding: 0 8px 0 9px; gap: 6px; background: var(--pane-2); color: var(--text); }
+.pick.choices .face { gap: 5px; }
+.pick.choices .effort { flex: none; color: var(--faint-t); }
+.pick.choices .simplify { flex: none; display: flex; color: var(--muted-t); }
+.pick.choices .wait { flex: none; display: flex; gap: 6px; }
+.pick.choices .wait b { width: 64px; height: 9px; border-radius: 4px; background: var(--line-bright); animation: live 1.6s ease-in-out infinite; }
+.pick.choices .wait b + b { width: 28px; opacity: .6; }
+.pick.choices > .icon { color: var(--muted-t); }
 .pick.simplify[aria-pressed="true"] { background: var(--pane-2); color: var(--text); }
-.pick.mode .face { font-size: 0; gap: 0; }
 .picks { display: flex; align-items: center; min-width: 0; flex: 1; }
 .seg { display: flex; overflow-x: auto; scrollbar-width: none; position: sticky; top: 0; z-index: 2; background: var(--rail); border-bottom: 1px solid var(--line); }
 .seg button { position: relative; flex: 1 0 auto; padding: 0 7px; min-height: 44px; display: flex; align-items: center; justify-content: center; gap: 4px; font-size: .8125rem; font-weight: 500; color: var(--muted-t); border-right: 1px solid var(--line-soft); white-space: nowrap; }

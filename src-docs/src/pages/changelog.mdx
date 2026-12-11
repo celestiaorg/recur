@@ -7,6 +7,32 @@ description: What changed in each Recur release
 
 Notable changes in each Recur release. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Downloads for every version are on [GitHub releases](https://github.com/celestiaorg/recur/releases).
 
+## [0.9.1](https://github.com/celestiaorg/recur/releases/tag/v0.9.1) - 2026-12-10
+
+### Added
+
+- On the phone: attach images to a message or answer, type `/` for prompt actions and skills, fork a chat or reset it to a finished turn, close a chat, and swipe a workspace left to remove it.
+- The phone's workspace sheet has the desktop's git actions: Commit, Update, Merge, Push, Open PR, and Pull, Push or Force push to its PR. Merge and Force push ask first.
+- The phone's chat composer and New workspace sheet have a Simplify toggle.
+
+### Changed
+
+- Approving a plan starts the work: the chat that wrote it switches to Agent and implements it, with your edits. **Run as workflow** sits next to **Approve** to hand it to a workflow instead.
+- The phone's model picker lists providers in a column beside their models, like the desktop.
+
+### Fixed
+
+- Answered agent questions in the chat render their markdown instead of raw `**` and backticks.
+- Agents file plans for approval in the Plan panel instead of asking about them as a question.
+- A Local PR's chat card keeps its View PR link after the PR moves to GitHub, and updating an open Local PR's title or description says it was updated.
+- The Copy settings dialog lines up its rows and puts Cancel and Copy at the right.
+- On the phone, an Autopilot chat shows the whole run, each specialist's turns and the workflow's milestones, not just your message.
+- The Recur app on an iPhone or iPad home screen pairs by scanning the host's QR code, and its tab bar sits at the bottom of the screen.
+- The phone app no longer flashes "is offline" when you switch back to it.
+- Images in your chat messages show on the phone instead of an "N images" label. Tap one to see it whole.
+- On the phone, a scrolling chat no longer draws over the chat tabs, and a running tool's icon no longer flashes.
+- The phone's New workspace sheet calls its picker Project, project icons keep their size and color, and its Create button matches the desktop's.
+
 ## [0.9.0](https://github.com/celestiaorg/recur/releases/tag/v0.9.0) - 2026-12-09
 
 ### Added

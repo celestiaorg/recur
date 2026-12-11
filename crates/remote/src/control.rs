@@ -154,7 +154,7 @@ impl RemoteHost {
         )
         .await?;
         let bound = started.addr();
-        tracing::info!("remote: listening on {bound}");
+        tracing::info!("remote: listening on http://{bound}");
         if let Some(p2p) = started.p2p() {
             tracing::info!("remote: phones reach node {}", p2p.id);
         }
@@ -223,13 +223,18 @@ impl RemoteHost {
         }
     }
 
-    /// Follows `remoteControl`, `remoteListen` and `remoteRelay`.
+    /// Follows `remoteControl`, `remoteListen` and `remoteRelay`. `RECUR_REMOTE_LISTEN` serves
+    /// that address whatever they say, with no relay: a dev copy of the data dir has this
+    /// machine's NodeId and would take its phones.
     pub async fn apply(&self, set: &Settings) {
-        if !set.remote_control {
+        let forced = std::env::var("RECUR_REMOTE_LISTEN").ok();
+        if forced.is_some() {
+            self.set_relay("off");
+        } else if !set.remote_control {
             *self.error.lock() = None;
             return self.stop().await;
         }
-        let listen = match set.remote_listen.trim() {
+        let listen = match forced.as_deref().unwrap_or(&set.remote_listen).trim() {
             "" => Ok(default_listen()),
             s => s.parse().map_err(|e| format!("remoteListen {s:?}: {e}")),
         };

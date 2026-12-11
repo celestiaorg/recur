@@ -9,6 +9,10 @@ depends = ["generate:licenses"]
 env = { RECUR_LICENSES_MD = "target/licenses.md" }
 run = "cargo run -p recur-desktop --profile human"
 
+["dev:phone"]
+description = "`mise run dev` serving the phone page from crates/remote/web on 127.0.0.1:$PORT (each Recur workspace has its own; 7395 without one), no relay, so an edit shows on reload; pair from Settings > Machines > Pair a phone with http://127.0.0.1:$PORT as the address"
+run = 'RECUR_PHONE_WEB="$PWD/crates/remote/web" RECUR_REMOTE_LISTEN="127.0.0.1:${PORT:-7395}" mise run dev'
+
 ["dev:hosts"]
 description = "`mise run dev` with RECUR_HOST_ARTIFACTS set, so Settings > Machines can install the host that `mise run linux:host-artifacts` built"
 run = 'RECUR_HOST_ARTIFACTS="$PWD/target/host-artifacts" mise run dev'

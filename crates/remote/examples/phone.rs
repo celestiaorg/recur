@@ -409,7 +409,7 @@ fn briefing(seed: &Seed, st: &State) -> BriefingSnapshot {
                 reasons.push("escalation");
                 now = "Run is paused on a decision".into();
             }
-            if w.plan.as_ref().is_some_and(|p| !p.approved) {
+            if w.plan.as_ref().is_some_and(|p| p.awaits_approval()) {
                 reasons.push("plan_approval");
                 now = "Plan is ready but not approved".into();
             }

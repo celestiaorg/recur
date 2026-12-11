@@ -194,6 +194,8 @@ pub struct TurnStartParams {
 #[serde(rename_all = "camelCase")]
 pub struct TurnSteerParams {
     pub thread_id: String,
+    /// Required: Codex refuses a steer for any other turn.
+    pub expected_turn_id: String,
     pub input: Vec<UserInput>,
 }
 

@@ -176,9 +176,11 @@ impl FilePreview {
             }
             (PreviewKind::Markdown, _) => {
                 let handle = self.handle.clone();
+                let workspace = self.workspace.clone();
                 let v = cx.new(|cx| {
                     let mut v = MarkdownView::new(content, MarkdownClass::MdDoc, false, cx);
                     v.set_scroller(handle);
+                    v.set_workspace(workspace);
                     v
                 });
                 // `MutationObserver`: re-collect matches when the rendered tree changes.
@@ -254,6 +256,10 @@ impl FilePreview {
         self.path = path.to_string().into();
         self.loaded = loaded.to_string().into();
         self.workspace = workspace.to_string().into();
+        if let Surface::Markdown(v) = &self.surface {
+            let workspace = self.workspace.clone();
+            v.update(cx, |v, _| v.set_workspace(workspace));
+        }
         cx.notify();
     }
 

@@ -18,6 +18,7 @@ recur-domain.workspace = true
 recur-engine.workspace = true
 recur-agent.workspace = true
 recur-view-core.workspace = true
+recur-view-widgets.workspace = true
 recur-view-chat.workspace = true
 recur-view-observatory.workspace = true
 recur-bundles.workspace = true

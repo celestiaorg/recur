@@ -76,6 +76,8 @@ Agents create Watch schedules with the `create_schedule` tool (cadence `watch` a
 
 Schedules run while Recur is open, and Watch commands run only then. Recur does not install a background scheduling daemon. An occurrence that comes due while Recur is closed or the machine is asleep is marked **missed**; missed runs are not replayed later.
 
+A schedule that runs on [another machine](/concepts/machines) needs Recur to run there, not here. `recur host install` keeps it running on a machine that stays on.
+
 If the previous run is still active or waiting for your answer, the next timed occurrence is **skipped** (Watch events wait instead). Follow each run's workspace in the sidebar and [Inbox](/concepts/inbox).
 
 ## Manage schedules

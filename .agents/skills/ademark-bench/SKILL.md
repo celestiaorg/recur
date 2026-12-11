@@ -7,7 +7,7 @@ description: Run the ADEMark benchmark (github.com/zqkra/ademark) on a Recur bra
 
 ADEMark measures ADEs on a Mac: Track A (speed, memory, CPU; a fake model server answers, no plan usage), Track B (tokens), Track C (orchestration, real Claude). It refuses to measure outside a macOS user named `ademark`, posts real keystrokes and clicks, and moves app data aside, so we run it in a UTM macOS VM whose user is `ademark`.
 
-The harness we run is our fork: `mycodecrafting/ademark`, branch `recur` (upstream plus the Recur adapter, profile and gate, a VM display fallback, and the scroll fix from upstream PR #17). In the VM it lives in `~/ADEMark`.
+The harness we run is our fork: `mycodecrafting/ademark`, branch `recur` (upstream plus the Recur adapter, profile and gate; upstream now reads a VM's display itself and has the scroll fix, so the fork carries nothing VM-specific). In the VM it lives in `~/ADEMark`.
 
 ## Bench a branch
 
@@ -17,7 +17,7 @@ ADEMARK_ADES="super-engineering recur" mise run macos:ademark   # a reference ap
 ADEMARK_FULL=1 mise run macos:ademark                    # full Track A, about 30 min per app
 ```
 
-`ADEMARK_VM` (default `ademark@192.168.64.2`) and `ADEMARK_VM_KEY` (default `~/.ssh/ademark_vm`) select the VM. Use the IPv4 address: the `.local` name resolves to a link-local IPv6 address the agent sandbox cannot reach.
+`ADEMARK_VM` (default `ademark@192.168.66.2`; UTM can hand out a new subnet after the VM restarts, so check with `dscacheutil -q host -a name ademarks-virtual-machine.local`) and `ADEMARK_VM_KEY` (default `~/.ssh/ademark_vm`) select the VM. Use the IPv4 address: the `.local` name resolves to a link-local IPv6 address the agent sandbox cannot reach.
 
 - Keep the host quiet. VM timings follow host load: cargo builds, other workspaces' jobs and a second bench run all skew them. A smoke run is one repetition: compare apps run in the same VM, never the VM against ademark.dev.
 - Never start a second run while one is going (the task refuses; check `pgrep -f "bun bench/cli.ts run"` in the VM). Two runs share the replay port and results.
@@ -53,13 +53,13 @@ Recur lays a thread out from the top, so `threadRect` must cover the whole messa
 
 ## Re-gate a release for ADEMark
 
-Recur is submitted upstream as zqkra/ademark PR #20, pinned to one version and binary SHA-256 with a passing calibration gate. The site measures only that build, so after a release that should be measured:
+Recur is submitted upstream as zqkra/ademark PR #20, pinned to one version and binary SHA-256 with a passing calibration gate (0.9.0 on 2026-12-10). Upstream holds new ADEs until its field opens, so the PR stays open and is re-pinned per release. The site measures only that build, so after a release that should be measured:
 
 1. Install the release's notarized DMG in the VM (`gh release download vX.Y.Z -R celestiaorg/recur -p 'Recur-X.Y.Z-macos-universal.dmg'`, then copy, mount and `ditto` it to `/Applications/Recur.app`).
 2. In `~/ADEMark`, re-pin `app.version` and `app.bundleSha256` in `bench/adapters/profiles/recur.json` from `recur.installCheck()` (the `macos:ademark` script shows how), fix the first note's version, and commit. Delete any untracked `bench/adapters/gates/recur.json` left by a failed gate: the gate refuses a dirty tree.
 3. From Ghostty in the VM (it holds the grants), with the host quiet: `ADEMARK_AGENT=off bun bench/cli.ts calibrate gate --ade recur`. Five Track A smoke runs, about 2 hours; it stops at the first invalid row and names it.
 4. Commit the new `gates/recur.json`, move the branch to the host (`git bundle` over scp; the VM has no GitHub credentials) and push it to the fork's `recur` branch.
-5. Update the upstream PR (or open a follow-up) with only Recur's files: `bench/adapters/recur.ts`, `profiles/recur.json`, `gates/recur.json`, and `ADES.md` §3.18 (Version row). Never the VM display fallback or another ADE's files. Keep the title conventional and the body short.
+5. Update the upstream PR (or open a follow-up) with only Recur's files: `bench/adapters/recur.ts`, `profiles/recur.json`, `gates/recur.json`, `ADES.md` §3.18 (Version row) and Recur's tag in `bench/ops/install-latest.sh`. Never another ADE's files. Keep the title conventional and the body short.
 
 A gate failure is usually a real Recur bug the bench found (focus lost while chats auto-resume, a turn resumed after it had finished): look at the row's `notes.md`, `timeout-window.png` and `video.mov` before touching the profile.
 

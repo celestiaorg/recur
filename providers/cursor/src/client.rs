@@ -255,7 +255,7 @@ pub const SETTING_SOURCE_ALL: &str = "SETTING_SOURCE_ALL";
 /// The narrowest layers Recur can ask for: MDM is empty on machines without
 /// managed config, so naming only it suppresses user and project config.
 /// Not the default (a repo's .cursor/rules and AGENTS.md are project
-/// context); used for the strict-config setting.
+/// context).
 pub const SETTING_SOURCES_MINIMAL: &[&str] = &[SETTING_SOURCE_MDM];
 
 /// `enabled` is never omitted: the wire value must be `false`.

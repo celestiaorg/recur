@@ -12,9 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::tests::serve;
 use super::*;
-use crate::history::{
-    harness_env, harness_history, harness_instructions, next_history_group, repo_rules,
-};
+use crate::history::{harness_history, harness_instructions, next_history_group};
 use crate::sse::{decode_response, parse_sse};
 use crate::types::{Event, InputItem, Usage};
 
@@ -91,44 +89,6 @@ fn instructions_match_go() {
             ..Default::default()
         };
         assert_eq!(harness_instructions(&req), s(&c["out"]), "{c}");
-    }
-}
-
-#[test]
-fn env_format_matches_go() {
-    let g = &golden()["env"];
-    let want = format!(
-        "## Environment\nWorktree (Bash cwd): {}\nPlatform: {}/{}\nToday's date: {}",
-        s(&g["worktree"]),
-        s(&g["goos"]),
-        s(&g["goarch"]),
-        s(&g["date"])
-    );
-    assert_eq!(want, s(&g["out"]));
-    let got = harness_env("/wt");
-    let (os, arch) = history::go_platform();
-    assert!(
-        got.starts_with(&format!(
-            "## Environment\nWorktree (Bash cwd): /wt\nPlatform: {os}/{arch}\nToday's date: "
-        )),
-        "{got}"
-    );
-    assert_eq!(harness_env(""), "");
-}
-
-#[test]
-fn repo_rules_match_go() {
-    for c in golden()["repoRules"].as_array().unwrap() {
-        let dir = tempfile::tempdir().unwrap();
-        for (name, body) in c["files"].as_object().unwrap() {
-            std::fs::write(dir.path().join(name), body.as_str().unwrap()).unwrap();
-        }
-        assert_eq!(
-            repo_rules(&dir.path().to_string_lossy()),
-            s(&c["out"]),
-            "{}",
-            c["name"]
-        );
     }
 }
 

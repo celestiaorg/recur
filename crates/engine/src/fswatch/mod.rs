@@ -1,6 +1,6 @@
-//! The active-worktree watcher: exactly one workspace (the one on screen) is
-//! watched, and `workspace.fs_changed` is the single refresh trigger every
-//! surface reacts to.
+//! The active-worktree watcher: each client watches at most one workspace (the
+//! one on its screen), clients on the same one share its stream, and
+//! `workspace.fs_changed` is the single refresh trigger every surface reacts to.
 //!
 //! The fast path is the platform stream ([`backend`]): one recursive
 //! FSEvents stream on macOS, per-directory inotify watches elsewhere,
@@ -13,6 +13,7 @@
 
 pub mod backend;
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,13 +22,33 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::Engine;
-use crate::bus::{EngineEvent, FsChanged, WorkspaceRef};
+use crate::bus::{EngineEvent, FsChanged, WatchedWorkspaces};
+use crate::clients::ClientId;
 
-/// The watched workspace and the cancel of its watch task.
+/// Which workspace each client watches, and the cancel of each watched
+/// workspace's task.
 #[derive(Default)]
 pub struct WatchState {
-    pub cancel: Option<CancellationToken>,
-    pub id: String,
+    by_client: BTreeMap<ClientId, String>,
+    cancels: HashMap<String, CancellationToken>,
+}
+
+impl WatchState {
+    fn watched(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.by_client.values().cloned().collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    /// Stops the stream of a workspace no client watches anymore.
+    fn release(&mut self, id: &str) {
+        if !self.by_client.values().any(|w| w == id)
+            && let Some(c) = self.cancels.remove(id)
+        {
+            c.cancel();
+        }
+    }
 }
 
 /// One watcher notification: an absolute, symlink-resolved path, or a
@@ -119,43 +140,79 @@ pub async fn worktree_fingerprint(worktree: &str, base: &str) -> Option<[u8; 32]
 }
 
 impl Engine {
-    /// The workspace armed for watching, or "".
-    pub fn watched_workspace(&self) -> String {
-        self.watch.lock().id.clone()
+    /// The workspaces some client watches.
+    pub fn watched_workspaces(&self) -> Vec<String> {
+        self.watch.lock().watched()
     }
 
-    /// Makes `id` the single watched workspace (an empty id stops
-    /// watching). Re-watching the same id restarts the stream.
-    pub fn watch_workspace(&self, id: &str) {
-        self.rewatch(self.watch.lock(), id);
+    /// The workspace a client watches, or "".
+    pub fn watched_workspace(&self, client: ClientId) -> String {
+        self.watch
+            .lock()
+            .by_client
+            .get(&client)
+            .cloned()
+            .unwrap_or_default()
     }
 
-    /// Stops watching `id`, unless another workspace has taken the watch
+    /// Makes `id` the client's watched workspace (an empty id stops
+    /// watching). Re-watching the same id restarts the stream unless another
+    /// client shares it.
+    pub fn watch_workspace(&self, client: ClientId, id: &str) {
+        self.rewatch(self.watch.lock(), client, id);
+    }
+
+    /// Stops a client watching `id`, unless it has watched another workspace
     /// since (a shell parking after the next one armed).
-    pub fn unwatch_workspace(&self, id: &str) {
+    pub fn unwatch_workspace(&self, client: ClientId, id: &str) {
         let w = self.watch.lock();
-        if w.id == id {
-            self.rewatch(w, "");
+        if w.by_client.get(&client).is_some_and(|w| w == id) {
+            self.rewatch(w, client, "");
         }
     }
 
-    fn rewatch(&self, mut w: parking_lot::MutexGuard<'_, WatchState>, id: &str) {
-        if let Some(c) = w.cancel.take() {
-            c.cancel();
+    /// Stops every client watching `id` (the workspace is going away).
+    pub(crate) fn unwatch_everywhere(&self, id: &str) {
+        let clients: Vec<ClientId> = self.watch.lock().by_client.keys().copied().collect();
+        for client in clients {
+            self.unwatch_workspace(client, id);
         }
-        w.id = id.to_owned();
+    }
+
+    /// Stops every watch (shutdown).
+    pub(crate) fn unwatch_all(&self) {
+        let clients: Vec<ClientId> = self.watch.lock().by_client.keys().copied().collect();
+        for client in clients {
+            self.watch_workspace(client, "");
+        }
+    }
+
+    fn rewatch(&self, mut w: parking_lot::MutexGuard<'_, WatchState>, client: ClientId, id: &str) {
+        if let Some(old) = w.by_client.remove(&client) {
+            w.release(&old);
+        }
+        if !id.is_empty() && self.client_connected(client) {
+            w.by_client.insert(client, id.to_owned());
+        }
         // Published under the watch lock so subscribers see watches in the
         // order they took effect (the file-index hub pins on this).
         self.bus
-            .publish(EngineEvent::WorkspaceWatched(WorkspaceRef::new(id)));
+            .publish(EngineEvent::WorkspaceWatched(WatchedWorkspaces {
+                workspace_ids: w.watched(),
+            }));
         if id.is_empty() {
             // Leaving the Observatory: no chat tab is on screen anymore.
-            self.set_workspace_chat_focus("", "");
+            self.set_workspace_chat_focus(client, "", "");
             return;
         }
         // Switching workspaces drops the previous focus so a background
         // finish there can raise unseen until the UI re-focuses.
-        self.reset_chat_focus_unless(id);
+        self.reset_chat_focus_unless(client, id);
+        if !w.by_client.contains_key(&client)
+            || w.cancels.get(id).is_some_and(|c| !c.is_cancelled())
+        {
+            return;
+        }
         let Some(ws) = self.store.workspace(id) else {
             return;
         };
@@ -166,11 +223,16 @@ impl Engine {
             return;
         };
         let cancel = CancellationToken::new();
-        w.cancel = Some(cancel.clone());
+        w.cancels.insert(id.to_owned(), cancel.clone());
         drop(w);
         let e = self.arc();
         let id = id.to_owned();
-        rt.spawn(async move { e.watch_loop(cancel, id, ws.worktree_path).await });
+        rt.spawn(async move {
+            // Released when the loop ends by itself (the worktree went away),
+            // so the next watch starts a fresh one.
+            let _done = cancel.clone().drop_guard();
+            e.watch_loop(cancel, id, ws.worktree_path).await
+        });
     }
 
     /// The merge-base ref the titlebar compares against ("" when gone).

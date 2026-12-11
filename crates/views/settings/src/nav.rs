@@ -16,6 +16,8 @@ pub enum Section {
     Editor,
     Skills,
     Mcp,
+    Machines,
+    Sandboxes,
     Data,
     Licenses,
     BundleCommands,
@@ -27,7 +29,7 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 18] = [
+    pub const ALL: [Section; 20] = [
         Section::Agent,
         Section::Models,
         Section::Loops,
@@ -38,6 +40,8 @@ impl Section {
         Section::Editor,
         Section::Skills,
         Section::Mcp,
+        Section::Machines,
+        Section::Sandboxes,
         Section::Data,
         Section::Licenses,
         Section::BundleCommands,
@@ -60,6 +64,8 @@ impl Section {
             Section::Editor => "editor",
             Section::Skills => "skills",
             Section::Mcp => "mcp",
+            Section::Machines => "machines",
+            Section::Sandboxes => "sandboxes",
             Section::Data => "data",
             Section::Licenses => "licenses",
             Section::BundleCommands => "bundle-commands",
@@ -86,6 +92,8 @@ impl Section {
             Section::Prs => "Pull requests",
             Section::Integrations => "Integrations",
             Section::Mcp => "MCP",
+            Section::Machines => "Machines",
+            Section::Sandboxes => "Sandboxes",
             Section::General => "General",
             Section::Appearance => "Appearance",
             Section::Editor => "Code editor",
@@ -201,6 +209,18 @@ pub fn nav() -> Vec<NavGroup> {
             group: "Connections",
             items: vec![
                 item(
+                    Section::Machines,
+                    "Machines",
+                    IconName::HardDrive,
+                    "machines remote host control pair pairing device devices desktop phone code revoke ssh tailscale tailnet listen address",
+                ),
+                item(
+                    Section::Sandboxes,
+                    "Sandboxes",
+                    IconName::Box,
+                    "sandbox sandboxes docker vercel orbstack container context ssh server cloud box vm provider profile unattended sleep prepare snapshot limit cost hours",
+                ),
+                item(
                     Section::Prs,
                     "Pull requests",
                     IconName::GitPullRequest,
@@ -263,6 +283,26 @@ pub fn nav() -> Vec<NavGroup> {
         },
     ]
 }
+
+/// A machine's own sections, under its name; `None` is its connection.
+pub const MACHINE_NAV: [(Option<Section>, &str, IconName); 8] = [
+    (None, "Overview", IconName::HardDrive),
+    (Some(Section::Agent), "Agents", IconName::Plug),
+    (Some(Section::Models), "Models", IconName::Cpu),
+    (Some(Section::Loops), "Workflows", IconName::RefreshCcw),
+    (
+        Some(Section::Prs),
+        "Pull requests",
+        IconName::GitPullRequest,
+    ),
+    (Some(Section::Mcp), "MCP", IconName::Plug),
+    (Some(Section::Skills), "Skills", IconName::Slash),
+    (
+        Some(Section::General),
+        "General",
+        IconName::SlidersHorizontal,
+    ),
+];
 
 /// `filteredNav`: rows whose label (case-insensitive) or keywords contain the trimmed,
 /// lowercased query; empty groups drop out.

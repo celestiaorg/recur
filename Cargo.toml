@@ -13,7 +13,7 @@ members = [
 default-members = ["crates/desktop", "crates/cli"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.9.1"
 edition = "2024"
 rust-version = "1.100"
 license = "Elastic-2.0"
@@ -23,6 +23,7 @@ recur-base = { path = "crates/base" }
 recur-domain = { path = "crates/domain" }
 recur-exec = { path = "crates/exec" }
 recur-http = { path = "crates/http" }
+recur-phone-link = { path = "crates/phone-link" }
 recur-store = { path = "crates/store" }
 recur-project = { path = "crates/project" }
 recur-git = { path = "crates/git" }
@@ -45,7 +46,9 @@ recur-code = { path = "crates/code" }
 recur-usage = { path = "crates/usage" }
 recur-engine = { path = "crates/engine" }
 recur-platform = { path = "crates/platform" }
+recur-runners = { path = "crates/runners" }
 recur-services = { path = "crates/services" }
+recur-remote = { path = "crates/remote" }
 recur-ui = { path = "crates/ui" }
 recur-editor = { path = "crates/editor" }
 recur-terminal-view = { path = "crates/terminal-view" }
@@ -90,12 +93,25 @@ rusqlite = { version = "0.37", features = ["bundled", "functions"] }
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy"] }
-nix = { version = "0.31", features = ["signal", "process", "hostname", "poll"] }
+nix = { version = "0.31", features = ["signal", "process", "hostname", "poll", "socket", "user"] }
 futures = "0.3"
 url = "2"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-graceful", "http1"] }
 http-body-util = "0.1"
+# recur-remote: WebSocket frames (the HTTP upgrade is hyper's), and TLS for `wss://` hosts with
+# the verifier reqwest already uses.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# recur-remote and recur-phone-link: phones that open the page on Recur's website reach a host by
+# its NodeId through a relay.
+iroh = { version = "1.6", default-features = false, features = ["tls-ring"] }
+# A relay on loopback for recur-remote's tests.
+iroh-relay = { version = "1.6", default-features = false }
+tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
+# The Manager's model proxy: its CA and the certificates it signs for model hosts.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 bytes = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -112,6 +128,8 @@ ttf-parser = "0.25"
 unicode-linebreak = "0.1"
 resvg = { version = "0.46", default-features = false }
 # PDF pages, rasterized by hayro (pure Rust).
+hayro = "0.7"
+kurbo = "0.13"
 gpui-pdf = { version = "0.6", features = ["markup"] }
 # Mermaid diagrams laid out and written as SVG in pure Rust.
 mmdr = { package = "mermaid-rs-renderer", version = "0.3", default-features = false }
@@ -120,6 +138,8 @@ core-graphics = "0.24"
 core-foundation = "0.10"
 notify = "8"
 socket2 = "0.6"
+# The QR code `recur host pair` prints (no dependencies of its own).
+qrcodegen = "1.8"
 rustix = { version = "1", features = ["process"] }
 sha2 = "0.11"
 digest = "0.11"
@@ -209,6 +229,13 @@ inherits = "dev"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# The phone page's iroh link for Recur's website (`mise run site:phone`): small over fast.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+panic = "abort"
 
 # gpui-pre 0.3.12, its scheduler, macOS renderer and macOS / Linux platforms with Recur's patches (`vendor/README.md`).
 # Drop an entry when gpui-kit's pinned version carries the change, or re-apply its patch on a bump.

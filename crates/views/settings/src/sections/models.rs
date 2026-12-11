@@ -18,7 +18,7 @@ use crate::view::{MODEL_SLOTS, SettingsView};
 const FALLBACK: &str = "claude-code/claude-sonnet-5-5";
 
 /// The title a slot's row shows (`settingsTitle ?? label`).
-fn slot_title(slot: &str) -> &'static str {
+pub(crate) fn slot_title(slot: &str) -> &'static str {
     if slot == "title" {
         return "Workspace title";
     }
@@ -125,7 +125,11 @@ impl SettingsView {
     /// The Models effect: the catalog, re-fetched when provider readiness or the catalog
     /// revision changes.
     pub(crate) fn load_models(&mut self, g: u64, cx: &mut Context<Self>) {
-        let load = self.vcx.state.update(cx, |s, cx| s.load_model_catalog(cx));
+        let place = self.scope.as_ref().map(|m| format!("{}~", m.key));
+        let load = self.vcx.state.update(cx, |s, cx| match &place {
+            Some(p) => s.load_model_catalog_on(p, cx),
+            None => s.load_model_catalog(cx),
+        });
         cx.spawn(async move |this, cx| {
             let models = load.await;
             let _ = this.update(cx, |this, cx| {

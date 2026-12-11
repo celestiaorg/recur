@@ -2,21 +2,58 @@
 //! `recur_term::Manager`. It resolves a workspace to a directory and otherwise
 //! forwards; coalescing, flow control and replay live in the term crate.
 
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::time::{Duration, Instant};
+
 use async_trait::async_trait;
-use base64::Engine as _;
 use recur_term::{Info as TermInfo, OpenOptions};
 
-use super::rt::rt;
+use super::rt::{own, rt};
 use super::terminal_persist::Chrome;
-use super::{AppServices, err};
-use crate::api::{GLOBAL_TERMINALS, TerminalDockChrome, TerminalService};
+use super::{AppServices, ClientId, err};
+use crate::api::{GLOBAL_TERMINALS, TerminalDockChrome, TerminalService, WorkspacePort};
 use crate::{Error, Result};
+
+/// How long a look at the ports stands: many connections may ask at once.
+const PORTS_AGE: Duration = Duration::from_secs(1);
+
+/// The ports last seen, by workspace.
+pub(crate) type Ports = tokio::sync::Mutex<HashMap<String, (Instant, Vec<WorkspacePort>)>>;
+
+/// Whether something answers at a loopback port.
+async fn answers(port: u16) -> bool {
+    for ip in [
+        IpAddr::from(Ipv4Addr::LOCALHOST),
+        Ipv6Addr::LOCALHOST.into(),
+    ] {
+        let dial = tokio::net::TcpStream::connect((ip, port));
+        if matches!(tokio::time::timeout(PORTS_AGE, dial).await, Ok(Ok(_))) {
+            return true;
+        }
+    }
+    false
+}
 
 fn dir_exists(p: &str) -> bool {
     !p.is_empty() && std::fs::metadata(p).is_ok_and(|m| m.is_dir())
 }
 
 impl AppServices {
+    /// Terminals run in a PTY owner from now on and outlive this process; the ones it already
+    /// has are taken over. `exe` is the binary started as the owner when none runs. On Linux
+    /// each gets the memory cap the environment sets (`recur_term::memory`).
+    pub fn keep_terminals(&self, exe: Option<std::path::PathBuf>) {
+        let memory = recur_term::memory::Limits::from_env().unwrap_or_else(|e| {
+            tracing::warn!("terminal: {e}; terminals get no memory cap");
+            recur_term::memory::Limits::default()
+        });
+        let n = self.term.use_owner(self.data_dir(), exe, memory);
+        if n > 0 {
+            tracing::info!("terminal: took over {n} terminals");
+        }
+    }
+
     /// The directory a workspace's shells start in: the same
     /// worktree-then-repo precedence as the code browser. A recorded
     /// worktree that is gone is an error, never the project checkout.
@@ -58,6 +95,49 @@ impl AppServices {
             ws.worktree_path = self.terminal_cwd(workspace_id).unwrap_or_default();
         }
         recur_project::wsenv::Vars::from_workspace(&ws, &proj).environ(None)
+    }
+
+    async fn workspace_ports(&self, workspace_id: &str) -> Result<Vec<WorkspacePort>> {
+        let ws = self.store().workspace(workspace_id);
+        let ws = ws.ok_or_else(|| Error::new(format!("workspace {workspace_id:?} not found")))?;
+        self.engine.check_not_released(workspace_id).map_err(err)?;
+        // One look serves everyone who waits for it.
+        let mut seen = self.ports.lock().await;
+        seen.retain(|_, (at, _)| at.elapsed() < PORTS_AGE);
+        if let Some((_, ports)) = seen.get(workspace_id) {
+            return Ok(ports.clone());
+        }
+        let (term, id) = (self.term.clone(), workspace_id.to_owned());
+        let found = super::rt::blocking(move || Ok(term.listeners(&id))).await?;
+        let mut ports: Vec<WorkspacePort> = found
+            .into_iter()
+            .map(|l| WorkspacePort {
+                port: l.port,
+                process: l.process,
+                listening: true,
+                ..WorkspacePort::default()
+            })
+            .collect();
+        if let Ok(port) = u16::try_from(ws.port)
+            && port > 0
+        {
+            let project = self.store().project(&ws.project_id).unwrap_or_default();
+            let url =
+                recur_project::runconfig::substitute_port(&project.app_url, &port.to_string());
+            match ports.iter().position(|p| p.port == port) {
+                Some(i) => (ports[i].own, ports[i].url) = (true, url),
+                None => ports.push(WorkspacePort {
+                    port,
+                    url,
+                    own: true,
+                    listening: answers(port).await,
+                    ..WorkspacePort::default()
+                }),
+            }
+        }
+        ports.sort_by_key(|p| (!p.own, p.port));
+        seen.insert(workspace_id.to_owned(), (Instant::now(), ports.clone()));
+        Ok(ports)
     }
 
     fn open_terminal_sync(&self, workspace_id: &str, cols: i64, rows: i64) -> Result<TermInfo> {
@@ -168,16 +248,11 @@ impl AppServices {
 #[async_trait]
 impl TerminalService for AppServices {
     async fn ack_terminal(&self, id: &str, n: i64) -> Result<()> {
-        rt!(self, id, n => |s| s.term.ack(&id, n.max(0) as usize).map_err(err))
+        rt!(self, id, n => |s| s.clients().ack_terminal(ClientId::IN_PROCESS, &id, n))
     }
 
     async fn attach_terminal(&self, id: &str) -> Result<String> {
-        rt!(self, id => |s| {
-            s.term
-                .attach(&id)
-                .map(|b| base64::engine::general_purpose::STANDARD.encode(b))
-                .map_err(err)
-        })
+        rt!(self, id => |s| s.clients().attach_terminal(ClientId::IN_PROCESS, &id))
     }
 
     async fn clear_terminal(&self, id: &str) -> Result<()> {
@@ -189,7 +264,7 @@ impl TerminalService for AppServices {
     }
 
     async fn detach_terminal(&self, id: &str) -> Result<()> {
-        rt!(self, id => |s| s.term.detach(&id).map_err(err))
+        rt!(self, id => |s| s.clients().detach_terminal(ClientId::IN_PROCESS, &id))
     }
 
     async fn hide_terminal(&self, id: &str) -> Result<()> {
@@ -206,12 +281,16 @@ impl TerminalService for AppServices {
         })
     }
 
+    async fn list_ports(&self, workspace_id: &str) -> Result<Vec<WorkspacePort>> {
+        rt!(self, workspace_id => |s| s.workspace_ports(&workspace_id).await)
+    }
+
     async fn list_terminals(&self, workspace_id: &str) -> Result<Vec<TermInfo>> {
         rt!(self, workspace_id => |s| Ok(s.term.list(&workspace_id)))
     }
 
     async fn open_terminal(&self, workspace_id: &str, cols: i64, rows: i64) -> Result<TermInfo> {
-        rt!(self, workspace_id, cols, rows => |s| s.open_terminal_sync(&workspace_id, cols, rows))
+        own!(self[workspace_id], workspace_id, cols, rows => |s| s.open_terminal_sync(&workspace_id, cols, rows))
     }
 
     async fn reorder_terminals(&self, workspace_id: &str, ids: &[String]) -> Result<()> {
@@ -228,7 +307,7 @@ impl TerminalService for AppServices {
         cols: i64,
         rows: i64,
     ) -> Result<Vec<TermInfo>> {
-        rt!(self, workspace_id, cols, rows => |s| {
+        own!(self[workspace_id], workspace_id, cols, rows => |s| {
             s.restore_terminals(&workspace_id, cols, rows).await
         })
     }

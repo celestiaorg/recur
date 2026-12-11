@@ -5,6 +5,7 @@ mod app;
 mod color;
 mod config;
 mod create;
+mod host;
 pub mod open;
 mod paths;
 mod resolve;

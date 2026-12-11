@@ -178,6 +178,7 @@ async fn a_scheduled_prompt_runs_once_in_a_fresh_workspace() {
     let id = sx.eng().run_scheduled_prompt_now(&p.id).await.unwrap();
     sx.drain_schedules().await;
     assert_ne!(id, ws.id, "Run now reused the workspace");
+    assert!(recur_domain::is_permanent(&id), "{id}");
     sx.te.close().await;
 }
 

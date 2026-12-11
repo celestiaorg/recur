@@ -67,13 +67,6 @@ fn reviewer_is_read_only() {
     for want in GIT_READ_TOOLS {
         assert!(has(&tools, want), "Reviewer missing scoped git Bash {want}");
     }
-    let deny = recur_provider_claude::args::disallowed_edit_tools(Some(&tools));
-    for want in recur_provider_claude::args::EDIT_BUILTINS {
-        assert!(
-            deny.contains(&want),
-            "Reviewer allowlist should disallow {want}, got {deny:?}"
-        );
-    }
     assert!(tools.iter().any(|t| t.starts_with("Bash(")));
 }
 

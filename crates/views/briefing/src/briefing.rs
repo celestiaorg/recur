@@ -183,6 +183,8 @@ pub struct BriefingView {
     unread_only: bool,
     project_filter: Vec<String>,
     pickup_expanded: bool,
+    /// The last known rows of machines out of reach show.
+    offline_open: bool,
     project_select: Entity<Select>,
     scroll: ScrollHandle,
     ov_scroll: ScrollHandle,
@@ -296,6 +298,7 @@ impl BriefingView {
             unread_only,
             project_filter,
             pickup_expanded: false,
+            offline_open: false,
             project_select,
             scroll: ScrollHandle::new(),
             ov_scroll: ScrollHandle::new(),
@@ -375,7 +378,7 @@ impl BriefingView {
         for w in self.briefs_all(cx) {
             if !w.project_id.is_empty() && !seen.iter().any(|(id, _)| *id == w.project_id) {
                 let label = if w.project_name.is_empty() {
-                    w.project_id.clone()
+                    recur_domain::bare_id(&w.project_id).to_string()
                 } else {
                     w.project_name.clone()
                 };
@@ -487,6 +490,7 @@ impl BriefingView {
             ("working", l.working.len()),
             ("pickup", l.pickup.len()),
             ("elsewhere", l.orphans.len()),
+            ("offline", l.offline.len()),
         ] {
             if n > 0 {
                 v.push(k.to_string());
@@ -559,6 +563,9 @@ impl BriefingView {
                         || notes.get(&w.workspace_id).is_some_and(|n| !n.is_empty()))
             })
             .collect();
+        // What an unreachable machine's agents do now is not known.
+        let (offline, briefs): (Vec<_>, Vec<_>) =
+            briefs.into_iter().partition(|w| s.offline(&w.workspace_id));
         let of = |b: &str| -> Vec<WorkspaceBrief> {
             briefs.iter().filter(|w| w.bucket == b).cloned().collect()
         };
@@ -597,6 +604,11 @@ impl BriefingView {
             needs_n: needs_all.len(),
             working_n: working_all.len(),
             pickup_n: pickup_all.len(),
+            offline: if self.bucket == Bucket::All {
+                offline
+            } else {
+                Vec::new()
+            },
             orphans,
             notes,
             unread: s.inbox.iter().filter(|i| i.unread).count(),
@@ -1110,6 +1122,7 @@ impl BriefingView {
             .iter()
             .chain(l.working.iter())
             .chain(pickup)
+            .chain(l.offline.iter().filter(|_| self.offline_open))
             .map(|b| b.workspace_id.clone())
             .collect()
     }
@@ -1188,12 +1201,14 @@ impl BriefingView {
             .child(
                 div().flex_1().min_w_0().child(title).child(
                     div().mt(px(2.)).child(
-                        recur_ui::text::text(x.sub.clone())
-                            .id(SharedString::from(format!("ibs-{}", x.id)))
-                            .mono()
-                            .size(10.5)
-                            .leading(1.45)
-                            .color(t.faint),
+                        recur_ui::text::text(
+                            self.vcx.state.read(cx).on_machine_label(&x.id, &x.sub),
+                        )
+                        .id(SharedString::from(format!("ibs-{}", x.id)))
+                        .mono()
+                        .size(10.5)
+                        .leading(1.45)
+                        .color(t.faint),
                     ),
                 ),
             )
@@ -1219,6 +1234,7 @@ struct Lists {
     needs_n: usize,
     working_n: usize,
     pickup_n: usize,
+    offline: Vec<WorkspaceBrief>,
     orphans: Vec<InboxItem>,
     notes: BTreeMap<String, Vec<InboxItem>>,
     unread: usize,
@@ -1229,6 +1245,7 @@ impl Lists {
         self.needs.is_empty()
             && self.working.is_empty()
             && self.pickup.is_empty()
+            && self.offline.is_empty()
             && self.orphans.is_empty()
     }
 }
@@ -1360,11 +1377,40 @@ impl BriefingView {
             }
             overview.push(section.into_any_element());
         }
+        if !l.offline.is_empty() {
+            let shown: &[WorkspaceBrief] = if self.offline_open { &l.offline } else { &[] };
+            let label = if self.offline_open {
+                "Hide".to_string()
+            } else {
+                format!("Show {}", l.offline.len())
+            };
+            let section = self
+                .bucket(
+                    "offline",
+                    "Offline",
+                    t.faint,
+                    l.offline.len(),
+                    shown,
+                    &l.notes,
+                    window,
+                    cx,
+                )
+                .child(
+                    more_button("br-offline", label, cx).on_click(cx.guarded_listener(
+                        |v, _, _, cx| {
+                            v.offline_open = !v.offline_open;
+                            cx.notify();
+                        },
+                    )),
+                );
+            overview.push(section.into_any_element());
+        }
         let heads = [
             ("needs", "Needs you", t.coral, l.needs.len()),
             ("working", "Working", t.amber, l.working.len()),
             ("pickup", "Pick up", t.indigo, l.pickup.len()),
             ("elsewhere", "Elsewhere", t.faint, l.orphans.len()),
+            ("offline", "Offline", t.faint, l.offline.len()),
         ];
         let first = usize::from(l.is_empty());
         let heads = heads.into_iter().filter(|h| h.3 > 0).enumerate();

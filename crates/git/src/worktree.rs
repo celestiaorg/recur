@@ -953,6 +953,8 @@ impl Manager {
         // its last worktree (fails, ignored, when not empty).
         let parent = path::dir(path);
         if self.under_managed_root(&parent) {
+            // Not under an add, which made it a moment ago.
+            let _serial = add_lock(&self.repo_path).lock_owned().await;
             let _ = std::fs::remove_dir(&parent);
         }
         Ok(())
@@ -1472,6 +1474,95 @@ async fn worktree_unmerged(worktree: &str) -> bool {
     }
 }
 
+/// How long a clone may take.
+const CLONE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// Clones `url` into a new folder of `parent` named after it, and returns that folder. Nothing
+/// here can answer a prompt, so a clone that needs one fails.
+pub async fn clone(url: &str, parent: &str) -> Result<String> {
+    let url = url.trim();
+    let name = url.trim_end_matches('/');
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    let name = name.rsplit(['/', ':']).next().unwrap_or_default();
+    if name.is_empty() || name.starts_with('.') || name == url {
+        return Err(Error::msg(format!("{url:?} is not a repository URL")));
+    }
+    let dest = std::path::Path::new(&canon_path(parent)?).join(name);
+    let dest = dest.to_string_lossy().into_owned();
+    let (said, done) = command(["clone", "--quiet", "--", url, &dest])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .current_dir(parent)
+        .timeout(CLONE_TIMEOUT)
+        .combined_output()
+        .await;
+    match done {
+        Ok(()) => Ok(dest),
+        Err(e) => {
+            let said = String::from_utf8_lossy(&said);
+            Err(match said.trim() {
+                "" => e.wrap("git clone"),
+                said => Error::msg(said),
+            })
+        }
+    }
+}
+
+/// Clones a bundle into `dest`, which is new, on `branch`. `origin` is `url`, or nothing when that
+/// is empty.
+pub async fn clone_bundle(bundle: &str, dest: &str, branch: &str, url: &str) -> Result<()> {
+    let mut args = vec!["clone", "--quiet"];
+    if !branch.is_empty() {
+        args.extend(["--branch", branch]);
+    }
+    args.extend(["--", bundle, dest]);
+    command(args).timeout(CLONE_TIMEOUT).output().await?;
+    match url {
+        "" => {
+            // Its branches would go with the remote.
+            let refs = "+refs/remotes/origin/*:refs/heads/*";
+            let keep = [
+                "-C",
+                dest,
+                "fetch",
+                "--quiet",
+                "--update-head-ok",
+                ".",
+                refs,
+            ];
+            let _ = command(keep).output().await;
+            let head = ["-C", dest, "branch", "--quiet", "-D", "HEAD"];
+            let _ = command(head).output().await;
+            command(["-C", dest, "remote", "remove", "origin"])
+                .output()
+                .await?;
+        }
+        url => {
+            command(["-C", dest, "remote", "set-url", "origin", url])
+                .output()
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Clones `url`, which names a host, into `dest`, which is new. Nothing here can answer a prompt,
+/// so a clone that needs one fails.
+pub async fn clone_into(url: &str, dest: &str) -> Result<()> {
+    if crate::join_key(url).is_none() {
+        return Err(Error::msg(format!("{url:?} is not a repository URL")));
+    }
+    let (said, done) = command(["clone", "--quiet", "--", url, dest])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
+        .timeout(CLONE_TIMEOUT)
+        .combined_output()
+        .await;
+    done.map_err(|e| match String::from_utf8_lossy(&said).trim() {
+        "" => e.wrap("git clone"),
+        said => Error::msg(said),
+    })
+}
+
 /// Whether `path` is the root of a git work tree (checkout or linked
 /// worktree), not merely a folder inside an enclosing repo. Empty, missing
 /// and plain directories are false. Gates worktree-based workspaces; non-git
@@ -1646,10 +1737,10 @@ pub fn normalize_branch_prefix(prefix: &str) -> String {
     }
 }
 
-/// Splits a `{project}.{slug}` workspace id at the last dot. Legacy ids (no
-/// dot) and empty segments return `None`.
+/// Splits a workspace id's readable part (`{project}.{slug}`) at the last dot.
+/// Legacy ids (no dot) and empty segments return `None`.
 pub fn split_workspace_id(id: &str) -> Option<(String, String)> {
-    let id = id.trim();
+    let id = recur_domain::readable_workspace_id(id.trim());
     let i = id.rfind('.')?;
     if i == 0 || i == id.len() - 1 {
         return None;
@@ -1671,7 +1762,7 @@ pub fn workspace_slug(id: &str) -> String {
 }
 
 /// The directory under the worktrees root for a workspace id:
-/// `{project}.{slug}` → `{project}/{slug}`; legacy ids stay one segment.
+/// `{project}.{slug}_{unique}` → `{project}/{slug}`; legacy ids stay one segment.
 pub fn worktree_rel_path(workspace_id: &str) -> String {
     let workspace_id = workspace_id.trim();
     match split_workspace_id(workspace_id) {
@@ -1917,7 +2008,7 @@ fn resolve_path_prefix(path: &str) -> std::io::Result<String> {
 
 /// Git reads every sibling's `.git/worktrees/<name>/commondir` during `worktree add` and dies
 /// on one a concurrent add has created but not yet written, so adds to one repo take turns.
-fn add_lock(repo: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+pub(crate) fn add_lock(repo: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     static LOCKS: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
     > = std::sync::LazyLock::new(Default::default);
@@ -2096,6 +2187,7 @@ mod tests {
     fn worktree_rel_path_cases() {
         for (id, want) in [
             ("recur.flaky-ramen", "recur/flaky-ramen"),
+            ("recur.flaky-ramen_k7mq2xf9", "recur/flaky-ramen"),
             ("flaky-ramen", "flaky-ramen"),
             ("LOOP-1", "LOOP-1"),
             ("my-app.bubbly-pretzel-2", "my-app/bubbly-pretzel-2"),
@@ -2104,7 +2196,37 @@ mod tests {
             assert_eq!(worktree_rel_path(id), want, "worktree_rel_path({id:?})");
         }
         assert_eq!(workspace_slug("recur.flaky-ramen"), "flaky-ramen");
+        assert_eq!(workspace_slug("recur.flaky-ramen_k7mq2xf9"), "flaky-ramen");
         assert_eq!(workspace_slug("flaky-ramen"), "flaky-ramen");
+    }
+
+    #[tokio::test]
+    async fn the_folder_of_a_project_stays_while_a_worktree_is_added_to_it() {
+        let repo = crate::testutil::init_repo();
+        let root = temp_dir();
+        let m = mgr(&repo.path, &root.path);
+        let (wt, _) = m
+            .add("kitchen.bubbly-pretzel", "bubbly-pretzel", "main")
+            .await
+            .expect("add");
+        // Another is being added.
+        let adding = add_lock(&repo.path).lock_owned().await;
+        let removed = m.remove(&wt.path);
+        tokio::pin!(removed);
+        let gone = async {
+            while exists(&wt.path) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        };
+        tokio::select! {
+            r = &mut removed => panic!("it does not wait for the add: {r:?}"),
+            () = gone => {}
+        }
+        assert!(exists(&format!("{}/kitchen", root.path)));
+        drop(adding);
+        removed.await.expect("remove");
+        assert!(!exists(&format!("{}/kitchen", root.path)));
     }
 
     #[tokio::test]

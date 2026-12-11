@@ -678,6 +678,7 @@ impl Observatory {
         if !self.show_video_pane() {
             // Leaving the video stops it, as the unmounted `<video>` does.
             self.video = None;
+            self.remote_video = Default::default();
         }
         if self.show_video_pane() && self.file.is_some() {
             let zoom = titled(
@@ -699,7 +700,14 @@ impl Observatory {
                 .justify_center()
                 .gap(px(12.))
                 .p(px(24.))
-                .child(div().flex_1().min_h_0().w_full().children(player))
+                .child(match player {
+                    Some(player) => div().flex_1().min_h_0().w_full().child(player),
+                    None => div().child(
+                        text(self.video_note().to_string())
+                            .size(12.5)
+                            .color(Theme::of(cx).tokens.muted),
+                    ),
+                })
                 .child(self.image_meta(Some(zoom), cx));
             return pane.child(video).into_any_element();
         }

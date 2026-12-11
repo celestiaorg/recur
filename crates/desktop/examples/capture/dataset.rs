@@ -12,7 +12,6 @@ use recur_domain::{
     Settings, TreeEntry, UserQuestion, Workspace, WorkspaceChanges, WorkspaceChatTab,
     WorkspaceLandState, next_scheduled_time,
 };
-use recur_services::Services;
 use recur_services::api::{
     AppChatSelection, AssignedIssue, EditorSession, LoopInfo, ModelGroup, Snapshot, TermInfo,
     TerminalDockChrome, ThemeInfo, ThemePreviewInfo, WorkspaceChatSelection,
@@ -234,8 +233,8 @@ fn status(diffs: FileDiffResult) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The fakes, with `session` restored as every workspace's editor session.
-pub fn services(session: EditorSession, answered: bool) -> Services {
+/// What the fakes are made of, with `session` restored as every workspace's editor session.
+pub fn parts(session: EditorSession, answered: bool) -> (Seed, Overrides) {
     let mut d = load();
     if answered {
         d.questions.clear();
@@ -269,7 +268,7 @@ pub fn services(session: EditorSession, answered: bool) -> Services {
                 let wt = wt.clone();
                 move |_, $args| {
                     let none = Worktree::default();
-                    let $w = wt.get($ws.as_str()).unwrap_or(&none);
+                    let $w = wt.get(super::machines::story(&$ws)).unwrap_or(&none);
                     Ok($answer)
                 }
             })
@@ -495,5 +494,5 @@ pub fn services(session: EditorSession, answered: bool) -> Services {
             .ok_or_else(|| recur_services::Error::new(format!("theme {id} not found")))
     });
 
-    Fake::new(seed, o).services()
+    (seed, o)
 }

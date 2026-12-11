@@ -3,6 +3,7 @@
 //! chip with its slot inputs, editing keys, paste and drops of images and files, undo, and the
 //! platform text input (IME) over the [`ComposerDoc`].
 
+use recur_services::machines::IdKind;
 use recur_ui::guard::Guarded;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -152,21 +153,25 @@ pub(crate) fn matching_terminal_hits(
 }
 
 /// Workspace (most recent first, never `exclude`) and project rows whose
-/// title or name contains the query or whose id starts with it. An empty
-/// query lists them only when `browse`.
+/// title or name contains the query or whose id starts with it, by the id `own` gives; `None`
+/// for what the chat's own machine does not have. An empty query lists them only when
+/// `browse`.
 pub(crate) fn matching_ref_hits(
     workspaces: &[recur_domain::Workspace],
     projects: &[recur_domain::Project],
     query: &str,
     browse: bool,
     exclude: &str,
+    own: &dyn Fn(RefKind, &str) -> Option<String>,
 ) -> Vec<MentionHit> {
     let q = js_trim(query).to_lowercase();
     if q.is_empty() && !browse {
         return Vec::new();
     }
     let hit = |title: &str, id: &str| {
-        q.is_empty() || title.to_lowercase().contains(&q) || id.to_lowercase().starts_with(&q)
+        q.is_empty()
+            || title.to_lowercase().contains(&q)
+            || recur_domain::bare_id(id).to_lowercase().starts_with(&q)
     };
     let project_name = |id: &str| {
         projects
@@ -179,7 +184,7 @@ pub(crate) fn matching_ref_hits(
         .iter()
         .filter(|w| !w.archived && w.id != exclude)
         .map(|w| (w, recur_engine::briefing::workspace_title(w)))
-        .filter(|(w, title)| hit(title, &w.id))
+        .filter(|(w, title)| hit(title, &w.id) && own(RefKind::Workspace, &w.id).is_some())
         .collect();
     ws.sort_by_key(|(w, _)| std::cmp::Reverse(w.last_activity_at));
     let mut out: Vec<MentionHit> = ws
@@ -196,10 +201,11 @@ pub(crate) fn matching_ref_hits(
         projects
             .iter()
             .filter(|p| hit(&p.name, &p.id))
+            .filter_map(|p| Some((p, own(RefKind::Project, &p.id)?)))
             .take(3)
-            .map(|p| MentionHit::Ref {
+            .map(|(p, id)| MentionHit::Ref {
                 kind: RefKind::Project,
-                id: p.id.clone(),
+                id,
                 title: p.name.clone(),
                 detail: "Project".into(),
             }),
@@ -278,7 +284,7 @@ impl AgentChat {
 
     pub(crate) fn ensure_prompt_index(&mut self, cx: &mut Context<Self>) {
         let epoch = self.state.read(cx).bundles_epoch;
-        if let Some(list) = PromptCatalog::peek(epoch, cx)
+        if let Some(list) = PromptCatalog::peek(&self.place(), epoch, cx)
             && !std::rc::Rc::ptr_eq(&list, &self.prompt_index)
             && !list.is_empty()
         {
@@ -290,7 +296,7 @@ impl AgentChat {
             return;
         }
         self.prompt_index_loading = true;
-        let load = PromptCatalog::load(&self.services, epoch, cx);
+        let load = PromptCatalog::load(&self.place(), &self.services, epoch, cx);
         self.prompt_task = Some(cx.spawn(async move |this, cx| {
             let list = load.await;
             let _ = this.update(cx, |c, cx| {
@@ -797,7 +803,9 @@ impl AgentChat {
             params,
             workspace_id: self.props.workspace_id.clone(),
         };
-        let services = self.services.clone();
+        let Ok(services) = self.services.on(&self.place()) else {
+            return;
+        };
         self.complete_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COMPLETE_DEBOUNCE).await;
             let Ok(task) = this.update(cx, |_, cx| complete_prompt_args(&info, req, &services, cx))
@@ -1934,7 +1942,16 @@ impl AgentChat {
         if self.props.readonly {
             return;
         }
-        let drop = classify_os_drop(&paths, &[], &self.props.root_path);
+        // Nothing on this disk is in another machine's worktree.
+        let machine = self.machine();
+        let root = match &machine {
+            Some(_) => "",
+            None => &*self.props.root_path,
+        };
+        let mut drop = classify_os_drop(&paths, &[], root);
+        if let Some(key) = machine {
+            self.upload_dropped(key, std::mem::take(&mut drop.mentions), window, cx);
+        }
         if let Some(first) = drop.skipped.first() {
             let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
             toast(
@@ -1980,6 +1997,38 @@ impl AgentChat {
             toast(ToastKind::Error, "Could not attach dropped image", cx);
         }
         self.insert_drafts(drafts, window, cx);
+    }
+
+    /// Files dropped on another machine's chat go there first; its copies are mentioned.
+    fn upload_dropped(
+        &mut self,
+        key: String,
+        paths: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let services = self.services.clone();
+        for p in paths {
+            let (services, key) = (services.clone(), key.clone());
+            let name = p.rsplit(['/', '\\']).next().unwrap_or(&p).to_string();
+            let upload = cx.background_spawn(async move {
+                let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
+                let sent = services.machines.upload(&key, &name, bytes).await;
+                sent.map_err(|e| e.message)
+                    .map_err(|e| format!("{name}: {e}"))
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let sent = upload.await;
+                let _ = this.update_in(cx, |c, window, cx| match sent {
+                    Ok(path) if is_chipable_file_path(&path) => {
+                        c.insert_file_mention(&path, None, None, None, None, window, cx);
+                    }
+                    Ok(path) => toast(ToastKind::Error, format!("Can't mention {path}"), cx),
+                    Err(e) => toast(ToastKind::Error, format!("Could not send file: {e}"), cx),
+                });
+            })
+            .detach();
+        }
     }
 
     /// An explorer drag (`fileDragPaths`) dropped on the chat.
@@ -2083,7 +2132,7 @@ impl AgentChat {
                 .map(|t| t.id.clone())
                 .unwrap_or_default()
         } else {
-            id.to_string()
+            self.host_id(IdKind::Other, id)
         };
         let ws = self.props.workspace_id.clone();
         if tid.is_empty() || ws.is_empty() {

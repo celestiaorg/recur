@@ -9,26 +9,44 @@ env = { WPE = "1" }
 run = "build/linux/in-docker.sh sh -c 'cargo clippy -p recur-content --all-targets --locked -- -D warnings && cargo test -p recur-content --test wpe --locked'"
 
 ["linux:build"]
-description = "Release Linux build into target/package/recur-linux-<arch> (recur, recur-cli, recur.png; in Docker on non-Linux hosts). ARCH=amd64|arm64 overrides the host arch"
+description = "Release Linux build into target/package/recur-linux-<arch> (recur, recur-cli, recur.png) and recur-host-linux-<arch> (recur-host, recur-cli; in Docker on non-Linux hosts). ARCH=amd64|arm64 overrides the host arch"
 depends = ["generate:help-skill", "generate:licenses"]
 run = '''
 set -eu
 VERSION="${VERSION:-$(build/version.sh)}" build/linux/in-docker.sh build/linux/build.sh
 '''
 
+["linux:host-artifacts"]
+description = "Builds recur-host and recur-cli for Linux into target/host-artifacts/linux-<arch>, stamped with the dev app's version, for a dev build to install on another machine or into a sandbox (`mise run dev:hosts`). Both arm64 (sandboxes on this Mac) and amd64 (cloud sandboxes, most servers) unless ARCH names one"
+run = '''
+set -eu
+export VERSION="$(build/version.sh --base)+dev"
+for ARCH in ${ARCH:-arm64 amd64}; do
+export ARCH
+build/linux/in-docker.sh sh -c 'set -eu
+RECUR_VERSION="$VERSION" CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --locked -p recur-host -p recur-cli
+mkdir -p "target/host-artifacts/linux-$ARCH"
+cp "$CARGO_TARGET_DIR/release/recur-host" "$CARGO_TARGET_DIR/release/recur-cli" "target/host-artifacts/linux-$ARCH/"'
+done
+'''
+
 ["linux:package"]
-description = "Packages target/package/recur-linux-<arch>.tar.gz, .deb, .rpm and .pkg.tar.zst (Arch) (install to /opt/recur with /usr/bin/recur)"
+description = "Packages target/package/recur-linux-<arch> and recur-host-linux-<arch> as .tar.gz, .deb, .rpm and .pkg.tar.zst (Arch) (install to /opt/recur with /usr/bin/recur)"
 run = '''
 set -eu
 export VERSION="${VERSION:-$(build/version.sh)}"
 export ARCH="$(build/linux/arch.sh)"
 mise run linux:build
-PKG="recur-linux-$ARCH"
-tar --no-xattrs -C target/package -czf "target/package/$PKG.tar.gz" "$PKG"
-for fmt in deb rpm; do
-  PKG_DIR="target/package/$PKG" nfpm pkg --packager "$fmt" --config build/linux/nfpm.yaml --target "target/package/$PKG.$fmt"
-done
-PKG_DIR="target/package/$PKG" nfpm pkg --packager archlinux --config build/linux/nfpm.yaml --target "target/package/$PKG.pkg.tar.zst"
+package() {
+  tar --no-xattrs -C target/package -czf "target/package/$1.tar.gz" "$1"
+  for fmt in deb rpm archlinux; do
+    ext="$fmt"
+    [ "$fmt" = archlinux ] && ext=pkg.tar.zst
+    PKG_DIR="target/package/$1" nfpm pkg --packager "$fmt" --config "build/linux/$2" --target "target/package/$1.$ext"
+  done
+}
+package "recur-linux-$ARCH" nfpm.yaml
+package "recur-host-linux-$ARCH" nfpm-host.yaml
 '''
 
 ["linux:run"]
@@ -46,5 +64,8 @@ description = "Builds for this machine (-C target-cpu=native) and installs into 
 run = "build/linux/install.sh"
 
 ["linux:smoke"]
-description = "Installs the linux:package .deb and tarball in a clean Debian 13 container and checks paths, the recur link, the menu entry, `recur .` and a notification"
-run = "ARCH=\"$(build/linux/arch.sh)\" build/linux/smoke.sh"
+description = "Installs the linux:package .deb and tarball in a clean Debian 13 container and checks paths, the recur link, the menu entry, `recur .` and a notification, then the recur-host .deb in one with no display"
+run = [
+  "ARCH=\"$(build/linux/arch.sh)\" build/linux/smoke.sh",
+  "ARCH=\"$(build/linux/arch.sh)\" build/linux/smoke-host.sh",
+]

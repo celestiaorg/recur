@@ -1,0 +1,1950 @@
+//! What the phone page calls beyond the service methods `methods.txt` gives it: small read models
+//! (a service's own lists carry project environments, whole diffs and transcripts) and writes
+//! that take only what a phone may choose. Of a model's flags that is its effort, from the values
+//! the host's catalog offers. A phone may attach images to a message or a new workspace, and
+//! cannot pass display text or a fresh session, or start Autopilot. On a pull request it may
+//! approve, comment in the conversation, and merge the way the project's settings say. On a workspace it may run the git actions the
+//! desktop's titlebar offers it then, the same way.
+
+mod changes;
+mod steps;
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use recur_agent_tools::display::permission_tools::permission_tool_label;
+use recur_domain::{
+    Agent, CHAT_MODE_AGENT, CHAT_MODE_LOOP, ChatAttachment, ChatItem, Check, FeedItem, Finding,
+    Flags, Plan, Pr, PrSource, Project, SessionView, Settings, UPDATE_WORKSPACE_AUTOSTASH,
+    UPDATE_WORKSPACE_CONFLICT, UPDATE_WORKSPACE_NOOP, UpdateWorkspaceResult, Workspace,
+    WorkspaceBrief, WorkspaceChatTab, WorkspaceLandState, WorkspaceStart, effective_merge_method,
+    effective_update_base_method, normalize_chat_mode,
+};
+use recur_engine::view::loop_cockpit::{is_phase_kickoff_fact, specialist_name};
+use recur_engine::view::loops::{default_loop_id, default_policy_id};
+use recur_engine::view::modes::{
+    CatalogModel, chat_has_started, resolved_default_for_mode, ws_run_active,
+};
+use recur_engine::view::pr_merge_action::{MergeActionKind, pr_merge_action};
+use recur_engine::view::prompts::{
+    PromptTabPick, PromptTabQuery, parse_committed_prompt_line, pick_prompt_tab, prompt_enabled,
+};
+use recur_forge::view::{
+    RollupKind, checks_heading, group_checks, pr_attention_labels, pr_checks_rollup, pr_reviewers,
+    review_state_label,
+};
+use recur_services::api::{
+    LoopInfo, ModelChoice, ModelGroup, MoveStep, PolicyInfo, PromptActionInfo,
+    PromptCompleteRequestDto, Sandbox, SandboxAction, SandboxStart, SandboxState,
+    WorkspaceChatSelection, WorkspaceMove, sandbox_of,
+};
+use recur_services::{AppEvent, ErrorKind, Services};
+use serde_json::{Value, json};
+
+use self::steps::Step;
+
+use super::Hub;
+use crate::markdown;
+use crate::protocol::{Args, CallError, ErrorCode};
+use crate::push::Subscription;
+
+/// Every `phone.*` method.
+pub const METHODS: &[&str] = &[
+    "phone.cancel_move",
+    "phone.changes",
+    "phone.chat",
+    "phone.commands",
+    "phone.complete",
+    "phone.create",
+    "phone.diff",
+    "phone.git",
+    "phone.git_actions",
+    "phone.home",
+    IMAGE,
+    "phone.inbox",
+    MARKDOWN,
+    "phone.models",
+    "phone.move",
+    "phone.move_places",
+    "phone.moves",
+    "phone.pr",
+    "phone.prs",
+    "phone.push_key",
+    "phone.push_subscribe",
+    "phone.push_unsubscribe",
+    "phone.sandbox",
+    "phone.send",
+    "phone.step",
+    "phone.workspace",
+];
+
+/// Called many times while text streams, and harmless to run again: its results are not
+/// remembered.
+pub(super) const MARKDOWN: &str = "phone.markdown";
+/// Not remembered either: images would crowd out the results that must be.
+pub(super) const IMAGE: &str = "phone.image";
+
+/// The modes a phone may choose.
+const MODES: [&str; 4] = ["agent", "ask", "plan", "review"];
+const MAX_ROWS: usize = 200;
+const MAX_FINDINGS: usize = 50;
+const MAX_HITS: usize = 25;
+const MAX_PIC: usize = 32 * 1024;
+const MAX_THINKING: usize = 8 * 1024;
+/// The one flag of a model that a phone may set.
+const EFFORT: &str = "effort";
+const RENDER_TIMEOUT: Duration = Duration::from_secs(2);
+const SETUP_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const SETUP_POLL: Duration = Duration::from_secs(5);
+/// How often a send that went to another chat looks for its turn there.
+const STARTED_POLL: Duration = Duration::from_millis(200);
+/// The engine's markers: a message it injected into a live turn, and one it sends an agent
+/// itself.
+const INJECTED: &str = "\u{2060}inject";
+const HIDDEN: char = '\u{2064}';
+
+type Result<T> = std::result::Result<T, CallError>;
+
+/// Refuses the service arguments a phone may not set.
+pub(super) fn check(method: &str, args: &Args) -> Result<()> {
+    let set = |name: &str| match args.0.get(name) {
+        None | Some(Value::Null | Value::Bool(false)) => false,
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(v) => v != &json!([]),
+    };
+    let refused = match method {
+        // "For the rest of the turn" is more than the one call the phone showed.
+        "permissions.answer_permission" => "remember",
+        "prs.merge_pr" => "method",
+        // A note on a line waits for a review a phone cannot write.
+        "prs.add_pr_comment" => "file",
+        "prs.submit_review" => "kind",
+        _ => return Ok(()),
+    };
+    let widened = match refused {
+        "kind" => args.str("kind") != "approve",
+        _ => set(refused),
+    };
+    if widened {
+        return Err(CallError::new(
+            ErrorCode::Denied,
+            format!("a phone may not set {refused}"),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn run(hub: &Hub, device: &str, method: &str, mut args: Args) -> Result<Value> {
+    let s = &hub.services;
+    match method {
+        "phone.home" => home(s).await,
+        "phone.models" => models(s, args.str("machine")).await,
+        "phone.inbox" => inbox(s).await,
+        "phone.moves" => Ok(moves(s)),
+        "phone.move_places" => move_places(s, args.str("workspace_id")).await,
+        "phone.move" => move_to(s, &args).await,
+        "phone.cancel_move" => {
+            let id = args.str("workspace_id");
+            s.manager.cancel_move(id).await?;
+            Ok(Value::Null)
+        }
+        "phone.workspace" => workspace(s, args.str("workspace_id")).await,
+        "phone.git" => git(s, args.str("workspace_id"), args.str("action")).await,
+        "phone.git_actions" => {
+            let (.., offered) = git_state(s, args.str("workspace_id")).await?;
+            Ok(offered
+                .into_iter()
+                .map(|(action, label)| json!({ "action": action, "label": label }))
+                .collect())
+        }
+        "phone.chat" => {
+            let before: Option<usize> = args.take("before")?;
+            let from: Option<usize> = args.take("from")?;
+            let limit: Option<usize> = args.take("limit")?;
+            let limit = limit.unwrap_or(MAX_ROWS).clamp(1, MAX_ROWS);
+            let (ws, code) = (args.str("workspace_id"), args.str("code"));
+            chat(s, ws, code, before, from, limit).await
+        }
+        "phone.step" => step(s, &args).await,
+        "phone.commands" => commands(s, args.str("workspace_id")).await,
+        "phone.complete" => complete(s, &args).await,
+        "phone.changes" => changes::list(s, &args).await,
+        "phone.diff" => changes::diff(s, args).await,
+        MARKDOWN => {
+            let text: String = args.take("text")?;
+            Ok(json!(render(vec![text]).await.remove(0)))
+        }
+        "phone.sandbox" => sandbox(s, &args).await,
+        "phone.send" => send(s, &mut args).await,
+        IMAGE => image(s, args.str("workspace_id"), args.str("file")).await,
+        "phone.create" => create(s, &mut args).await,
+        "phone.prs" => prs(s).await,
+        "phone.pr" => pr(s, args.str("id")).await,
+        "phone.push_key" => Ok(json!(push(hub)?.public_key())),
+        "phone.push_subscribe" => {
+            let sub: Subscription = args.take("subscription")?;
+            push(hub)?
+                .subscribe(&hub.devices, device, sub)
+                .await
+                .map_err(|e| CallError::new(ErrorCode::BadArgs, e))?;
+            Ok(Value::Null)
+        }
+        "phone.push_unsubscribe" => {
+            push(hub)?
+                .unsubscribe(device)
+                .map_err(|e| CallError::new(ErrorCode::Service, e.to_string()))?;
+            Ok(Value::Null)
+        }
+        _ => Err(CallError::new(
+            ErrorCode::UnknownMethod,
+            format!("this host cannot do this ({method}): update it"),
+        )),
+    }
+}
+
+fn push(hub: &Hub) -> Result<&crate::push::Push> {
+    let none = || CallError::new(ErrorCode::Service, "this host sends no pushes");
+    hub.push.as_deref().ok_or_else(none)
+}
+
+/// Runs rendering off the runtime, and not for long: the text can be anything.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+    match tokio::time::timeout(RENDER_TIMEOUT, tokio::task::spawn_blocking(f)).await {
+        Ok(Ok(v)) => Ok(v),
+        _ => Err(CallError::new(
+            ErrorCode::Service,
+            "the host could not render this in time",
+        )),
+    }
+}
+
+/// Markdown as sanitized HTML. Text that takes too long shows as it is.
+async fn render(texts: Vec<String>) -> Vec<String> {
+    let work = texts.clone();
+    blocking(move || work.iter().map(|t| markdown::render(t)).collect())
+        .await
+        .unwrap_or_else(|_| texts.iter().map(|t| markdown::plain(t)).collect())
+}
+
+fn clip(s: &str, max: usize) -> &str {
+    let mut at = max.min(s.len());
+    while !s.is_char_boundary(at) {
+        at -= 1;
+    }
+    &s[..at]
+}
+
+fn title(w: &Workspace) -> &str {
+    [w.short.trim(), w.goal_label().trim(), w.branch.trim()]
+        .into_iter()
+        .find(|t| !t.is_empty())
+        .unwrap_or("Workspace")
+}
+
+/// A project's picture: an image, or the letters that stand for it.
+fn pic(p: &Project) -> &str {
+    let pic = p.pic.trim();
+    match pic.split_once(':') {
+        // simplify: a project with an icon shows its first letter; send the icon when one is
+        // missed.
+        None if !pic.is_empty() => clip(pic, 16),
+        Some(("data", rest)) if rest.starts_with("image/") && pic.len() <= MAX_PIC => pic,
+        _ => "",
+    }
+}
+
+fn lifecycle(p: &Pr) -> &'static str {
+    let state = p.state.to_lowercase();
+    if state.contains("merged") {
+        "merged"
+    } else if state.contains("closed") {
+        "closed"
+    } else if p.group == "merged" {
+        "merged"
+    } else if p.merge_queued {
+        "queued"
+    } else if p.draft || p.merge_state_status.eq_ignore_ascii_case("draft") {
+        "draft"
+    } else {
+        "open"
+    }
+}
+
+/// Of a PR that is still open.
+fn checks(p: &Pr) -> &'static str {
+    match pr_checks_rollup(p) {
+        _ if matches!(lifecycle(p), "merged" | "closed") => "",
+        RollupKind::Fail => "fail",
+        RollupKind::Pending => "pending",
+        RollupKind::Pass => "pass",
+        RollupKind::None => "",
+    }
+}
+
+/// The PR a workspace's chrome shows: a forge's over a local one, then an open one, then the
+/// newest.
+fn pr_of<'a>(prs: &'a [Pr], workspace: &str) -> Option<&'a Pr> {
+    let rank = |p: &Pr| {
+        let settled = matches!(lifecycle(p), "merged" | "closed");
+        (p.source != PrSource::GitHub, settled)
+    };
+    prs.iter()
+        .filter(|p| p.workspace_id == workspace)
+        .reduce(|best, p| if rank(p) <= rank(best) { p } else { best })
+}
+
+fn pr_chip(p: &Pr) -> Value {
+    json!({ "id": p.id, "number": p.number, "life": lifecycle(p), "checks": checks(p) })
+}
+
+/// What changes seldom. Listing workspaces has the host recount every worktree's diff, so the page
+/// asks for this when it connects and patches it from events; what moves is in `phone.inbox`.
+async fn home(s: &Services) -> Result<Value> {
+    let (projects, groups, workspaces, prs, settings) = tokio::try_join!(
+        s.projects.list_projects(),
+        s.projects.list_project_groups(),
+        s.workspaces.list_workspaces(),
+        s.prs.list_prs(),
+        s.settings.get_settings(),
+    )?;
+    Ok(json!({
+        "queue": settings.queue_follow_ups,
+        "machines": s.machines.list().iter().map(|m| json!({
+            "key": m.key,
+            "name": m.name,
+            "online": m.connected(),
+            "sandbox": m.sandbox,
+        })).collect::<Vec<_>>(),
+        "moves": moves(s),
+        "sandboxes": sandboxes(s),
+        "profiles": profiles(s),
+        "groups": groups.iter().map(|g| json!({ "id": g.id, "name": g.name })).collect::<Vec<_>>(),
+        "projects": projects.iter().filter(|p| !p.hidden).map(|p| json!({
+            "id": p.id,
+            "name": p.name,
+            "pic": pic(p),
+            "color": p.color,
+            "group": p.group_id,
+            "git": p.is_git,
+            "base": p.base_branch,
+            // The machines that have it; the host's own is "".
+            "places": s.machines.project_places(&p.id).into_iter()
+                .map(|(key, _)| key.unwrap_or_default()).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+        "workspaces": workspaces.iter().filter(|w| !w.archived && !w.is_pr_chat_host() && own_main(s, w)).map(|w| json!({
+            "id": w.id,
+            "project": w.project_id,
+            "title": title(w),
+            "branch": w.branch,
+            "base": w.base_branch,
+            "main": w.is_main,
+            "at": w.last_activity_at,
+            "diff": w.diff,
+            "parent": w.parent_id,
+            "place": s.machines.place(&w.id),
+            "gone": w.released.as_ref().map(|r| if r.to.name.is_empty() { &r.to.machine } else { &r.to.name }),
+            "steps": w.parent_step_ids,
+            "scheduled": !w.schedule_id.trim().is_empty(),
+            "state": w.state,
+            "parked": w.state.as_str() == "escalated" || w.group.as_str() == "needs",
+            // The parent's chat that waits for this child's report.
+            "reports": w.fan_out.as_ref().is_none_or(|f| f.outcome.is_empty() || f.outcome == "report-pending")
+                .then(|| match w.fan_out.as_ref().map_or("", |f| f.chat.as_str()) {
+                    "" => "PA",
+                    code => code,
+                }),
+            "pr": pr_of(&prs, &w.id).map(pr_chip),
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+/// The sandboxes there are, as their rows say them.
+fn sandboxes(s: &Services) -> Value {
+    let now = crate::devices::now_ms();
+    let all = s.machines.sandboxes().boxes;
+    json!(
+        all.iter()
+            .map(|b| json!({
+                "id": b.workspace_id,
+                "machine": b.machine,
+                "name": format!("{} on {}", b.profile_name, b.provider_name),
+                "state": b.state,
+                "line": b.line(now),
+                "wakes": b.wakes(),
+                "runs": b.since != 0,
+                "deleted": b.deleted,
+                "saved": b.saved,
+                "closed": b.closed(),
+                "movingIn": b.moving_in,
+                "safe": b.safe,
+                // It starts again: nothing new is on its way.
+                "waking": b.state == SandboxState::Starting && b.ran > 0,
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// What a new sandbox may be. A phone starts work on one and changes none.
+fn profiles(s: &Services) -> Value {
+    let all = s.machines.sandboxes().choices;
+    json!(
+        all.iter()
+            .map(|c| json!({
+                "key": c.place(),
+                "name": c.label(),
+                "why": c.why_not,
+                "note": match c.asks {
+                    true => "Commands require approval.",
+                    false => "Commands run without approval.",
+                },
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// Wakes one, has it sleep, or tries again or gives up what did not start. What loses work is
+/// not a phone's.
+async fn sandbox(s: &Services, args: &Args) -> Result<Value> {
+    let action = match args.str("action") {
+        "wake" => SandboxAction::Wake,
+        "sleep" => SandboxAction::Sleep,
+        "retry" => SandboxAction::Retry,
+        "cancel" => SandboxAction::Cancel,
+        _ => return Err(bad("a phone may wake it, stop it, try again or give up")),
+    };
+    let id = args.str("workspace_id");
+    s.manager.sandbox_action(id, action).await?;
+    Ok(Value::Null)
+}
+
+/// The workspaces on their way between machines. What a machine answered is text.
+fn moves(s: &Services) -> Value {
+    let all = s.machines.moves();
+    json!(
+        all.iter()
+            // Files of a machine are not a phone's to copy.
+            .filter(|m| m.step != MoveStep::Arrived)
+            .map(|m| json!({
+                "id": m.workspace_id,
+                "to": m.to,
+                "toName": m.to_name,
+                "recover": m.recover,
+                "step": m.step,
+                "held": m.held(),
+                "over": m.over(),
+                "now": m.now,
+                "waits": m.waits,
+                "error": m.error,
+                "cancel": m.can_cancel,
+                "stuck": m.can_recover,
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// Where a workspace may go: what is asked is whether it is moved or goes on from its save, as
+/// its machine is there or not.
+async fn move_places(s: &Services, id: &str) -> Result<Value> {
+    let w = s.workspaces.get_workspace(id).await;
+    let listed = match &w {
+        Ok(w) => Some(w.project_id.clone()),
+        Err(_) => {
+            let all = s.workspaces.list_workspaces().await?;
+            all.into_iter().find(|w| w.id == id).map(|w| w.project_id)
+        }
+    };
+    let project = listed.ok_or_else(|| bad("there is no such workspace"))?;
+    let recover = recovers(s, id);
+    let programs = match (recover, s.on(id)) {
+        (false, Ok(there)) => {
+            let all = there.terminal.list_terminals(id).await.unwrap_or_default();
+            let busy = all.into_iter().filter(|t| t.busy && !t.exited);
+            busy.map(|t| t.title).collect()
+        }
+        _ => Vec::new(),
+    };
+    let saved = match recover {
+        true => s.manager.save_status(id).await?,
+        false => Default::default(),
+    };
+    Ok(json!({
+        "recover": recover,
+        "left": saved.left,
+        "savedAt": saved.saved_at,
+        "programs": programs,
+        "places": s.machines.move_places(id, &project, recover).iter().map(|p| json!({
+            "key": p.key,
+            "name": p.name,
+            "there": p.there,
+            "why": p.why_not,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+/// Its machine does not answer.
+fn recovers(s: &Services, id: &str) -> bool {
+    let key = s.machines.place(id);
+    let boxes = s.machines.sandboxes().boxes;
+    let asleep = |b: &Sandbox| Some(&b.machine) == key.as_ref() && b.wakes() && !b.deleted;
+    if boxes.iter().any(asleep) {
+        return false;
+    }
+    let all = s.machines.list();
+    let away = key.is_some_and(|k| all.iter().all(|m| m.key != k || !m.connected()));
+    let stuck = |m: &WorkspaceMove| m.workspace_id == id && m.can_recover;
+    away || s.machines.moves().iter().any(stuck)
+}
+
+async fn move_to(s: &Services, args: &Args) -> Result<Value> {
+    let (id, machine) = (args.str("workspace_id"), args.str("machine"));
+    let recover = recovers(s, id);
+    // What the page asked about is what is done.
+    if args.0.get("recover") != Some(&json!(recover)) {
+        return Err(bad("its machine came or went meanwhile: look again"));
+    }
+    if recover {
+        s.manager.recover_workspace(id, machine).await?;
+        return Ok(json!(id));
+    }
+    let stop = args.0.get("stop") == Some(&json!(true));
+    Ok(json!(s.manager.move_workspace(id, machine, stop).await?))
+}
+
+/// What a machine (empty is the host) offers, and what each mode takes there.
+async fn models(s: &Services, machine: &str) -> Result<Value> {
+    let (settings, models, loops, policies) = offers(s, machine).await?;
+    let catalog: Vec<CatalogModel> = models
+        .iter()
+        .flat_map(|g| {
+            g.models.iter().map(move |m| CatalogModel {
+                r#ref: m.model_ref.clone(),
+                label: m.label.clone(),
+                group: g.label.clone(),
+                provider: g.provider.clone(),
+                flags: m.flags.clone(),
+            })
+        })
+        .collect();
+    let defaults: BTreeMap<&str, Value> = MODES
+        .iter()
+        .map(|mode| {
+            let d = resolved_default_for_mode(mode, Some(&settings), &catalog);
+            let effort = d.flags.get(EFFORT);
+            (*mode, json!({ "model": d.model, "effort": effort }))
+        })
+        .collect();
+    let item = |id: &str, name: &str, hint: &str| json!({ "id": id, "name": name, "hint": hint });
+    Ok(json!({
+        "groups": models,
+        "defaults": defaults,
+        "simplify": settings.simplify_enabled(),
+        "workflows": loops.iter().map(|l| item(&l.id, &l.name, &l.hint)).collect::<Vec<_>>(),
+        "policies": policies.iter().map(|p| item(&p.id, &p.name, &p.hint)).collect::<Vec<_>>(),
+        "autopilot": { "workflow": default_loop_id(Some(&settings)), "policy": default_policy_id(Some(&settings)) },
+    }))
+}
+
+/// What a machine (empty is the host) offers: its settings, models, and the workflows and
+/// policies its Settings leave on.
+async fn offers(
+    s: &Services,
+    machine: &str,
+) -> Result<(Settings, Vec<ModelGroup>, Vec<LoopInfo>, Vec<PolicyInfo>)> {
+    let (settings, models, loops, policies) = match machine {
+        "" => tokio::try_join!(
+            s.settings.get_settings(),
+            s.settings.list_model_catalog(),
+            s.bundle.list_loops(),
+            s.bundle.list_policies(),
+        )?,
+        key => {
+            let known = s.machines.known(key);
+            let k = known.ok_or_else(|| bad("that machine has not said what it offers yet"))?;
+            (
+                k.settings.clone(),
+                k.models.clone(),
+                k.loops.clone(),
+                k.policies.clone(),
+            )
+        }
+    };
+    let loops = loops
+        .into_iter()
+        .filter(|l| !l.id.is_empty() && !settings.disabled_bundle_loops.contains(&l.id))
+        .collect();
+    let policies = policies
+        .into_iter()
+        .filter(|p| !p.id.is_empty() && !settings.disabled_bundle_policies.contains(&p.id))
+        .collect();
+    Ok((settings, models, loops, policies))
+}
+
+/// Of a project on several machines, the working copy of its row's own.
+fn own_main(s: &Services, w: &Workspace) -> bool {
+    !w.is_main || s.machines.place(&w.id) == s.machines.place(&w.project_id)
+}
+
+fn plan_json(p: &Plan) -> Value {
+    json!({
+        "summary": p.summary,
+        "html": markdown::render(&p.body),
+        "steps": p.steps.iter().map(|s| json!({ "title": s.title, "status": s.status })).collect::<Vec<_>>(),
+        "approved": p.approved,
+    })
+}
+
+fn plan_of(w: &Workspace) -> Option<&Plan> {
+    w.plan
+        .as_ref()
+        .filter(|p| !p.body.trim().is_empty() || !p.steps.is_empty())
+}
+
+fn brief(b: &WorkspaceBrief) -> Value {
+    json!({
+        "workspaceId": b.workspace_id,
+        "project": b.project_id,
+        "title": b.title,
+        "branch": b.branch,
+        "bucket": b.bucket,
+        "reasons": b.reasons,
+        "now": if b.now.is_empty() { &b.next } else { &b.now },
+        "at": b.last_activity_at,
+        "changed": b.changed_since_viewed,
+        "diff": { "add": b.diff_add, "del": b.diff_del },
+        "chat": b.latest_chat_code,
+        "pr": b.pr_number,
+        "running": b.active_agents > 0 || b.reasons.iter().flatten().any(|r| r == "active_agent"),
+    })
+}
+
+async fn inbox(s: &Services) -> Result<Value> {
+    let (briefing, counts, permissions, questions, items) = tokio::try_join!(
+        s.briefing.get_briefing(),
+        s.workspaces.attention_counts(),
+        s.permissions.list_pending_permissions(),
+        s.questions.list_pending_questions(),
+        s.inbox.get_inbox(),
+    )?;
+    let briefs = briefing.workspaces.unwrap_or_default();
+    let mut escalations = Vec::new();
+    let mut plans = Vec::new();
+    for b in &briefs {
+        let has = |reason: &str| b.reasons.iter().flatten().any(|r| r == reason);
+        if has(recur_domain::BRIEF_REASON_ESCALATION)
+            && let Ok(e) = s.escalation.get_escalation(&b.workspace_id).await
+            && e.status == "open"
+        {
+            escalations.push(e);
+        }
+        if has(recur_domain::BRIEF_REASON_PLAN_APPROVAL)
+            && let Ok(w) = s.workspaces.get_workspace(&b.workspace_id).await
+            && let Some(p) = plan_of(&w)
+        {
+            plans.push((w.id.clone(), p.clone()));
+        }
+    }
+    blocking(move || {
+        json!({
+            "briefs": briefs.iter().map(brief).collect::<Vec<_>>(),
+            "unseen": counts.by_workspace,
+            "permissions": permissions.iter().map(|p| {
+                let mut out = json!(p);
+                out["label"] = json!(permission_tool_label(&p.tool));
+                out
+            }).collect::<Vec<_>>(),
+            "questions": questions.iter().map(|q| json!({
+                "id": q.id,
+                "workspaceId": q.workspace_id,
+                "agentCode": q.agent_code,
+                "html": markdown::render(&q.question),
+                "context": markdown::render(&q.context),
+                "options": q.options,
+            })).collect::<Vec<_>>(),
+            "escalations": escalations.iter().map(|e| json!({
+                "id": e.id,
+                "workspaceId": e.workspace_id,
+                "agentCode": e.agent_code,
+                "html": markdown::render(&e.question),
+                "context": markdown::render(&e.context),
+                "options": e.options,
+            })).collect::<Vec<_>>(),
+            "plans": plans.iter().map(|(id, p)| {
+                let mut plan = plan_json(p);
+                plan["workspaceId"] = json!(id);
+                plan
+            }).collect::<Vec<_>>(),
+            "items": items.iter().map(|i| json!({
+                "id": i.id,
+                "kind": i.kind,
+                "html": markdown::sanitize(&i.title),
+                "sub": i.sub,
+                "time": i.time,
+                "unread": i.unread,
+                "target": i.target,
+                "workspaceId": i.workspace_id,
+            })).collect::<Vec<_>>(),
+        })
+    })
+    .await
+}
+
+fn busy(agents: &[Agent], code: &str) -> bool {
+    agents.iter().any(|a| a.code == code && working(a))
+}
+
+fn working(a: &Agent) -> bool {
+    matches!(
+        a.status.as_str(),
+        "working" | "directing" | "planning" | "replanning"
+    )
+}
+
+/// The worktree is still being made; the first message waits for it.
+fn setting_up(w: &Workspace) -> bool {
+    !w.is_main && !create_failed(w) && (w.phase == "creating" || w.worktree_path.trim().is_empty())
+}
+
+fn create_failed(w: &Workspace) -> bool {
+    !w.last_error.is_empty()
+        && !w.has_run()
+        && (w.status_label == "Couldn't create" || w.phase == "failed")
+}
+
+fn online(s: &Services, key: &str) -> bool {
+    let all = s.machines.list();
+    all.iter().any(|m| m.key == key && m.connected())
+}
+
+async fn workspace(s: &Services, id: &str) -> Result<Value> {
+    let (w, tabs, agents, prs, findings) = tokio::try_join!(
+        s.workspaces.get_workspace(id),
+        s.workspaces.list_workspace_chats(id),
+        s.agents.list_loop_agents(id),
+        s.prs.list_prs(),
+        s.observatory.list_findings(id),
+    )?;
+    let away = match s.machines.place(id).filter(|key| !online(s, key)) {
+        // Read from its newest save.
+        Some(_) => s.manager.save_status(id).await.ok().map(|st| st.saved_at),
+        None => None,
+    };
+    blocking(move || {
+        let mut out = workspace_json(&w, &tabs, &agents);
+        out["savedAt"] = json!(away);
+        out["pr"] = json!(pr_of(&prs, &w.id).map(pr_chip));
+        out["findings"] = findings
+            .iter()
+            .filter(|f| f.status == "open")
+            .take(MAX_FINDINGS)
+            .map(finding_json)
+            .collect();
+        out
+    })
+    .await
+}
+
+/// The git actions the desktop's titlebar offers for the workspace now (`LandView`), with their
+/// labels, in its order.
+fn git_actions(
+    w: &Workspace,
+    land: &WorkspaceLandState,
+    prs: &[Pr],
+    project: &Project,
+    settings: &Settings,
+) -> Vec<(&'static str, String)> {
+    let blocked = setting_up(w) || create_failed(w);
+    let settled = |p: &Pr| matches!(lifecycle(p), "merged" | "closed");
+    let state = w.state.as_str();
+    let hand = !w.is_main
+        && w.host_pr_id.trim().is_empty()
+        && state != "merged"
+        && state != "pr_open"
+        && !ws_run_active(Some(w));
+    let on = (hand || w.is_main) && !blocked;
+    let github = project.pr_on_github;
+    let pr = pr_of(prs, &w.id).filter(|p| p.source == PrSource::GitHub);
+    let pr_open = pr.is_some_and(|p| !settled(p))
+        || (land.pr_source == "gh" && !land.pr_id.is_empty() && !pr.is_some_and(settled));
+    let number = pr.map_or(land.pr_number, |p| p.number);
+    let remote = !land.remote.is_empty();
+    let commit = on && land.dirty && !land.unmerged;
+    let update = if w.is_main {
+        on && remote && (land.behind_base > 0 || land.unmerged)
+    } else {
+        on && !commit && (land.behind_base > 0 || land.unmerged)
+    };
+    let push =
+        on && w.is_main && remote && land.ahead_base > 0 && land.behind_base == 0 && !land.unmerged;
+    let merge = on
+        && hand
+        && !commit
+        && !update
+        && land.ahead_base > 0
+        && !pr_open
+        && !(github && remote && land.require_pr);
+    let open_pr = github
+        && !pr_open
+        && !pr.is_some_and(|p| lifecycle(p) == "merged")
+        && !w.is_main
+        && !blocked
+        && state != "merged"
+        && !ws_run_active(Some(w))
+        && (hand || pr_of(prs, &w.id).is_some() || !land.pr_id.is_empty());
+    let clean = hand && on && github && pr_open && !land.dirty && !land.unmerged;
+    let (ahead, behind) = (land.ahead_remote, land.behind_remote);
+    let base = match w.base_branch.trim() {
+        "" => "main",
+        b => ["origin/", "upstream/"]
+            .iter()
+            .find_map(|p| b.strip_prefix(p).filter(|r| !r.is_empty()))
+            .unwrap_or(b),
+    };
+    let merge_with = effective_merge_method(project, settings);
+    let update_with = effective_update_base_method(project, settings);
+    let update_label = match (update_with.as_str() == "rebase", w.is_main) {
+        (true, true) => format!("Rebase onto {}", or_remote(&land.base)),
+        (true, false) => format!("Rebase onto {base}"),
+        (false, true) => format!("Update from {}", or_remote(&land.base)),
+        (false, false) => format!("Update with {base}"),
+    };
+    let into = if remote && !land.base.is_empty() {
+        format!("{} to {}", merge_with.label(), land.base)
+    } else {
+        format!("{} into {base}", merge_with.label())
+    };
+    let pr_label = |verb: &str| format!("{verb} {}", pr_name(number));
+    [
+        (commit, "commit", "Commit".to_string()),
+        (update, "update", update_label),
+        (push, "push", format!("Push to {}", or_remote(&land.remote))),
+        (merge, "merge", into),
+        (open_pr, "open-pr", "Open PR".to_string()),
+        (clean && behind > 0, "pull-pr", pr_label("Pull from")),
+        (
+            clean && ahead > 0 && behind == 0,
+            "push-pr",
+            pr_label("Push to"),
+        ),
+        (
+            clean && ahead > 0 && behind > 0,
+            "force-push-pr",
+            pr_label("Force push to"),
+        ),
+    ]
+    .into_iter()
+    .filter(|(show, ..)| *show)
+    .map(|(_, action, label)| (action, label))
+    .collect()
+}
+
+fn pr_name(number: i64) -> String {
+    match number {
+        0 => "the PR".into(),
+        n => format!("PR #{n}"),
+    }
+}
+
+fn or_remote(s: &str) -> &str {
+    if s.is_empty() { "remote" } else { s }
+}
+
+/// Runs one of `git_actions` that needs no agent, if the workspace offers it now. Says what
+/// happened, and `then` is a prompt action for the chat when a person or an agent must go on.
+async fn git(s: &Services, id: &str, action: &str) -> Result<Value> {
+    let (w, land, project, settings, working, offered) = git_state(s, id).await?;
+    if working {
+        return Err(CallError::new(
+            ErrorCode::Denied,
+            "wait until the agent finishes",
+        ));
+    }
+    let Some((_, label)) = offered.into_iter().find(|(a, _)| *a == action) else {
+        return Err(CallError::new(
+            ErrorCode::Denied,
+            "this is not offered for the workspace now",
+        ));
+    };
+    let merge_with = effective_merge_method(&project, &settings);
+    let update_with = effective_update_base_method(&project, &settings);
+    let said = |note: String| json!({ "note": note });
+    match action {
+        "update" | "pull-pr" => {
+            let res = match action {
+                "pull-pr" => s.workspaces.pull_workspace_pr(id).await?,
+                _ if w.is_main => {
+                    s.workspaces
+                        .update_working_copy_from_remote(id, update_with.as_str())
+                        .await?
+                }
+                _ => {
+                    s.workspaces
+                        .update_workspace_with_base(id, update_with.as_str())
+                        .await?
+                }
+            };
+            let done = match action {
+                "pull-pr" => format!("Pulled from {}", pr_name(land.pr_number)),
+                _ => "Updated".into(),
+            };
+            Ok(updated(&res, done))
+        }
+        "merge" => match s.workspaces.merge_workspace(id, merge_with.as_str()).await {
+            Ok(_) => Ok(said(label)),
+            Err(e) => Ok(json!({
+                "note": format!("Could not merge: {}", e.message),
+                "failed": true,
+                "then": format!("/fix-merge {}", e.message),
+            })),
+        },
+        "push" => {
+            s.workspaces.push_working_copy(id).await?;
+            Ok(said(format!("Pushed to {}", or_remote(&land.remote))))
+        }
+        "push-pr" | "force-push-pr" => {
+            let force = action == "force-push-pr";
+            s.workspaces.open_workspace_pr(id, force).await?;
+            let verb = if force { "Force-pushed" } else { "Pushed" };
+            Ok(said(format!("{verb} to {}", pr_name(land.pr_number))))
+        }
+        _ => Err(bad("the agent does this: send its prompt action")),
+    }
+}
+
+type GitState = (
+    Workspace,
+    WorkspaceLandState,
+    Project,
+    Settings,
+    bool,
+    Vec<(&'static str, String)>,
+);
+
+/// The workspace, its git state, project and settings, whether an agent works in it, and the
+/// `git_actions` it offers now: none while an agent works.
+async fn git_state(s: &Services, id: &str) -> Result<GitState> {
+    let (w, land, prs, agents, settings) = tokio::try_join!(
+        s.workspaces.get_workspace(id),
+        s.workspaces.workspace_land_state(id),
+        s.prs.list_prs(),
+        s.agents.list_loop_agents(id),
+        s.settings.get_settings(),
+    )?;
+    // Without the project, the Settings defaults decide, as on the desktop.
+    let project = s
+        .projects
+        .get_project(&w.project_id)
+        .await
+        .unwrap_or_default();
+    let working = agents.iter().any(working);
+    let offered = if working {
+        Vec::new()
+    } else {
+        git_actions(&w, &land, &prs, &project, &settings)
+    };
+    Ok((w, land, project, settings, working, offered))
+}
+
+fn updated(res: &UpdateWorkspaceResult, done: String) -> Value {
+    match res.status.as_str() {
+        UPDATE_WORKSPACE_CONFLICT => json!({
+            "note": "Conflicts: the agent resolves them",
+            "then": "/update",
+        }),
+        UPDATE_WORKSPACE_AUTOSTASH => json!({
+            "note": "Updated, but uncommitted edits could not be reapplied: they are in git stash",
+            "failed": true,
+        }),
+        UPDATE_WORKSPACE_NOOP => json!({ "note": "Already up to date" }),
+        _ if res.pushed_pr != 0 => {
+            let verb = if res.force_pushed {
+                "force-pushed"
+            } else {
+                "pushed"
+            };
+            json!({ "note": format!("{done}, and {verb} to PR #{}", res.pushed_pr) })
+        }
+        _ => json!({ "note": done }),
+    }
+}
+
+fn finding_json(f: &Finding) -> Value {
+    json!({
+        "severity": f.severity,
+        "file": f.file,
+        "line": f.line,
+        "endLine": f.end_line,
+        "text": clip(&f.message, 4096),
+    })
+}
+
+fn workspace_json(w: &Workspace, tabs: &[WorkspaceChatTab], agents: &[Agent]) -> Value {
+    json!({
+        "id": w.id,
+        "project": w.project_id,
+        "title": title(w),
+        "branch": w.branch,
+        "base": w.base_branch,
+        "main": w.is_main,
+        "state": w.state,
+        "ran": w.has_run(),
+        "settingUp": setting_up(w),
+        "error": w.last_error,
+        "diff": w.diff,
+        "at": w.last_activity_at,
+        "plan": plan_of(w).map(plan_json),
+        "tabs": tabs.iter().map(|t| json!({
+            "code": t.code,
+            "title": t.title,
+            "mode": t.mode,
+            "unseen": t.unseen,
+            "running": busy(agents, &t.code),
+            "walks": t.code == "MA" || t.loop_started,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// Transcript rows `[start, end)` by item: the last `limit`, those before `before`, or those
+/// from `from` on.
+async fn chat(
+    s: &Services,
+    ws: &str,
+    code: &str,
+    before: Option<usize>,
+    from: Option<usize>,
+    limit: usize,
+) -> Result<Value> {
+    let (items, agents, w, chosen, tabs) = tokio::try_join!(
+        transcript(s, ws, code),
+        s.agents.list_loop_agents(ws),
+        s.workspaces.get_workspace(ws),
+        s.workspaces.workspace_chat_selection(ws, code),
+        s.workspaces.list_workspace_chats(ws),
+    )?;
+    let total = items.len();
+    let end = before.unwrap_or(total).min(total);
+    let start = match from {
+        Some(from) => from.min(end).max(end.saturating_sub(MAX_ROWS)),
+        None => end.saturating_sub(limit),
+    };
+    let texts = items[start..end]
+        .iter()
+        .filter(|i| i.role == "assistant" && i.kind == "text")
+        .map(|i| i.text.clone())
+        .collect();
+    let mut html = render(texts).await.into_iter();
+    let rows: Vec<Value> = (start..end)
+        .filter_map(|i| {
+            let mut row = row(&items[i], &w.worktree_path, &mut html)?;
+            if row["k"] == "turn" {
+                row["findings"] = filed(&items[..i], &w.worktree_path).into();
+            }
+            row["i"] = json!(i);
+            Some(row)
+        })
+        .collect();
+    Ok(json!({
+        "start": start,
+        "total": total,
+        "rows": rows,
+        "running": busy(&agents, code),
+        "pick": pick_json(&chosen, tabs.iter().find(|t| t.code == code), &w),
+    }))
+}
+
+/// A chat's transcript as the desktop shows it: a workflow's chat interleaves its specialists'
+/// turns and the workflow's milestones (`merge_loop_cockpit`).
+async fn transcript(s: &Services, ws: &str, code: &str) -> recur_services::Result<Vec<ChatItem>> {
+    let (items, tabs) = tokio::try_join!(
+        s.workspaces.workspace_chat_items(ws, code),
+        s.workspaces.list_workspace_chats(ws),
+    )?;
+    if code != "MA" && !tabs.iter().any(|t| t.code == code && t.loop_started) {
+        return Ok(items);
+    }
+    let (sessions, facts) = tokio::try_join!(
+        s.workspaces.workspace_sessions(ws, code, ""),
+        s.workspaces.workspace_facts(ws),
+    )?;
+    Ok(cockpit(items, sessions, facts, code))
+}
+
+fn cockpit(
+    items: Vec<ChatItem>,
+    sessions: Vec<SessionView>,
+    facts: Vec<FeedItem>,
+    code: &str,
+) -> Vec<ChatItem> {
+    let mut extras: Vec<(i64, Vec<ChatItem>)> = Vec::new();
+    for s in sessions {
+        let name = if s.name.is_empty() {
+            specialist_name(&s.code)
+        } else {
+            s.name
+        };
+        // Each prompt the workflow sent starts a turn; the prompt itself is not the human's.
+        for turn in s.items.unwrap_or_default().split(|i| i.role == "user") {
+            let turn: Vec<ChatItem> = turn.iter().filter(|i| i.kind != "turn").cloned().collect();
+            let ts = turn
+                .iter()
+                .map(|i| i.ts)
+                .find(|&t| t > 0)
+                .unwrap_or(s.created_at);
+            if turn.is_empty() {
+                continue;
+            }
+            let head = ChatItem {
+                role: "assistant".into(),
+                kind: "agent".into(),
+                text: name.clone(),
+                ts,
+                ..ChatItem::default()
+            };
+            extras.push((ts, [vec![head], turn].concat()));
+        }
+    }
+    let owned = |chat: &str| chat == code || chat.is_empty() && (code == "PA" || code == "MA");
+    for f in facts {
+        if owned(&f.chat_code) && !is_phase_kickoff_fact(&f.text) {
+            let fact = ChatItem {
+                role: "assistant".into(),
+                kind: "fact".into(),
+                text: f.text,
+                ts: f.ts,
+                ..ChatItem::default()
+            };
+            extras.push((f.ts, vec![fact]));
+        }
+    }
+    extras.sort_by_key(|e| e.0);
+    let first_user = items.iter().position(|i| i.role == "user");
+    let mut extras = extras.into_iter().peekable();
+    let mut out = Vec::new();
+    for (n, item) in items.into_iter().enumerate() {
+        // The goal leads; an unstamped row is the live tail.
+        if Some(n) != first_user && item.ts > 0 {
+            while let Some((_, e)) = extras.next_if(|e| e.0 > 0 && e.0 < item.ts) {
+                out.extend(e);
+            }
+        }
+        out.push(item);
+    }
+    out.extend(extras.flat_map(|e| e.1));
+    out
+}
+
+/// A chat's own choices; an empty workflow or policy is the machine's default.
+fn pick_json(c: &WorkspaceChatSelection, tab: Option<&WorkspaceChatTab>, w: &Workspace) -> Value {
+    let own = |tab: &str, ws: &str| {
+        if tab.trim().is_empty() {
+            ws.trim()
+        } else {
+            tab.trim()
+        }
+        .to_owned()
+    };
+    let (workflow, policy) = match tab {
+        Some(t) => (own(&t.loop_id, &w.loop_id), own(&t.policy_id, &w.policy_id)),
+        None => (own("", &w.loop_id), own("", &w.policy_id)),
+    };
+    json!({
+        "mode": c.mode, "model": c.model, "effort": c.flags.get(EFFORT), "simplify": c.simplify,
+        "workflow": workflow, "policy": policy,
+    })
+}
+
+/// The findings the last turn of `items` filed.
+fn filed(items: &[ChatItem], root: &str) -> Vec<Value> {
+    let turn = items
+        .iter()
+        .rposition(|i| i.role == "user" || i.kind == "turn")
+        .map_or(0, |at| at + 1);
+    items[turn..]
+        .iter()
+        .filter(|i| i.kind == "tool")
+        .filter_map(|i| Step::new(i, root).finding())
+        .take(MAX_FINDINGS)
+        .collect()
+}
+
+fn row(i: &ChatItem, root: &str, html: &mut impl Iterator<Item = String>) -> Option<Value> {
+    Some(match (i.role.as_str(), i.kind.as_str()) {
+        ("assistant", "text") => {
+            json!({ "k": "text", "html": html.next().unwrap_or_default(), "ts": i.ts })
+        }
+        ("user", "text") => {
+            if let Some(note) = i.text.strip_prefix(HIDDEN) {
+                return (!note.trim().is_empty())
+                    .then(|| json!({ "k": "note", "text": note.trim() }));
+            }
+            let text = without_markers(&i.text);
+            if text.trim_matches(['\u{2060}', ' ', '\n']).is_empty() && i.attachments.is_empty() {
+                return None;
+            }
+            let images: Vec<_> = i
+                .attachments
+                .iter()
+                .map(|a| json!({ "file": a.url.rsplit('/').next(), "name": a.name }))
+                .collect();
+            json!({ "k": "user", "text": text.trim(), "images": images, "ts": i.ts })
+        }
+        (_, "thinking") if !i.text.trim().is_empty() => {
+            json!({ "k": "think", "text": clip(i.text.trim(), MAX_THINKING) })
+        }
+        (_, "tool") => Step::new(i, root).row(),
+        (_, "turn") => json!({
+            "k": "turn",
+            "ms": i.duration_ms,
+            "id": i.message_id,
+            "files": i.checkpoint,
+        }),
+        (_, "agent") => json!({ "k": "agent", "text": i.text }),
+        (_, "fact") => json!({ "k": "fact", "html": markdown::sanitize(&i.text), "ts": i.ts }),
+        (_, "compact") => json!({ "k": "note", "text": "Context summarized" }),
+        (_, "fallback") => json!({
+            "k": "note",
+            "text": format!("{} declined, {} continued", i.description, i.text),
+        }),
+        _ => return None,
+    })
+}
+
+/// The text without its `⟦attachment:id⟧` markers.
+fn without_markers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((head, tail)) = rest.split_once("⟦attachment:") {
+        out.push_str(head);
+        match tail.split_once('⟧') {
+            Some((_, after)) => rest = after,
+            None => return out,
+        }
+    }
+    out + rest
+}
+
+async fn step(s: &Services, args: &Args) -> Result<Value> {
+    let ws = args.str("workspace_id");
+    let (items, w) = tokio::try_join!(
+        transcript(s, ws, args.str("code")),
+        s.workspaces.get_workspace(ws),
+    )?;
+    let id = args.str("tool_id").to_owned();
+    blocking(move || {
+        (!id.is_empty())
+            .then(|| steps::find(&items, &id))
+            .flatten()
+            .map(|i| Step::new(i, &w.worktree_path).detail())
+    })
+    .await?
+    .ok_or_else(|| CallError::new(ErrorCode::Service, "this step is gone"))
+}
+
+/// The catalog's entry for `model`.
+async fn offered(s: &Services, machine: &str, model: &str) -> Result<ModelChoice> {
+    let groups = match machine {
+        "" => s.settings.list_model_catalog().await?,
+        key => s
+            .machines
+            .known(key)
+            .map(|k| k.models.clone())
+            .unwrap_or_default(),
+    };
+    groups
+        .into_iter()
+        .flat_map(|g| g.models)
+        .find(|m| m.model_ref == model)
+        .ok_or_else(|| bad("that machine does not offer this model"))
+}
+
+fn bad(e: &str) -> CallError {
+    CallError::new(ErrorCode::BadArgs, e)
+}
+
+/// `model`'s flags: what `chosen` has for it, its defaults for the rest, and `effort` if the
+/// catalog offers it.
+fn flags(model: &ModelChoice, chosen: &Flags, effort: &str) -> Result<Flags> {
+    let mut flags = Flags::new();
+    for d in &model.flags {
+        let kept = chosen
+            .get(&d.id)
+            .filter(|v| d.options.iter().any(|o| &o.value == *v));
+        let value = match kept {
+            Some(v) => v,
+            None => d.default_value(),
+        };
+        if !value.is_empty() {
+            flags.insert(d.id.clone(), value.to_owned());
+        }
+    }
+    if !effort.is_empty() {
+        let known = model.flags.iter().find(|d| d.id == EFFORT);
+        if !known.is_some_and(|d| d.options.iter().any(|o| o.value == effort)) {
+            return Err(bad("this model does not offer that effort"));
+        }
+        flags.insert(EFFORT.into(), effort.to_owned());
+    }
+    Ok(flags)
+}
+
+/// The prompt actions of a workspace's machine that Settings leaves on.
+async fn prompts(s: &Services, ws: &str) -> Result<Vec<PromptActionInfo>> {
+    let (settings, list) = match s.machines.place(ws) {
+        None => tokio::try_join!(s.settings.get_settings(), s.bundle.list_prompt_actions())?,
+        Some(key) => {
+            let known = s.machines.known(&key);
+            let known = known.ok_or_else(|| bad("that machine has not said what it offers yet"))?;
+            (known.settings.clone(), known.prompts.clone())
+        }
+    };
+    Ok(list
+        .into_iter()
+        .filter(|p| prompt_enabled(&settings, &p.id))
+        .collect())
+}
+
+/// The arg chips the desktop's `/` menu shows (`prompt_arg_specs`): the args' names, else "args".
+fn slots(p: &PromptActionInfo) -> Vec<&str> {
+    let named: Vec<&str> = p
+        .args
+        .iter()
+        .map(|a| a.name.as_str())
+        .filter(|n| !n.is_empty())
+        .collect();
+    match named.is_empty() && p.takes_args {
+        true => vec!["args"],
+        false => named,
+    }
+}
+
+/// The composer's `/` menu: prompt actions, then the skills a person may invoke.
+async fn commands(s: &Services, ws: &str) -> Result<Value> {
+    let w = s.workspaces.get_workspace(ws).await?;
+    let (prompts, skills) = tokio::try_join!(prompts(s, ws), async {
+        Ok(s.code.list_all_skills(&w.project_id, ws).await?)
+    })?;
+    Ok(json!({
+        "prompts": prompts.iter().map(|p| json!({
+            "slash": p.slash,
+            "name": p.name,
+            "description": p.description,
+            "complete": p.has_complete,
+            "workflow": p.mode == CHAT_MODE_LOOP,
+            // An action with a mode runs in the chat `route` picks, which may be another.
+            "routes": !p.mode.is_empty(),
+            "slots": slots(p),
+        })).collect::<Vec<_>>(),
+        "skills": skills.iter().filter(|k| k.user_invocable).map(|k| json!({
+            "name": k.name,
+            "description": k.description,
+            "scope": k.scope,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+/// What a prompt action's complete script suggests for the args typed after it.
+async fn complete(s: &Services, args: &Args) -> Result<Value> {
+    let ws = args.str("workspace_id");
+    let list = prompts(s, ws).await?;
+    let p = list
+        .iter()
+        .find(|p| p.slash == args.str("slash") && p.has_complete)
+        .ok_or_else(|| bad("no such prompt action completes its args"))?;
+    // simplify: the args complete as the first slot's value, as every shipped action has one
+    // slot; several would need the slot the caret is in (`prompt_args_query_at`).
+    let req = PromptCompleteRequestDto {
+        args: args.str("args").trim().to_owned(),
+        workspace_id: ws.to_owned(),
+        ..Default::default()
+    };
+    let res = s.bundle.run_prompt_complete(&p.id, &req).await?;
+    Ok(json!({
+        "hits": res.hits.unwrap_or_default().iter().take(MAX_HITS).map(|h| json!({
+            "insert": if h.insert.is_empty() { &h.label } else { &h.insert },
+            "label": h.label,
+            "detail": h.detail,
+            "badge": h.badge,
+            // Settings are out of a phone's reach, so such a hit only says what is missing.
+            "inert": !h.action.is_empty(),
+        })).collect::<Vec<_>>(),
+        "message": res.message,
+    }))
+}
+
+/// The chat a prompt action runs in, its mode, and whether the chat is new: as on the desktop, an
+/// idle chat in the action's mode (and group), else a new one. `None` keeps the chat it was typed
+/// in.
+async fn route(
+    s: &Services,
+    ws: &str,
+    code: &str,
+    text: &str,
+    tabs: &[WorkspaceChatTab],
+) -> Result<Option<(String, String, bool)>> {
+    let Some((slash, args)) = parse_committed_prompt_line(text) else {
+        return Ok(None);
+    };
+    let list = prompts(s, ws).await?;
+    // As in the engine, text after an action that takes no args is a plain message.
+    let Some(p) = list
+        .iter()
+        .find(|p| p.slash == slash && (args.is_empty() || p.takes_args || !p.args.is_empty()))
+    else {
+        return Ok(None);
+    };
+    if p.mode.is_empty() {
+        return Ok(None);
+    }
+    let agents = s.agents.list_loop_agents(ws).await?;
+    let group = p.tab_group.trim();
+    let pick = pick_prompt_tab(&PromptTabQuery {
+        tabs,
+        active_code: code,
+        mode: &p.mode,
+        group,
+        is_busy: &|c| busy(&agents, c),
+        tab_mode: &|t| normalize_chat_mode(&t.mode).to_owned(),
+        started: Some(&|t| chat_has_started(Some(&t.title), None)),
+        drafted: None,
+        // A chat that ran a workflow talks to its conductor, so it cannot start another.
+        conductor_locked: Some(&|c| tabs.iter().any(|t| t.code == c && t.loop_started)),
+    });
+    let opened = pick == PromptTabPick::Create;
+    let target = match pick {
+        PromptTabPick::Current => code.to_owned(),
+        PromptTabPick::Select(c) => c,
+        PromptTabPick::Create => s.workspaces.create_workspace_chat(ws).await?.code,
+    };
+    if !group.is_empty() {
+        s.workspaces
+            .remember_workspace_chat_prompt_group(ws, &target, group)
+            .await?;
+    }
+    Ok(Some((target, p.mode.clone(), opened)))
+}
+
+/// An image a user message carries, as a `data:` URL.
+async fn image(s: &Services, ws: &str, file: &str) -> Result<Value> {
+    // The asset fetch percent-decodes and splits on `?`, so only plain names make the URL.
+    let plain = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('.')
+            && s.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c))
+    };
+    if !plain(ws) || !plain(file) {
+        return Err(bad("no such image"));
+    }
+    let a = s
+        .assets
+        .fetch_asset(&format!("/workspaces/{ws}/attachments/{file}"))
+        .await
+        .map_err(|e| CallError::new(ErrorCode::Service, e.message))?;
+    if !a.content_type.starts_with("image/") {
+        return Err(bad("no such image"));
+    }
+    Ok(json!(format!(
+        "data:{};base64,{}",
+        a.content_type,
+        STANDARD.encode(&a.body)
+    )))
+}
+
+async fn send(s: &Services, args: &mut Args) -> Result<Value> {
+    let images: Vec<ChatAttachment> = args.take::<Option<_>>("images")?.unwrap_or_default();
+    let (ws, code, text) = (args.str("workspace_id"), args.str("code"), args.str("text"));
+    if text.trim().is_empty() && images.is_empty() {
+        return Err(CallError::new(ErrorCode::BadArgs, "the message is empty"));
+    }
+    let tabs = s.workspaces.list_workspace_chats(ws).await?;
+    // The engine sends what it does not know to the first chat, whose mode was not looked at.
+    if !tabs.iter().any(|t| t.code == code) {
+        return Err(CallError::new(ErrorCode::Service, "this chat is gone"));
+    }
+    let routed = route(s, ws, code, text, &tabs).await?;
+    let code = routed.as_ref().map_or(code, |r| r.0.as_str());
+    let here = code == args.str("code");
+    let chosen = s.workspaces.workspace_chat_selection(ws, code).await?;
+    let walks = code == "MA" || tabs.iter().any(|t| t.code == code && t.loop_started);
+    let (mode, model, effort) = match &routed {
+        // The phone's choices were for the chat it typed in.
+        Some((_, mode, _)) if !here => (mode.as_str(), "", ""),
+        Some((_, mode, _)) => (mode.as_str(), args.str("model"), args.str("effort")),
+        None => (args.str("mode"), args.str("model"), args.str("effort")),
+    };
+    let autopilot = mode == CHAT_MODE_LOOP;
+    if !mode.is_empty()
+        && !(routed.is_some() && autopilot)
+        && (walks || !(autopilot || MODES.contains(&mode)))
+    {
+        return Err(bad("a phone may not choose this mode here"));
+    }
+    let (workflow, policy) = (args.str("workflow"), args.str("policy"));
+    if here && !walks && (!workflow.is_empty() || !policy.is_empty()) {
+        let place = s.machines.place(ws).unwrap_or_default();
+        let (_, _, loops, policies) = offers(s, &place).await?;
+        if !workflow.is_empty() && !loops.iter().any(|l| l.id == workflow) {
+            return Err(bad("that machine does not offer this workflow"));
+        }
+        if !policy.is_empty() && !policies.iter().any(|p| p.id == policy) {
+            return Err(bad("that machine does not offer this policy"));
+        }
+        let tab = tabs.iter().find(|t| t.code == code);
+        let mine = |chosen: &str, own: Option<&String>| match chosen {
+            "" => own.cloned().unwrap_or_default(),
+            c => c.to_owned(),
+        };
+        s.workspaces
+            .remember_chat_loop_policy(
+                ws,
+                code,
+                &mine(workflow, tab.map(|t| &t.loop_id)),
+                &mine(policy, tab.map(|t| &t.policy_id)),
+            )
+            .await?;
+    }
+    let mut pick = (chosen.model.clone(), chosen.flags.clone());
+    if !model.is_empty() || !effort.is_empty() {
+        let place = s.machines.place(ws).unwrap_or_default();
+        let m = offered(
+            s,
+            &place,
+            if model.is_empty() {
+                &chosen.model
+            } else {
+                model
+            },
+        )
+        .await?;
+        pick = (m.model_ref.clone(), flags(&m, &chosen.flags, effort)?);
+    }
+    // A pair chat's session may not exist yet; only the selection creates it, as on the desktop.
+    match args.0.get("simplify").and_then(Value::as_bool) {
+        Some(on) if code == "MA" => {
+            s.workspaces
+                .remember_workspace_chat_simplify(ws, code, on)
+                .await?
+        }
+        Some(on) => {
+            // The engine drops a selection with no model and no mode; "" already means agent.
+            let mode = [mode, &chosen.mode, CHAT_MODE_AGENT]
+                .into_iter()
+                .find(|m| !m.is_empty())
+                .unwrap_or_default();
+            s.workspaces
+                .remember_workspace_chat_selection(ws, code, &pick.0, &pick.1, mode, Some(on))
+                .await?
+        }
+        None => {}
+    }
+    let opened = routed.as_ref().is_some_and(|r| r.2);
+    let (s2, ws2, code2, text2, mode2) = (
+        s.clone(),
+        ws.to_owned(),
+        code.to_owned(),
+        text.to_owned(),
+        mode.to_owned(),
+    );
+    // The note, and whether the chat it opened is gone again.
+    let sending = async move {
+        let (s, ws, code) = (&s2, ws2.as_str(), code2.as_str());
+        let reply = s
+            .workspaces
+            .send_workspace_message(
+                ws, code, &text2, &pick.0, &pick.1, &images, &mode2, "", false,
+            )
+            .await;
+        // The send ends with the turn, so a chat it opened that is still empty ran nothing: the
+        // desktop leaves no chat then, and neither does a phone.
+        let gone = opened
+            && (reply.is_err()
+                || s.workspaces
+                    .workspace_chat_items(ws, code)
+                    .await?
+                    .is_empty());
+        if gone {
+            s.workspaces.close_workspace_chat(ws, code).await?;
+        }
+        let reply = reply?;
+        let reply = reply.trim();
+        let note = if reply.is_empty() || reply == INJECTED {
+            Value::Null
+        } else {
+            said_elsewhere(s, ws, code, reply).await?
+        };
+        Ok::<_, CallError>((note, gone))
+    };
+    let answer = |(note, gone): (Value, bool)| match routed.is_some() && !gone {
+        true => json!({ "code": code, "note": note }),
+        false => note,
+    };
+    if here {
+        return Ok(answer(sending.await?));
+    }
+    // As the desktop switches to the chat an action runs in, the phone follows it there once its
+    // turn begins; an action that ends sooner (a script that failed or sent nothing) answers whole.
+    let before = s.workspaces.workspace_chat_items(ws, code).await?.len();
+    let mut task = tokio::spawn(sending);
+    let mut tick = tokio::time::interval(STARTED_POLL);
+    loop {
+        tokio::select! {
+            biased;
+            done = &mut task => {
+                let done = done.map_err(|e| CallError::new(ErrorCode::Service, e.to_string()))?;
+                return Ok(answer(done?));
+            }
+            _ = tick.tick() => {
+                if s.workspaces.workspace_chat_items(ws, code).await?.len() > before {
+                    return Ok(json!({ "code": code, "note": Value::Null }));
+                }
+            }
+        }
+    }
+}
+
+/// A reply that is not in the transcript is the engine saying why no turn ran.
+async fn said_elsewhere(s: &Services, ws: &str, code: &str, reply: &str) -> Result<Value> {
+    let items = s.workspaces.workspace_chat_items(ws, code).await?;
+    let said = items
+        .iter()
+        .rev()
+        .find(|i| i.role == "assistant" && i.kind == "text")
+        .is_some_and(|i| i.text.trim().ends_with(reply) || reply.ends_with(i.text.trim()));
+    Ok(if said {
+        Value::Null
+    } else {
+        json!(clip(reply, MAX_THINKING))
+    })
+}
+
+async fn create(s: &Services, args: &mut Args) -> Result<Value> {
+    let images: Vec<ChatAttachment> = args.take::<Option<_>>("images")?.unwrap_or_default();
+    let (mode, model, prompt) = (args.str("mode"), args.str("model"), args.str("prompt"));
+    let simplify = args.0.get("simplify").and_then(Value::as_bool);
+    if !MODES.contains(&mode) {
+        return Err(bad(
+            "a phone may create Agent, Ask, Plan and Review workspaces",
+        ));
+    }
+    if prompt.trim().is_empty() {
+        return Err(bad("the message is empty"));
+    }
+    // Without a choice, where the project's row is.
+    let project = args.str("project_id");
+    let chosen_place = args.0.get("machine").and_then(Value::as_str);
+    let place = match chosen_place {
+        Some(key) => key.to_owned(),
+        None => s.machines.place(project).unwrap_or_default(),
+    };
+    let profile = sandbox_of(&place).map(|(a, b)| (a.to_owned(), b.to_owned()));
+    let place = match profile {
+        // As the project's own machine has it.
+        Some(_) => s.machines.place(project).unwrap_or_default(),
+        None => place,
+    };
+    let mut chosen = Flags::new();
+    if !model.is_empty() {
+        let model = offered(s, &place, model).await?;
+        chosen = flags(&model, &Flags::new(), args.str("effort"))?;
+    }
+    if let Some((provider, profile)) = profile {
+        let start = SandboxStart {
+            provider,
+            profile,
+            start: WorkspaceStart {
+                project_id: project.to_owned(),
+                base_branch: args.str("base_branch").to_owned(),
+                mode: mode.to_owned(),
+                model: model.to_owned(),
+                flags: chosen,
+                simplify,
+                text: prompt.to_owned(),
+                attachments: images,
+                ..WorkspaceStart::default()
+            },
+            ..SandboxStart::default()
+        };
+        let id = s.manager.start_sandbox(&start).await?;
+        return Ok(json!({ "id": id, "code": "PA" }));
+    }
+    let mut project = project.to_owned();
+    if chosen_place.is_some()
+        && let Err(e) = s.at(&place, &project)
+    {
+        if e.kind != ErrorKind::NotThere {
+            return Err(e.into());
+        }
+        project = s.manager.ensure_project(&place, &project).await?;
+    }
+    let there = match chosen_place {
+        Some(_) => s.at(&place, &project)?,
+        None => s.clone(),
+    };
+    let w = there
+        .workspaces
+        .create_workspace(&project, "", args.str("base_branch"), mode, "", "", None)
+        .await?;
+    const CODE: &str = "PA";
+    // Lists to create PA, which the remember needs.
+    let _ = s.workspaces.list_workspace_chats(&w.id).await;
+    let _ = s
+        .workspaces
+        .remember_workspace_chat_selection(&w.id, CODE, model, &chosen, mode, simplify)
+        .await;
+    let _ = s
+        .workspaces
+        .apply_provisional_chat_titles(&w.id, CODE, prompt)
+        .await;
+    // simplify: a host restart during setup loses the message, as it does one the desktop holds.
+    let (s, id) = (s.clone(), w.id.clone());
+    let (mode, model, prompt) = (mode.to_owned(), model.to_owned(), prompt.to_owned());
+    tokio::spawn(async move {
+        if !tokio::time::timeout(SETUP_TIMEOUT, ready(&s, &id))
+            .await
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let sent = s
+            .workspaces
+            .send_workspace_message(
+                &id, CODE, &prompt, &model, &chosen, &images, &mode, "", false,
+            )
+            .await;
+        if let Err(e) = sent {
+            tracing::warn!("remote: the first message to {id}: {e}");
+        }
+    });
+    Ok(json!({ "id": w.id, "code": CODE }))
+}
+
+/// Waits for the worktree; false when there will be none.
+async fn ready(s: &Services, id: &str) -> bool {
+    let mut events = s.subscribe();
+    loop {
+        match s.workspaces.get_workspace(id).await {
+            Ok(w) if !setting_up(&w) => return !create_failed(&w),
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+        let changed = async {
+            while let Some(ev) = events.recv().await {
+                if matches!(&ev, AppEvent::WorkspaceUpdated(u) if u.workspace_id == id) {
+                    return;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(SETUP_POLL, changed).await;
+    }
+}
+
+fn pr_json(p: &Pr) -> Value {
+    json!({
+        "id": p.id,
+        "project": p.project_id,
+        "workspace": p.workspace_id,
+        "number": p.number,
+        "github": p.source == PrSource::GitHub,
+        // The one address the page opens elsewhere.
+        "url": (p.source == PrSource::GitHub && p.url.starts_with("https://")).then_some(&p.url),
+        "title": p.title,
+        "status": match lifecycle(p) {
+            "draft" => "Draft",
+            "queued" => "Queued",
+            _ => p.state.trim(),
+        },
+        "life": lifecycle(p),
+        "group": p.group,
+        "branch": p.branch,
+        "base": p.base,
+        "when": p.when,
+        "diff": p.diff,
+        "files": p.file_count,
+        "checks": checks(p),
+        "why": pr_attention_labels(p).join(" · "),
+        "author": p.author_login,
+    })
+}
+
+async fn prs(s: &Services) -> Result<Value> {
+    let (prs, projects) = tokio::try_join!(s.prs.list_prs(), s.projects.list_projects())?;
+    let names: BTreeMap<&str, &str> = projects
+        .iter()
+        .map(|p| (p.id.as_str(), p.name.as_str()))
+        .collect();
+    Ok(json!({
+        "projects": names,
+        "prs": prs.iter().map(pr_json).collect::<Vec<_>>(),
+    }))
+}
+
+async fn pr(s: &Services, id: &str) -> Result<Value> {
+    let p = s.prs.get_pr(id).await?;
+    blocking(move || pr_detail(&p)).await
+}
+
+fn check_json(kind: &str, c: &Check) -> Value {
+    json!({ "name": c.name, "detail": c.detail, "kind": kind })
+}
+
+fn pr_detail(p: &Pr) -> Value {
+    let mut out = pr_json(p);
+    out["summary"] = p
+        .summary
+        .iter()
+        .flatten()
+        .map(|para| {
+            let items: String = para.items.iter().map(|i| format!("<li>{i}</li>")).collect();
+            markdown::sanitize(&match items.as_str() {
+                "" => format!("<p>{}</p>", para.html),
+                items => format!("<ul>{items}</ul>"),
+            })
+        })
+        .collect::<Vec<_>>()
+        .into();
+    out["reviewers"] = pr_reviewers(p)
+        .iter()
+        .map(|r| {
+            let name = if r.login.is_empty() {
+                &r.name
+            } else {
+                &r.login
+            };
+            json!({ "name": name, "state": r.state, "label": review_state_label(&r.state) })
+        })
+        .collect();
+    let list = p.checks.as_deref().unwrap_or_default();
+    let g = group_checks(list);
+    out["checkTitle"] = json!(checks_heading(list, None));
+    out["checkList"] = [
+        ("fail", &g.fail),
+        ("pending", &g.pending),
+        ("pass", &g.pass),
+        ("skip", &g.skip),
+    ]
+    .into_iter()
+    .flat_map(|(kind, list)| list.iter().map(move |c| check_json(kind, c)))
+    .collect();
+    // simplify: Fix checks, Resolve conflicts and Update with base start agent work in the
+    // workspace; a phone asks for those in its chat.
+    let act = pr_merge_action(Some(p), false);
+    use MergeActionKind as K;
+    if !matches!(act.kind, K::Hidden | K::Checks | K::Resolve | K::UpdateBase) {
+        out["merge"] = json!({
+            "kind": act.kind.as_str(), "label": act.label, "why": act.title, "off": act.disabled,
+        });
+    }
+    out["approves"] = json!(p.can_approve_review());
+    out["pendingNotes"] = json!(p.pending_comments.len());
+    out["locked"] = json!(p.conversation_locked());
+    out["comments"] = p
+        .comments
+        .iter()
+        .flatten()
+        .filter(|c| c.kind != "hidden")
+        .map(|c| {
+            let html = if c.body_md.is_empty() {
+                markdown::sanitize(&c.body_html)
+            } else {
+                markdown::render(&c.body_md)
+            };
+            json!({ "author": c.author, "code": c.code, "avatar": c.avatar_css, "time": c.time, "verb": c.verb, "html": html })
+        })
+        .collect();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attachment_markers_are_removed() {
+        assert_eq!(without_markers("a ⟦attachment:1⟧b⟦attachment:2⟧"), "a b");
+        assert_eq!(without_markers("a ⟦attachment:1"), "a ");
+        assert_eq!(without_markers("⟦x⟧"), "⟦x⟧");
+    }
+
+    #[test]
+    fn engine_notices_are_not_user_messages() {
+        let item = |text: &str| ChatItem {
+            role: "user".into(),
+            kind: "text".into(),
+            text: text.into(),
+            ..Default::default()
+        };
+        let none = &mut std::iter::empty();
+        assert!(row(&item("\u{2064}"), "", none).is_none());
+        assert!(row(&item("\u{2060}"), "", none).is_none());
+        assert_eq!(
+            row(&item("\u{2064}Child finished"), "", none).unwrap()["k"],
+            "note"
+        );
+        assert_eq!(row(&item("hi"), "", none).unwrap()["k"], "user");
+    }
+
+    #[test]
+    fn a_workflow_chat_shows_its_specialists_and_milestones() {
+        let at = |role: &str, kind: &str, text: &str, ts| ChatItem {
+            role: role.into(),
+            kind: kind.into(),
+            text: text.into(),
+            ts,
+            ..Default::default()
+        };
+        let session = |code: &str, items| SessionView {
+            code: code.into(),
+            items: Some(items),
+            ..Default::default()
+        };
+        let fact = |chat: &str, text: &str, ts| FeedItem {
+            chat_code: chat.into(),
+            text: text.into(),
+            ts,
+            ..Default::default()
+        };
+        let merged = cockpit(
+            vec![at("user", "text", "Review & fix", 10)],
+            vec![
+                session(
+                    "CO",
+                    vec![
+                        at("user", "text", "fix", 30),
+                        at("assistant", "text", "fixed", 31),
+                    ],
+                ),
+                session(
+                    "RV",
+                    vec![
+                        at("user", "text", "review", 20),
+                        at("assistant", "tool", "", 21),
+                        at("assistant", "text", "found one", 22),
+                        at("assistant", "turn", "", 0),
+                    ],
+                ),
+            ],
+            vec![
+                fact("PA2", "Reviewing the diff (iteration 1).", 19),
+                fact("PA3", "Another chat's", 25),
+                fact("PA2", "Converged", 40),
+            ],
+            "PA2",
+        );
+        let got: Vec<_> = merged
+            .iter()
+            .map(|i| format!("{} {}", i.kind, i.text))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "text Review & fix",
+                "agent Reviewer",
+                "tool ",
+                "text found one",
+                "agent Coder",
+                "text fixed",
+                "fact Converged",
+            ]
+        );
+    }
+}

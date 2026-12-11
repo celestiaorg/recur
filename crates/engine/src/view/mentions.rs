@@ -174,9 +174,14 @@ pub fn ref_at_hits(text: &str) -> Vec<RefHit<'_>> {
         .collect()
 }
 
-/// The token inserted when the user picks a workspace or project.
+/// The token inserted when the user picks a workspace or project: its own machine's id, since
+/// the token is sent there.
 pub fn ref_mention_token(kind: RefKind, id: &str) -> String {
-    format!("@{}:{}", kind.keyword(), js::trim(id))
+    format!(
+        "@{}:{}",
+        kind.keyword(),
+        recur_domain::bare_id(js::trim(id))
+    )
 }
 
 /// `AT_NAME_RE` matches: a whitespace-bounded `@token`.
@@ -263,7 +268,7 @@ fn unique_tokens(found: Vec<Hit<'_>>, keyword: &str) -> Vec<String> {
 
 /// The token inserted when the user picks a terminal from the `@` menu.
 pub fn terminal_mention_token(id: &str) -> String {
-    let q = js::trim(id);
+    let q = recur_domain::bare_id(js::trim(id));
     if q.is_empty() {
         "@terminal".to_owned()
     } else {

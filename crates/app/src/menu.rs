@@ -36,6 +36,7 @@ gpui_kit::actions!(
         Save,
         OpenIn,
         CopyPath,
+        MoveTo,
         CloseTab,
         Find,
         FindNext,
@@ -116,6 +117,7 @@ pub fn menu_action_name(action: &dyn Action) -> Option<&'static str> {
         Save => "save",
         OpenIn => "open-in",
         CopyPath => "copy-path",
+        MoveTo => "move-to",
         CloseTab => "close-tab",
         Find => "find",
         FindNext => "find-next",
@@ -171,6 +173,7 @@ pub fn bind_menu_keys(cx: &mut App) {
         ("cmd-t", Box::new(NewTab)),
         ("cmd-s", Box::new(Save)),
         ("cmd-o", Box::new(OpenIn)),
+        ("cmd-shift-m", Box::new(MoveTo)),
         ("cmd-w", Box::new(CloseTab)),
         ("cmd-f", Box::new(Find)),
         ("cmd-g", Box::new(FindNext)),
@@ -466,6 +469,7 @@ pub fn app_menus(
     file.extend([
         contextual("Open In…", OpenIn, state.open_in),
         contextual("Copy Path", CopyPath, state.copy_path),
+        contextual("Move To…", MoveTo, state.move_to),
         MenuItem::separator(),
         // Contextual close: terminal / agent / file tab. ⌘W is the tab-close chord.
         contextual("Close Tab", CloseTab, state.close_tab),

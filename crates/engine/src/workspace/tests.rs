@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use recur_domain::{
-    Group, Pr, PrSource, Project, Session, WORKSPACE_SOLO, Workspace, WorkspaceState,
+    Group, Pr, PrSource, Project, Session, WORKSPACE_SOLO, Workspace, WorkspaceState, is_permanent,
+    readable_workspace_id,
 };
 use regex::Regex;
 use tokio_util::sync::CancellationToken;
@@ -105,16 +106,6 @@ fn alloc_kitchen_id_collision_suffix() {
 }
 
 #[test]
-fn compose_ids() {
-    assert_eq!(
-        compose_workspace_id("recur", "flaky-ramen"),
-        "recur.flaky-ramen"
-    );
-    assert_eq!(compose_workspace_id("", "flaky-ramen"), "flaky-ramen");
-    assert_eq!(compose_workspace_id("p", " "), "p");
-}
-
-#[test]
 fn default_branch_prefix_constants_match() {
     assert_eq!(
         recur_git::DEFAULT_BRANCH_PREFIX,
@@ -140,7 +131,8 @@ async fn new_workspace_id_uses_kitchen_names() {
     let t = TestEngine::new(None);
     let id = t.engine.new_workspace_id("demo", None).await;
     let re = Regex::new(r"^[a-z0-9-]+\.[a-z]+-[a-z]+(-\d+)?$").unwrap();
-    assert!(re.is_match(&id), "{id}");
+    assert!(is_permanent(&id), "{id}");
+    assert!(re.is_match(readable_workspace_id(&id)), "{id}");
     assert!(id.starts_with("demo."));
     assert!(!id.to_uppercase().starts_with("LOOP-"));
 }
@@ -164,10 +156,8 @@ async fn new_workspace_id_avoids_existing_and_deleting() {
     }
     t.engine.set_kitchen_words(&["bubbly"], &["pretzel"]);
     assert!(t.engine.reserve_deleting("p.bubbly-pretzel"));
-    assert_eq!(
-        t.engine.new_workspace_id("p", None).await,
-        "p.bubbly-pretzel-2"
-    );
+    let id = t.engine.new_workspace_id("p", None).await;
+    assert_eq!(readable_workspace_id(&id), "p.bubbly-pretzel-2");
 }
 
 #[tokio::test]
@@ -178,10 +168,8 @@ async fn new_workspace_id_skips_existing_recur_branch() {
     git(&repo.path, &["branch", "recur/bubbly-pretzel"]);
     let root = tempfile::tempdir().unwrap();
     let mgr = recur_git::Manager::new(&repo.path, &root.path().to_string_lossy());
-    assert_eq!(
-        t.engine.new_workspace_id("p", Some(&mgr)).await,
-        "p.bubbly-pretzel-2"
-    );
+    let id = t.engine.new_workspace_id("p", Some(&mgr)).await;
+    assert_eq!(readable_workspace_id(&id), "p.bubbly-pretzel-2");
 }
 
 #[tokio::test]
@@ -197,10 +185,8 @@ async fn new_workspace_id_skips_existing_unprefixed_branch() {
     let root = tempfile::tempdir().unwrap();
     let mgr =
         recur_git::Manager::new(&repo.path, &root.path().to_string_lossy()).with_branch_prefix("");
-    assert_eq!(
-        t.engine.new_workspace_id("p", Some(&mgr)).await,
-        "p.bubbly-pretzel-2"
-    );
+    let id = t.engine.new_workspace_id("p", Some(&mgr)).await;
+    assert_eq!(readable_workspace_id(&id), "p.bubbly-pretzel-2");
 }
 
 #[tokio::test]
@@ -274,7 +260,10 @@ async fn create_workspace_does_not_reuse_leftover_branch() {
         .create_workspace("p-leftover", "old work", "")
         .await
         .unwrap();
-    assert_eq!(first.id, "p-leftover.bubbly-pretzel");
+    assert_eq!(
+        readable_workspace_id(&first.id),
+        "p-leftover.bubbly-pretzel"
+    );
     std::fs::write(
         Path::new(&first.worktree_path).join("stale.txt"),
         "old work\n",
@@ -295,7 +284,8 @@ async fn create_workspace_does_not_reuse_leftover_branch() {
         .await
         .unwrap();
     assert_eq!(
-        second.id, "p-leftover.bubbly-pretzel-2",
+        readable_workspace_id(&second.id),
+        "p-leftover.bubbly-pretzel-2",
         "a leftover branch must not recycle the id"
     );
     assert_eq!(second.branch, "recur/bubbly-pretzel-2");
@@ -314,7 +304,7 @@ async fn create_workspace_nests_under_project() {
         .create_workspace("kitchen", "nested", "")
         .await
         .unwrap();
-    assert_eq!(ws.id, "kitchen.bubbly-pretzel");
+    assert_eq!(readable_workspace_id(&ws.id), "kitchen.bubbly-pretzel");
     let want = format!("{}/kitchen/bubbly-pretzel", t.engine.worktree_root());
     assert_eq!(ws.worktree_path, want);
     assert!(exists(&want));
@@ -331,7 +321,7 @@ async fn two_projects_share_kitchen_slug() {
     let a = t.engine.create_workspace("alpha", "one", "").await.unwrap();
     let b = t.engine.create_workspace("beta", "two", "").await.unwrap();
     assert_eq!(
-        (a.id.as_str(), b.id.as_str()),
+        (readable_workspace_id(&a.id), readable_workspace_id(&b.id)),
         ("alpha.bubbly-pretzel", "beta.bubbly-pretzel")
     );
     assert_eq!(a.branch, "recur/bubbly-pretzel");
@@ -358,8 +348,8 @@ async fn same_repo_projects_do_not_reuse_kitchen_slug() {
         .begin_create_workspace("beta", "two", "")
         .await
         .unwrap();
-    assert_eq!(a.id, "alpha.bubbly-pretzel");
-    assert_eq!(b.id, "beta.bubbly-pretzel-2");
+    assert_eq!(readable_workspace_id(&a.id), "alpha.bubbly-pretzel");
+    assert_eq!(readable_workspace_id(&b.id), "beta.bubbly-pretzel-2");
     assert_eq!(
         (a.branch.as_str(), b.branch.as_str()),
         ("recur/bubbly-pretzel", "recur/bubbly-pretzel-2")
@@ -391,9 +381,10 @@ async fn same_repo_symlink_paths_do_not_reuse_kitchen_slug() {
         .begin_create_workspace("beta", "two", "")
         .await
         .unwrap();
-    assert_eq!(a.id, "alpha.bubbly-pretzel");
+    assert_eq!(readable_workspace_id(&a.id), "alpha.bubbly-pretzel");
     assert_eq!(
-        b.id, "beta.bubbly-pretzel-2",
+        readable_workspace_id(&b.id),
+        "beta.bubbly-pretzel-2",
         "a symlink alias is the same repo"
     );
     wait_for(Duration::from_secs(5), "both allocate", || {
@@ -1045,7 +1036,10 @@ async fn create_failed_setup_deletes_empty_branch() {
             .is_err()
     );
     assert!(
-        t.store.workspace("p-setup-fail.bubbly-pretzel").is_none(),
+        t.store
+            .workspaces()
+            .iter()
+            .all(|w| readable_workspace_id(&w.id) != "p-setup-fail.bubbly-pretzel"),
         "rolled back"
     );
     assert!(
@@ -1058,7 +1052,7 @@ async fn create_failed_setup_deletes_empty_branch() {
         .create_workspace("p-setup-fail", "retry", "main")
         .await
         .unwrap();
-    assert_eq!(ws.id, "p-setup-fail.bubbly-pretzel");
+    assert_eq!(readable_workspace_id(&ws.id), "p-setup-fail.bubbly-pretzel");
     assert_eq!(ws.branch, "recur/bubbly-pretzel");
     t.close().await;
 }
@@ -1416,7 +1410,7 @@ async fn open_main_workspace_reuses_and_repairs() {
     let repo = init_repo();
     add_project(&t.store, &repo.path);
     let ws = t.engine.open_main_workspace("proj").await.unwrap();
-    assert!(ws.is_main);
+    assert!(ws.is_main && is_permanent(&ws.id), "{}", ws.id);
     assert_eq!(ws.branch, "main");
     assert_eq!(ws.base_branch, "");
     assert_eq!(
@@ -1756,4 +1750,93 @@ async fn sync_workspace_branch_on_main_checkout() {
     assert_eq!(t.engine.sync_workspace_branch(&ws.id).await, "feature");
     assert_eq!(t.store.workspace(&ws.id).unwrap().branch, "feature");
     assert_eq!(t.engine.sync_workspace_branch("missing").await, "");
+}
+
+fn opening(t: &TestEngine, proj: &str, text: &str) -> recur_domain::WorkspaceStart {
+    let id = recur_domain::new_workspace_id(proj, "warm-soup").unwrap();
+    assert!(t.store.workspace(&id).is_none());
+    recur_domain::WorkspaceStart {
+        id,
+        project_id: proj.to_owned(),
+        base_branch: "main".into(),
+        mode: "agent".into(),
+        model: "sonnet".into(),
+        text: text.into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_message_is_kept_before_anything_and_sent_once() {
+    let told = crate::turn::test_support::Capture::empty();
+    let t = TestEngine::new(Some(told.clone()));
+    let repo = init_repo();
+    let proj = add_project(&t.store, &repo.path);
+    let start = opening(&t, &proj, "do the work");
+    let ws = t.engine.begin_with_opening(&start).await.unwrap();
+    assert_eq!(ws.id, start.id);
+    assert_eq!(t.store.unsent_openings().unwrap(), [&*start.id]);
+    // Whoever did not hear the answer asks again.
+    t.engine.begin_with_opening(&start).await.unwrap();
+    wait_for(Duration::from_secs(20), "sent", || {
+        told.requests().len() == 1 && t.store.unsent_openings().unwrap().is_empty()
+    })
+    .await;
+    t.engine.begin_with_opening(&start).await.unwrap();
+    t.engine.shutdown().await;
+    let after = t.reopen(Some(told.clone()));
+    after.recover();
+    after.auto_resume().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(told.requests().len(), 1);
+    assert_eq!(t.store.workspaces().len(), 1);
+    after.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_message_outlives_the_process_that_was_to_send_it() {
+    let told = crate::turn::test_support::Capture::empty();
+    let t = TestEngine::new(Some(told.clone()));
+    let repo = init_repo();
+    let proj = add_project(&t.store, &repo.path);
+    let start = opening(&t, &proj, "after a crash");
+    // What `begin_with_opening` writes, and then the process ends.
+    let mut row = t.engine.creating_row(&proj, "", "main").await.unwrap();
+    row.id.clone_from(&start.id);
+    row.branch = "recur/warm-soup".into();
+    t.store.add_workspace(row).unwrap();
+    t.store.keep_opening(&start).unwrap();
+    t.engine.shutdown().await;
+    let after = t.reopen(Some(told.clone()));
+    after.recover();
+    after.auto_resume().await;
+    wait_for(Duration::from_secs(20), "sent", || {
+        told.requests().len() == 1
+    })
+    .await;
+    assert!(told.requests()[0].prompt.contains("after a crash"));
+    after.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_id_that_is_no_name_of_a_folder_is_refused() {
+    let t = TestEngine::new(None);
+    let repo = init_repo();
+    let proj = add_project(&t.store, &repo.path);
+    for id in [
+        "",
+        "app.x",
+        "../../x_12345678",
+        ".a_12345678",
+        "app/x.y_12345678",
+    ] {
+        let start = recur_domain::WorkspaceStart {
+            id: id.into(),
+            project_id: proj.clone(),
+            ..Default::default()
+        };
+        assert!(t.engine.begin_with_opening(&start).await.is_err(), "{id}");
+    }
+    assert!(t.store.workspaces().is_empty());
+    t.close().await;
 }

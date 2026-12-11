@@ -184,7 +184,7 @@ impl PrDetail {
         let primary_disabled = match &which {
             Compose::Desc => saving,
             _ => empty || saving,
-        };
+        } || self.offline(cx);
         let lh = recur_ui::style::button_label("x", 11., 400.)
             .measure(None, window)
             .2
@@ -1628,7 +1628,7 @@ impl PrDetail {
         let t = Theme::of(cx).tokens;
         let area = self.composer.area.clone();
         let empty = area.read(cx).value().trim().is_empty();
-        let disabled = empty || !self.saving.is_empty();
+        let disabled = empty || !self.saving.is_empty() || self.offline(cx);
         let input = div()
             .id("composer-input")
             .debug_selector(|| "composer-textarea".into())

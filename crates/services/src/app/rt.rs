@@ -28,7 +28,39 @@ macro_rules! rt_ctx {
     }};
 }
 
-pub(crate) use {rt, rt_ctx};
+/// [`rt!`] for a method that changes workspace `$id`: refused unless this machine owns it, and a
+/// move waits for it.
+macro_rules! own {
+    ($self:ident[$id:ident], $($a:ident),* => |$s:ident| $body:expr) => {
+        rt!($self, $($a),* => |$s| {
+            let _change = $s.engine.edit(&$id).map_err(err)?;
+            $body
+        })
+    };
+}
+
+/// [`own!`] for cancellable methods.
+macro_rules! own_ctx {
+    ($self:ident[$id:ident], $($a:ident),* => |$s:ident, $c:ident| $body:expr) => {
+        rt_ctx!($self, $($a),* => |$s, $c| {
+            let _change = $s.engine.edit(&$id).map_err(err)?;
+            $body
+        })
+    };
+}
+
+/// [`own!`] for the workspace of pull request `$pr`.
+macro_rules! own_pr {
+    ($self:ident[$pr:ident], $($a:ident),* => |$s:ident| $body:expr) => {
+        rt!($self, $($a),* => |$s| {
+            let id = $s.store().pr(&$pr).map(|p| p.workspace_id).unwrap_or_default();
+            let _change = $s.engine.edit(&id).map_err(err)?;
+            $body
+        })
+    };
+}
+
+pub(crate) use {own, own_ctx, own_pr, rt, rt_ctx};
 
 fn join_error(e: tokio::task::JoinError) -> Error {
     if e.is_panic() {

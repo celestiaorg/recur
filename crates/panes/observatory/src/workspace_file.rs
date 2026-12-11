@@ -16,12 +16,16 @@ pub use recur_content::images::workspace_file_url;
 
 pub const EXTERNAL_FILE_PATH: &str = "/external-file";
 
-/// `externalFileURL`: an absolute-path file outside the worktree.
-pub fn external_file_url(abs_path: &str, mtime: i64) -> String {
+/// `externalFileURL`: an absolute-path file outside the worktree, on `machine` when that is not
+/// this one.
+pub fn external_file_url(machine: Option<&str>, abs_path: &str, mtime: i64) -> String {
     let t = mtime.to_string();
     let mut pairs = vec![("path", abs_path)];
     if mtime != 0 {
         pairs.push(("t", &t));
+    }
+    if let Some(machine) = machine {
+        pairs.push(("machine", machine));
     }
     format!("{EXTERNAL_FILE_PATH}?{}", query(&pairs))
 }
@@ -81,9 +85,10 @@ pub async fn fetch_bytes(services: &Services, url: &str) -> Result<(String, Vec<
 /// `readExternalEditorFile`: an absolute-path file as a read-only editor file.
 pub async fn read_external_editor_file(
     services: &Services,
+    workspace_id: &str,
     path: &str,
 ) -> Result<FileContent, String> {
-    let url = external_file_url(path, 0);
+    let url = external_file_url(services.machines.place(workspace_id).as_deref(), path, 0);
     let asset = services.assets.fetch_asset(&url).await.map_err(|e| {
         let msg = e.message.trim().to_string();
         if msg.is_empty() {
@@ -147,7 +152,7 @@ mod tests {
     #[test]
     fn external_file_url_encodes_the_absolute_path() {
         assert_eq!(
-            external_file_url("/Users/josh/Downloads/export-111.csv", 0),
+            external_file_url(None, "/Users/josh/Downloads/export-111.csv", 0),
             "/external-file?path=%2FUsers%2Fjosh%2FDownloads%2Fexport-111.csv"
         );
     }

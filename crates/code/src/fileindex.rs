@@ -437,7 +437,7 @@ struct HubState {
     data_dir: String,
     max_bytes: i64,
     /// The watched workspace; never evicted.
-    pinned_id: String,
+    pinned: Vec<String>,
     exclude: Vec<String>,
     exclude_set: ExcludeSet,
     /// Negated exclude patterns for `rg --glob`.
@@ -471,7 +471,7 @@ impl IndexHub {
                 rg_path: String::new(),
                 data_dir: data_dir.to_string(),
                 max_bytes: DEFAULT_MAX_INDEX_BYTES,
-                pinned_id: String::new(),
+                pinned: Vec::new(),
                 exclude: Vec::new(),
                 exclude_set: ExcludeSet::default(),
                 rg_globs: Vec::new(),
@@ -519,14 +519,12 @@ impl IndexHub {
         self.0.st.lock().rg_path = p.to_string();
     }
 
-    /// Marks the watched workspace (`""` clears); pinned indexes are never
-    /// evicted to make room for colder trees.
-    pub fn set_pinned(&self, workspace_id: &str) {
+    /// Marks the watched workspaces; pinned indexes are never evicted to make
+    /// room for colder trees.
+    pub fn set_pinned(&self, workspace_ids: &[String]) {
         let mut st = self.0.st.lock();
-        st.pinned_id = workspace_id.to_string();
-        if !workspace_id.is_empty()
-            && let Some(idx) = st.indexes.get(workspace_id)
-        {
+        st.pinned = workspace_ids.to_vec();
+        for idx in workspace_ids.iter().filter_map(|id| st.indexes.get(id)) {
             idx.st.write().last_used = Instant::now();
         }
         evict_locked(&mut st);
@@ -868,7 +866,7 @@ fn evict_locked(st: &mut HubState) {
         let victim = st
             .indexes
             .iter()
-            .filter(|(id, _)| **id != st.pinned_id)
+            .filter(|(id, _)| !st.pinned.contains(id))
             .min_by_key(|(_, idx)| idx.st.read().last_used)
             .map(|(id, _)| id.clone());
         let Some(victim) = victim else {

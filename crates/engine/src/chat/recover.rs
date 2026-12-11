@@ -41,45 +41,54 @@ impl Engine {
     /// closes leftover streaming rows, and queues PA*/MA chats for
     /// AutoResume. Call from Recover at startup, while nothing is live.
     pub(crate) fn recover_interrupted_chats(&self) {
-        let mut queued = Vec::new();
-        for ws in self.store.workspaces() {
-            if ws.archived {
-                continue;
-            }
-            for a in self.store.agents(&ws.id) {
-                if !is_live_agent_status(&a.status) {
-                    continue;
-                }
-                if self.live_chat_turn(&ws.id, &a.code).is_some() {
-                    continue;
-                }
-                if self.loop_key_running(&ws.id) && !is_chat_attention_code(&a.code) {
-                    continue;
-                }
-                let done = self.chat_reply_completed(&ws.id, &a.code);
-                let resume = !done && self.should_auto_resume_chat(&ws, &a);
-                let note = if is_chat_attention_code(&a.code) && !done {
-                    CHAT_INTERRUPTED_REPLY
-                } else {
-                    ""
-                };
-                self.heal_interrupted_chat(&ws.id, &a.code, note);
-                if resume {
-                    queued.push(InterruptedChat {
-                        workspace_id: ws.id.clone(),
-                        code: a.code.clone(),
-                    });
-                }
-            }
-            if ws.scheduled_prompt_pending {
-                self.store
-                    .update_workspace(&ws.id, |w| w.scheduled_prompt_pending = false);
-            }
-        }
+        let queued: Vec<InterruptedChat> = self
+            .store
+            .workspaces()
+            .iter()
+            .flat_map(|ws| self.recover_chats_of(ws))
+            .collect();
         *self.interrupted_chats.lock() = queued;
         for sess in self.store.streaming_app_sessions().unwrap_or_default() {
             let _ = self.store.set_session_status(&sess.id, "idle");
         }
+    }
+
+    /// The same for one workspace.
+    pub(crate) fn recover_chats_of(&self, ws: &Workspace) -> Vec<InterruptedChat> {
+        let mut queued = Vec::new();
+        if ws.archived || ws.released.is_some() {
+            return queued;
+        }
+        for a in self.store.agents(&ws.id) {
+            if !is_live_agent_status(&a.status) {
+                continue;
+            }
+            if self.live_chat_turn(&ws.id, &a.code).is_some() {
+                continue;
+            }
+            if self.loop_key_running(&ws.id) && !is_chat_attention_code(&a.code) {
+                continue;
+            }
+            let done = self.chat_reply_completed(&ws.id, &a.code);
+            let resume = !done && self.should_auto_resume_chat(ws, &a);
+            let note = if is_chat_attention_code(&a.code) && !done {
+                CHAT_INTERRUPTED_REPLY
+            } else {
+                ""
+            };
+            self.heal_interrupted_chat(&ws.id, &a.code, note);
+            if resume {
+                queued.push(InterruptedChat {
+                    workspace_id: ws.id.clone(),
+                    code: a.code.clone(),
+                });
+            }
+        }
+        if ws.scheduled_prompt_pending {
+            self.store
+                .update_workspace(&ws.id, |w| w.scheduled_prompt_pending = false);
+        }
+        queued
     }
 
     /// A human-facing tab that was mid-turn (PA* working, MA directing)

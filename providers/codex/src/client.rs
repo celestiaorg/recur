@@ -37,10 +37,15 @@ impl Client {
         &self.conn
     }
 
-    pub async fn account_read(&self, ctx: &Ctx) -> Result<AccountReadResult, RpcError> {
+    /// The account; `refresh` has app-server refresh the login first.
+    pub async fn account_read(
+        &self,
+        ctx: &Ctx,
+        refresh: bool,
+    ) -> Result<AccountReadResult, RpcError> {
         ctx.run(
             self.conn
-                .call("account/read", &json!({"refreshToken": false})),
+                .call("account/read", &json!({"refreshToken": refresh})),
         )
         .await
     }

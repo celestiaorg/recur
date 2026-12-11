@@ -23,6 +23,7 @@ use crate::chat::switch_mode::{
     is_mode_switch_resume_dead_end, switch_mode_allowed,
 };
 use crate::chatlife::ChatTurn;
+use crate::clients::ClientId;
 use crate::turn::transcript::is_mode_switch_continue_display;
 
 #[test]
@@ -361,8 +362,8 @@ async fn a_model_that_stops_before_the_park_still_remounts() {
 async fn a_dead_end_flags_the_tab_unseen_when_unfocused() {
     let (fx, ws) = sent(CHAT_MODE_AGENT).await;
     let eng = fx.eng();
-    eng.set_workspace_chat_focus(&ws, "PA");
-    eng.set_app_focused(false);
+    eng.set_workspace_chat_focus(ClientId::IN_PROCESS, &ws, "PA");
+    eng.set_app_focused(ClientId::IN_PROCESS, false);
     eng.persist_chat_failure(
         &ws,
         "PA",
@@ -386,11 +387,15 @@ async fn the_last_unseen_event_matches_the_store() {
     let ws = fx.workspace("unseen-race").await;
     fx.eng().list_workspace_chats(&ws.id);
     for i in 0..50 {
-        fx.eng().set_workspace_chat_focus("", "");
+        fx.eng()
+            .set_workspace_chat_focus(ClientId::IN_PROCESS, "", "");
         let (e1, e2) = (Arc::clone(fx.eng()), Arc::clone(fx.eng()));
         let (w1, w2) = (ws.id.clone(), ws.id.clone());
         let a = tokio::spawn(async move { e1.flag_chat_unseen(&w1, "PA", false) });
-        let b = tokio::spawn(async move { e2.set_workspace_chat_focus(&w2, "PA") });
+        let b =
+            tokio::spawn(
+                async move { e2.set_workspace_chat_focus(ClientId::IN_PROCESS, &w2, "PA") },
+            );
         a.await.unwrap();
         b.await.unwrap();
         assert!(!fx.te.store.agent(&ws.id, "PA").unwrap().unseen, "iter {i}");
@@ -410,7 +415,8 @@ async fn a_focus_recheck_publishes_the_clear() {
     fx.eng().list_workspace_chats(&ws.id);
     let row = chat_inbox_id(&ws.id, "PA");
     for i in 0..50 {
-        fx.eng().set_workspace_chat_focus("", "");
+        fx.eng()
+            .set_workspace_chat_focus(ClientId::IN_PROCESS, "", "");
         fx.eng().flag_chat_unseen(&ws.id, "PA", false);
         assert!(fx.te.store.agent(&ws.id, "PA").unwrap().unseen);
         assert!(inbox_has(&fx.te, &row));
@@ -419,7 +425,10 @@ async fn a_focus_recheck_publishes_the_clear() {
         let (e1, e2) = (Arc::clone(fx.eng()), Arc::clone(fx.eng()));
         let (w1, w2) = (ws.id.clone(), ws.id.clone());
         let a = tokio::spawn(async move { e1.flag_chat_unseen(&w1, "PA", true) });
-        let b = tokio::spawn(async move { e2.set_workspace_chat_focus(&w2, "PA") });
+        let b =
+            tokio::spawn(
+                async move { e2.set_workspace_chat_focus(ClientId::IN_PROCESS, &w2, "PA") },
+            );
         a.await.unwrap();
         b.await.unwrap();
         assert!(!fx.te.store.agent(&ws.id, "PA").unwrap().unseen, "iter {i}");
@@ -767,4 +776,79 @@ fn every_chat_mode_can_ask_permission() {
             "{mode}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn approving_a_plan_moves_its_chat_to_agent_and_starts_it() {
+    use recur_agent_tools::{Host, PlanSubmission};
+    let runner = capture("go", "ok");
+    let fx = Fx::new(Some(runner.provider()));
+    let ws = fx.workspace("go").await;
+    fx.send_mode(&ws.id, "PA", "plan it", "sonnet", CHAT_MODE_PLAN)
+        .await;
+    let h = crate::host::EngineHost::new(Arc::downgrade(fx.eng()));
+    h.submit_plan(
+        &ws.id,
+        "PA",
+        PlanSubmission {
+            summary: "Add the toggle".into(),
+            body: "Edit settings.rs.".into(),
+            steps: vec!["Add the toggle".into()],
+            ..PlanSubmission::default()
+        },
+    )
+    .await;
+    assert_eq!(fx.eng().approve_plan(&ws.id), "Plan approved.");
+    assert!(
+        eventually(Duration::from_secs(5), || runner.specs.lock().len() == 2).await,
+        "approve starts a turn"
+    );
+    let go = runner.specs.lock()[1].clone();
+    assert!(go.prompt.contains("approved the plan"), "{}", go.prompt);
+    assert!(go.prompt.contains("Edit settings.rs."), "{}", go.prompt);
+    assert!(has_tool(&go, "Edit"), "the go turn runs in Agent mode");
+    assert_eq!(
+        fx.eng().workspace_chat_selection(&ws.id, "PA").2,
+        CHAT_MODE_AGENT
+    );
+    fx.te.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn approving_mid_plan_turn_waits_for_it_then_starts_agent() {
+    use recur_agent_tools::{Host, PlanSubmission};
+    let r = HoldInject::new();
+    let fx = Fx::new(Some(r.provider()));
+    let ws = fx.workspace("go-live").await;
+    let first = spawn_send(&fx, &ws.id, "plan it", CHAT_MODE_PLAN);
+    within_hang(&r.started, "plan turn starts").await;
+    let h = crate::host::EngineHost::new(Arc::downgrade(fx.eng()));
+    h.submit_plan(
+        &ws.id,
+        "PA",
+        PlanSubmission {
+            summary: "Add the toggle".into(),
+            body: "Edit settings.rs.".into(),
+            steps: vec!["Add the toggle".into()],
+            ..PlanSubmission::default()
+        },
+    )
+    .await;
+    assert_eq!(fx.eng().approve_plan(&ws.id), "Plan approved.");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        r.injected.lock().is_empty(),
+        "the go must not steer the Plan turn"
+    );
+    assert_eq!(r.runs(), 1);
+    r.release.cancel();
+    join_hang(first, "plan turn").await;
+    assert!(
+        eventually(Duration::from_secs(5), || r.runs() == 2).await,
+        "approve starts a turn once the Plan turn ends"
+    );
+    let go = r.last_spec().unwrap();
+    assert!(go.prompt.contains("approved the plan"), "{}", go.prompt);
+    assert!(has_tool(&go, "Edit"), "the go turn runs in Agent mode");
+    fx.te.close().await;
 }

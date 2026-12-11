@@ -1,0 +1,396 @@
+# Which devices may call each service method: `phone` (phones and desktops), `desktop`, or
+# `none` (no remote device). Then how the desktop's router sends it, unless the ids in its
+# arguments say: `local` (this machine), `by:<args>` (ids inside struct arguments), `here` (acts
+# on this machine's desktop: refused for another machine's ids) or `custom` (src/router/custom.rs:
+# merged lists, focus). build.rs fails when a method has neither, or a line matches none.
+# The phone lines are what the phone page calls and no more; its `phone.*` calls are in
+# src/server/phone.rs.
+
+agents.get_agent_trace desktop
+agents.list_loop_agents desktop
+artifacts.delete_artifact desktop
+artifacts.list_artifacts desktop
+artifacts.present_artifact desktop
+artifacts.rename_artifact desktop
+artifacts.reveal_artifact desktop here
+assets.fetch_asset desktop custom
+briefing.app_chat_items desktop
+briefing.app_chat_selection desktop
+briefing.cancel_app_message desktop
+briefing.close_app_chat desktop custom
+briefing.get_briefing desktop custom
+briefing.list_app_chats desktop custom
+briefing.mark_app_chat_seen desktop
+briefing.mark_workspace_viewed phone
+briefing.mark_workspace_unread phone
+briefing.new_app_chat desktop local
+briefing.remember_app_chat_selection desktop
+briefing.send_app_message desktop custom
+briefing.set_app_chat_focus desktop custom
+briefing.message_workspace desktop
+briefing.workspace_overview desktop
+briefing.workspace_changes desktop
+briefing.stop_workspace phone
+bundle.compiled_complete_module desktop local
+bundle.compiled_module desktop local
+bundle.compiled_prompt_module desktop local
+bundle.expand_goal desktop local
+bundle.invalidate_catalog desktop local
+bundle.list_bundle_settings desktop local
+bundle.list_commands desktop local
+bundle.list_grammars desktop local
+bundle.list_loops desktop local
+bundle.list_policies desktop local
+bundle.list_prompt_actions desktop local
+bundle.list_roles desktop local
+bundle.list_skipped_bundles desktop local
+bundle.list_snippets desktop local
+bundle.list_symbols desktop local
+bundle.list_terminal_themes desktop local
+bundle.list_themes desktop local
+bundle.read_grammar desktop local
+bundle.read_theme desktop local
+bundle.run_command desktop local
+bundle.run_prompt_action desktop by:rc.workspace_id,rc.project_id
+bundle.run_prompt_complete desktop by:req.workspace_id
+bundle.search_palette desktop local
+code.abs_path desktop
+code.bridge_bench_done none local
+code.bridge_bench_enabled none local
+code.bridge_echo none local
+code.bridge_ping none local
+code.commit desktop
+code.commit_diff desktop
+code.commit_staged desktop
+code.copy desktop
+code.create_file desktop
+code.delete desktop
+code.diff_stats desktop
+code.diff_vs_base desktop
+code.diff_working desktop
+code.discard_all desktop
+code.discard_file desktop
+code.file_at_base desktop
+code.file_at_head desktop
+code.file_diff desktop
+code.find_defs desktop
+code.find_refs desktop
+code.generate_commit_message desktop
+code.git_status desktop
+code.list_all_skills desktop
+code.list_changed_files desktop
+code.list_commits desktop
+code.list_files desktop
+code.list_skills desktop
+code.list_tree desktop
+code.list_trees desktop
+code.mkdir desktop
+code.open_in_editor desktop here
+code.outline desktop
+code.read_file desktop
+code.refresh_file_index desktop
+code.rename desktop
+code.replace_in_files desktop
+code.reveal_in_finder desktop here
+code.search desktop
+code.search_advanced desktop
+code.search_files desktop
+code.set_file_index_exclude desktop local
+code.stage desktop
+code.staged_files desktop
+code.unstaged_files desktop
+code.unstage desktop
+code.working_status desktop
+code.write_file desktop
+editor_session.clear_editor_session desktop
+editor_session.get_editor_session desktop
+editor_session.update_editor_session desktop
+escalation.answer_escalation phone
+escalation.get_escalation desktop
+inbox.get_inbox desktop custom
+inbox.mark_all_inbox_read phone custom
+inbox.mark_inbox_read phone
+insights.insights desktop custom
+lsp.close_lsp desktop
+lsp.close_workspace_lsp desktop
+lsp.ensure_lsp desktop
+lsp.list_language_servers desktop local
+lsp.write_lsp desktop
+maestro.cancel_maestro_message desktop
+maestro.get_maestro_chat desktop
+maestro.send_maestro_message desktop
+manager.add_machine desktop custom
+manager.cancel_host_job desktop custom
+manager.cancel_move desktop custom
+manager.cancel_project_setup none custom
+manager.check_sandbox_provider desktop custom
+manager.copy_missing_files desktop custom
+manager.delete_prepared_sandbox desktop custom
+manager.delete_sandbox_orphan desktop custom
+manager.delete_sandbox_profile desktop custom
+manager.delete_sandbox_provider desktop custom
+manager.docker_contexts desktop custom
+manager.delete_saves desktop custom
+manager.ensure_project none custom
+manager.forget_machine desktop custom
+manager.host_jobs desktop custom
+manager.install_host desktop custom
+manager.list_conflicts desktop custom
+manager.list_moves desktop custom
+manager.list_project_setups none custom
+manager.move_workspace desktop custom
+manager.plan_firecrab desktop custom
+manager.plan_host desktop custom
+manager.plan_incus desktop custom
+manager.plan_uninstall desktop custom
+manager.prepare_sandbox desktop custom
+manager.probe_sandbox_provider desktop custom
+manager.recover_workspace desktop custom
+manager.remove_incus desktop custom
+manager.rename_machine desktop custom
+manager.resolve_conflict desktop custom
+manager.retry_machine desktop custom
+manager.sandbox_action desktop custom
+manager.sandbox_settings desktop custom
+manager.save_sandbox_profile desktop custom
+manager.save_sandbox_provider desktop custom
+manager.save_status desktop custom
+manager.saves_overview desktop custom
+manager.set_sandbox_limits desktop custom
+manager.set_up_firecrab desktop custom
+manager.set_up_incus desktop custom
+manager.set_saving desktop custom
+manager.start_sandbox desktop custom
+manager.try_sandbox_provider desktop custom
+manager.uninstall_host desktop custom
+observatory.add_finding_note desktop
+observatory.create_finding desktop
+observatory.delete_finding_note desktop
+observatory.list_findings desktop
+observatory.set_finding_status desktop
+permissions.answer_permission phone
+permissions.list_pending_permissions desktop custom
+policy.get_policy desktop local
+policy.set_policy desktop local
+projects.put_branch desktop
+projects.bundle_branch desktop
+projects.branch_tip desktop
+projects.fetch_branch_tip desktop
+projects.add_project desktop by:p.id,p.group_id
+projects.add_project_group desktop by:g.id
+projects.bundle_project desktop
+projects.cancel_project_install desktop local
+projects.clone_repository desktop local
+projects.copy_files_into desktop
+projects.delete_project desktop
+projects.delete_project_group desktop
+projects.delete_scheduled_prompt desktop
+projects.export_project desktop
+projects.get_project desktop
+projects.import_conductor desktop local
+projects.install_project desktop local
+projects.list_branches phone
+projects.list_branches_for_path desktop local
+projects.list_copied_files desktop
+projects.list_directories desktop local
+projects.list_project_groups desktop custom
+projects.list_projects desktop custom
+projects.list_scheduled_prompts desktop custom
+projects.missing_copied_files desktop
+projects.pause_scheduled_prompt desktop
+projects.preview_copy_files desktop
+projects.preview_scheduled_prompt desktop by:p.id,p.project_id
+projects.put_copied_file desktop
+projects.put_project_bundle desktop local
+projects.read_copied_file desktop
+projects.read_project_bundle desktop local
+projects.reorder_project_groups desktop custom
+projects.reorder_projects desktop custom
+projects.run_scheduled_prompt_now desktop
+projects.save_scheduled_prompt desktop by:p.id,p.project_id
+projects.set_project_group desktop custom
+projects.suggest_base_branch desktop local
+projects.update_project_group desktop by:g.id
+projects.update_project_run_config desktop custom
+prs.add_pr_comment phone
+prs.close_pr desktop
+prs.create_workspace_from_pr desktop
+prs.delete_pr_comment desktop
+prs.ensure_pr_chat_host desktop
+prs.get_commit_diff desktop custom
+prs.get_pr desktop custom
+prs.get_pr_commits desktop custom
+prs.get_pr_files desktop custom
+prs.list_pr_findings desktop
+prs.list_prs desktop custom
+prs.merge_pr phone
+prs.open_branch_pr desktop
+prs.ready_pr phone
+prs.reply_pr_comment desktop
+prs.search_pr_mentionable_users desktop
+prs.send_back_to_loop desktop
+prs.set_pr_draft desktop
+prs.set_pr_thread_resolved desktop
+prs.submit_review phone
+prs.sync_github_prs desktop custom
+prs.toggle_pr_comment_reaction desktop
+prs.update_pr_comment desktop
+prs.update_pr_details desktop
+prs.update_with_base desktop
+questions.answer_question phone
+questions.list_pending_questions desktop custom
+saves.activity desktop local
+saves.activate desktop by:release.workspace_id
+saves.begin_import desktop
+saves.discard_copy desktop
+saves.drop_import desktop
+saves.list_imports desktop local
+saves.list_save_marks desktop local
+saves.make_permanent desktop
+saves.prepare_import desktop
+saves.put_save_part desktop
+saves.quiesce desktop
+saves.read_save_part desktop
+saves.release desktop
+saves.supersede desktop
+saves.take_save desktop
+saves.unquiesce desktop
+settings.cancel_chat_gpt_login desktop local
+settings.cancel_codex_login desktop local
+settings.cancel_cursor_usage_connect desktop local
+settings.clear_all_data none local
+settings.compatible_flag_preset desktop local
+settings.connect_cursor_usage desktop local
+settings.detect_agent desktop local
+settings.disconnect_chat_gpt desktop local
+settings.disconnect_cursor_usage desktop local
+settings.get_chat_gpt_status desktop local
+settings.get_claude_status desktop local
+settings.get_acp_status desktop local
+settings.get_codex_status desktop local
+settings.get_cursor_status desktop local
+settings.get_instance_label desktop local
+settings.get_provider_usage desktop local
+settings.get_resource desktop custom
+settings.get_settings desktop local
+settings.github_login desktop local
+settings.install_cursor_bridge desktop local
+settings.list_assigned_issues desktop local
+settings.list_model_catalog desktop local
+settings.list_monospace_fonts desktop local
+settings.logs_path desktop local
+settings.open_linear_in_app desktop local
+settings.refresh_chat_gpt_models desktop local
+settings.refresh_provider_usage desktop local
+settings.reveal_logs desktop local
+settings.set_settings desktop local
+settings.start_chat_gpt_login desktop local
+settings.start_codex_login desktop local
+settings.test_codex_key desktop local
+settings.test_compatible_provider desktop local
+settings.test_cursor_key desktop local
+settings.wait_chat_gpt_login desktop local
+settings.wait_codex_login desktop local
+shell.flush none local
+shell.get_expanded_schedules none local
+shell.get_insights_period none local
+shell.get_issues_view none local
+shell.get_forwarded_projects none local
+shell.get_runs_on none local
+shell.get_shell_state none local
+shell.get_ui_zoom none local
+shell.set_expanded_schedules none local
+shell.set_insights_period none local
+shell.set_issues_view none local
+shell.set_forwarded_project none local
+shell.set_runs_on none local
+shell.set_shell_state none local
+shell.set_ui_zoom none local
+terminal.ack_terminal desktop
+terminal.attach_terminal desktop custom
+terminal.clear_terminal desktop
+terminal.close_terminal desktop
+terminal.detach_terminal desktop custom
+terminal.hide_terminal desktop
+terminal.interrupt_terminal desktop
+terminal.list_terminal_dock_chrome desktop custom
+terminal.list_ports desktop
+terminal.list_terminals desktop
+terminal.open_terminal desktop
+terminal.reorder_terminals desktop
+terminal.resize_terminal desktop
+terminal.restore_workspace_terminals desktop
+terminal.set_active_terminal desktop
+terminal.set_terminal_dock_chrome desktop
+terminal.set_terminal_title desktop
+terminal.write_terminal desktop
+workspaces.begin_workspace desktop by:start.project_id
+workspaces.apply_provisional_chat_titles desktop
+workspaces.approve_plan phone
+workspaces.attention_counts desktop custom
+workspaces.cancel_workspace_message phone
+workspaces.clear_workspace_issue desktop
+workspaces.close_workspace_chat phone
+workspaces.create_workspace desktop
+workspaces.create_workspace_chat phone
+workspaces.create_workspace_with desktop
+workspaces.delete_closed_workspace_chat desktop
+workspaces.delete_workspace desktop
+workspaces.engage_loop desktop
+workspaces.engage_loop_with desktop
+workspaces.fetch_working_copy_upstream desktop custom
+workspaces.fork_workspace_chat phone
+workspaces.fork_workspace_chat_to_workspace phone
+workspaces.get_workspace desktop
+workspaces.get_workspace_feed desktop
+workspaces.last_assistant_text desktop
+workspaces.list_closed_workspace_chats desktop
+workspaces.list_open_in_targets desktop local
+workspaces.list_workspace_chats desktop
+workspaces.list_workspaces desktop custom
+workspaces.mark_workspace_chat_seen desktop
+workspaces.mark_workspace_merged desktop
+workspaces.merge_workspace desktop custom
+workspaces.open_main_workspace desktop
+workspaces.open_path desktop local
+workspaces.open_ssh_in none local
+workspaces.open_workspace_in desktop here
+workspaces.open_workspace_pr desktop custom
+workspaces.pause_loop phone
+workspaces.pull_workspace_pr desktop custom
+workspaces.push_working_copy desktop
+workspaces.remember_chat_loop_policy desktop
+workspaces.remember_workspace_chat_prompt_group desktop
+workspaces.remember_workspace_chat_selection desktop
+workspaces.remember_workspace_chat_simplify desktop
+workspaces.remove_workspace phone
+workspaces.reopen_workspace_chat desktop
+workspaces.reorder_workspace_chats desktop
+workspaces.reset_workspace_chat phone
+workspaces.restart_loop desktop
+workspaces.resume_loop phone
+workspaces.retry_loop phone
+workspaces.retry_workspace_setup desktop
+workspaces.send_workspace_message desktop
+workspaces.set_chat_ui_occluded desktop custom
+workspaces.set_workspace_base_branch desktop
+workspaces.set_workspace_chat_focus phone custom
+workspaces.set_workspace_issue desktop
+workspaces.set_workspace_loop_policy desktop
+workspaces.start_workspace desktop
+workspaces.stop_loop desktop
+workspaces.submit_plan desktop
+workspaces.update_plan desktop
+workspaces.update_plan_step desktop
+workspaces.update_working_copy_from_remote desktop
+workspaces.update_workspace_with_base desktop custom
+workspaces.watch_workspace desktop custom
+workspaces.unwatch_workspace desktop custom
+workspaces.workspace_chat_items desktop
+workspaces.workspace_chat_models desktop local
+workspaces.workspace_chat_selection desktop
+workspaces.workspace_chat_turn_diff desktop
+workspaces.workspace_discard_risk phone
+workspaces.workspace_facts desktop
+workspaces.workspace_land_state desktop
+workspaces.workspace_sessions desktop

@@ -7,15 +7,21 @@
 mod cwd;
 pub mod input;
 mod manager;
+pub mod memory;
 mod osc7;
+pub mod owner;
 mod plain;
+mod ports;
 mod process;
 mod queries;
 mod ring;
+mod scope;
 pub mod screen;
 
 pub use manager::{
-    Emitter, Error, Event, Info, Manager, OpenOptions, RESTORE_TRAILER, SessionSnapshot,
+    Emitter, Error, Event, Info, Manager, OpenOptions, RESTORE_TRAILER, STALL_LIMIT,
+    SessionSnapshot, ViewerId,
 };
 pub use plain::{DEFAULT_TAIL_LINES, MAX_TAIL_LINES, strip_vt, tail_plain};
+pub use ports::Listener;
 pub use screen::{Output, Screen};

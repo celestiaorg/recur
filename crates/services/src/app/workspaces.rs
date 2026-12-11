@@ -7,11 +7,12 @@ use async_trait::async_trait;
 use recur_domain::{
     AttentionCounts, AutonomyLevel, CHAT_MODE_LOOP, ChatAttachment, ChatItem, Commit, FeedItem,
     IssueRef, MergeMethod, OpenInTarget, OpenPathResult, SessionView, UpdateBaseMethod,
-    UpdateWorkspaceResult, Workspace, WorkspaceChatTab, WorkspaceLandState, normalize_chat_mode,
+    UpdateWorkspaceResult, Workspace, WorkspaceChatTab, WorkspaceLandState, WorkspaceStart,
+    normalize_chat_mode,
 };
 
-use super::rt::rt;
-use super::{AppServices, err};
+use super::rt::{own, rt};
+use super::{AppServices, ClientId, err};
 use crate::api::{WorkspaceChatSelection, WorkspacesService};
 use crate::{Error, Result};
 
@@ -208,14 +209,14 @@ impl WorkspacesService for AppServices {
         code: &str,
         text: &str,
     ) -> Result<()> {
-        rt!(self, workspace_id, code, text => |s| {
+        own!(self[workspace_id], workspace_id, code, text => |s| {
             s.engine.apply_provisional_titles(&workspace_id, &code, &text);
             Ok(())
         })
     }
 
     async fn approve_plan(&self, workspace_id: &str) -> Result<String> {
-        rt!(self, workspace_id => |s| Ok(s.engine.approve_plan(&workspace_id)))
+        own!(self[workspace_id], workspace_id => |s| Ok(s.engine.approve_plan(&workspace_id)))
     }
 
     async fn attention_counts(&self) -> Result<AttentionCounts> {
@@ -230,7 +231,7 @@ impl WorkspacesService for AppServices {
     }
 
     async fn clear_workspace_issue(&self, workspace_id: &str) -> Result<Workspace> {
-        rt!(self, workspace_id => |s| {
+        own!(self[workspace_id], workspace_id => |s| {
             s.store()
                 .update_workspace(&workspace_id, |w| w.issue = None)
                 .ok_or_else(|| not_found(&workspace_id))
@@ -242,7 +243,7 @@ impl WorkspacesService for AppServices {
         workspace_id: &str,
         code: &str,
     ) -> Result<Vec<WorkspaceChatTab>> {
-        rt!(self, workspace_id, code => |s| Ok(s.engine.close_workspace_chat(&workspace_id, &code).await))
+        own!(self[workspace_id], workspace_id, code => |s| Ok(s.engine.close_workspace_chat(&workspace_id, &code).await))
     }
 
     async fn create_workspace(
@@ -263,8 +264,12 @@ impl WorkspacesService for AppServices {
         })
     }
 
+    async fn begin_workspace(&self, start: &WorkspaceStart) -> Result<Workspace> {
+        rt!(self, start => |s| s.engine.begin_with_opening(&start).await.map_err(err))
+    }
+
     async fn create_workspace_chat(&self, workspace_id: &str) -> Result<WorkspaceChatTab> {
-        rt!(self, workspace_id => |s| Ok(s.engine.create_workspace_chat(&workspace_id).await))
+        own!(self[workspace_id], workspace_id => |s| Ok(s.engine.create_workspace_chat(&workspace_id).await))
     }
 
     async fn create_workspace_with(
@@ -294,7 +299,7 @@ impl WorkspacesService for AppServices {
         workspace_id: &str,
         code: &str,
     ) -> Result<Vec<WorkspaceChatTab>> {
-        rt!(self, workspace_id, code => |s| {
+        own!(self[workspace_id], workspace_id, code => |s| {
             let (tabs, res) = s.engine.delete_closed_workspace_chat(&workspace_id, &code).await;
             res.map_err(err)?;
             Ok(tabs)
@@ -302,11 +307,11 @@ impl WorkspacesService for AppServices {
     }
 
     async fn delete_workspace(&self, id: &str) -> Result<()> {
-        rt!(self, id => |s| s.engine.delete_workspace(&id).await.map_err(err))
+        own!(self[id], id => |s| s.engine.delete_workspace(&id).await.map_err(err))
     }
 
     async fn engage_loop(&self, workspace_id: &str, goal: &str) -> Result<String> {
-        rt!(self, workspace_id, goal => |s| {
+        own!(self[workspace_id], workspace_id, goal => |s| {
             let (l, p) = s
                 .store()
                 .workspace(&workspace_id)
@@ -323,7 +328,7 @@ impl WorkspacesService for AppServices {
         loop_id: &str,
         policy_id: &str,
     ) -> Result<String> {
-        rt!(self, workspace_id, goal, loop_id, policy_id => |s| {
+        own!(self[workspace_id], workspace_id, goal, loop_id, policy_id => |s| {
             Ok(s.engage_loop_with_at(&workspace_id, &goal, &loop_id, &policy_id).await)
         })
     }
@@ -338,7 +343,7 @@ impl WorkspacesService for AppServices {
         code: &str,
         message_id: &str,
     ) -> Result<WorkspaceChatTab> {
-        rt!(self, workspace_id, code, message_id => |s| {
+        own!(self[workspace_id], workspace_id, code, message_id => |s| {
             Ok(s.engine.fork_workspace_chat(&workspace_id, &code, &message_id).await)
         })
     }
@@ -412,8 +417,12 @@ impl WorkspacesService for AppServices {
         })
     }
 
+    async fn mark_workspace_merged(&self, workspace_id: &str) -> Result<Workspace> {
+        own!(self[workspace_id], workspace_id => |s| s.engine.mark_workspace_merged(&workspace_id).map_err(err))
+    }
+
     async fn merge_workspace(&self, workspace_id: &str, method: &str) -> Result<Workspace> {
-        rt!(self, workspace_id, method => |s| {
+        own!(self[workspace_id], workspace_id, method => |s| {
             s.engine
                 .merge_workspace(&workspace_id, &MergeMethod::from(method))
                 .await
@@ -433,25 +442,32 @@ impl WorkspacesService for AppServices {
         rt!(self, workspace_id, target_id => |s| s.open_workspace_in_at(&workspace_id, &target_id))
     }
 
+    async fn open_ssh_in(&self, ssh: &str, path: &str, target_id: &str) -> Result<()> {
+        rt!(self, ssh, path, target_id => |_s| {
+            recur_code::open_in_ssh(&ssh, &path, &target_id).map_err(err)
+        })
+    }
+
     async fn open_workspace_pr(&self, workspace_id: &str, force: bool) -> Result<String> {
-        rt!(self, workspace_id, force => |s| {
+        own!(self[workspace_id], workspace_id, force => |s| {
             s.engine.open_workspace_pr(&workspace_id, force).await.map_err(err)
         })
     }
 
     async fn pause_loop(&self, id: &str) -> Result<()> {
         rt!(self, id => |s| {
+            s.engine.check_not_released(&id).map_err(err)?;
             s.engine.pause(&id);
             Ok(())
         })
     }
 
     async fn pull_workspace_pr(&self, workspace_id: &str) -> Result<UpdateWorkspaceResult> {
-        rt!(self, workspace_id => |s| s.engine.pull_workspace_pr(&workspace_id).await.map_err(err))
+        own!(self[workspace_id], workspace_id => |s| s.engine.pull_workspace_pr(&workspace_id).await.map_err(err))
     }
 
     async fn push_working_copy(&self, workspace_id: &str) -> Result<Workspace> {
-        rt!(self, workspace_id => |s| s.engine.push_working_copy(&workspace_id).await.map_err(err))
+        own!(self[workspace_id], workspace_id => |s| s.engine.push_working_copy(&workspace_id).await.map_err(err))
     }
 
     async fn remember_chat_loop_policy(
@@ -461,7 +477,7 @@ impl WorkspacesService for AppServices {
         loop_id: &str,
         policy_id: &str,
     ) -> Result<()> {
-        rt!(self, workspace_id, code, loop_id, policy_id => |s| {
+        own!(self[workspace_id], workspace_id, code, loop_id, policy_id => |s| {
             s.engine
                 .remember_chat_loop_policy(&workspace_id, &code, &loop_id, &policy_id)
                 .await;
@@ -475,7 +491,7 @@ impl WorkspacesService for AppServices {
         code: &str,
         group: &str,
     ) -> Result<()> {
-        rt!(self, workspace_id, code, group => |s| {
+        own!(self[workspace_id], workspace_id, code, group => |s| {
             s.engine
                 .remember_workspace_chat_prompt_group(&workspace_id, &code, &group)
                 .await;
@@ -492,7 +508,7 @@ impl WorkspacesService for AppServices {
         mode: &str,
         simplify: Option<bool>,
     ) -> Result<()> {
-        rt!(self, workspace_id, code, model, flags, mode, simplify => |s| {
+        own!(self[workspace_id], workspace_id, code, model, flags, mode, simplify => |s| {
             s.engine
                 .remember_workspace_chat_selection(
                     &workspace_id, &code, &model, Some(&flags), &mode, simplify,
@@ -508,7 +524,7 @@ impl WorkspacesService for AppServices {
         code: &str,
         on: bool,
     ) -> Result<()> {
-        rt!(self, workspace_id, code, on => |s| {
+        own!(self[workspace_id], workspace_id, code, on => |s| {
             s.engine
                 .remember_workspace_chat_simplify(&workspace_id, &code, on);
             Ok(())
@@ -516,7 +532,7 @@ impl WorkspacesService for AppServices {
     }
 
     async fn remove_workspace(&self, id: &str) -> Result<Workspace> {
-        rt!(self, id => |s| s.engine.remove_workspace(&id).await.map_err(err))
+        own!(self[id], id => |s| s.engine.remove_workspace(&id).await.map_err(err))
     }
 
     async fn reopen_workspace_chat(
@@ -524,11 +540,11 @@ impl WorkspacesService for AppServices {
         workspace_id: &str,
         code: &str,
     ) -> Result<Vec<WorkspaceChatTab>> {
-        rt!(self, workspace_id, code => |s| Ok(s.engine.reopen_workspace_chat(&workspace_id, &code).await))
+        own!(self[workspace_id], workspace_id, code => |s| Ok(s.engine.reopen_workspace_chat(&workspace_id, &code).await))
     }
 
     async fn reorder_workspace_chats(&self, workspace_id: &str, codes: &[String]) -> Result<()> {
-        rt!(self, workspace_id, codes => |s| {
+        own!(self[workspace_id], workspace_id, codes => |s| {
             s.engine.reorder_workspace_chats(&workspace_id, &codes).1.map_err(err)
         })
     }
@@ -539,7 +555,7 @@ impl WorkspacesService for AppServices {
         code: &str,
         message_id: &str,
     ) -> Result<()> {
-        rt!(self, workspace_id, code, message_id => |s| {
+        own!(self[workspace_id], workspace_id, code, message_id => |s| {
             s.engine
                 .reset_workspace_chat(&workspace_id, &code, &message_id)
                 .await
@@ -548,25 +564,25 @@ impl WorkspacesService for AppServices {
     }
 
     async fn restart_loop(&self, id: &str) -> Result<String> {
-        rt!(self, id => |s| Ok(s.engine.restart(&id).await))
+        own!(self[id], id => |s| Ok(s.engine.restart(&id).await))
     }
 
     async fn resume_loop(&self, id: &str) -> Result<()> {
-        rt!(self, id => |s| {
+        own!(self[id], id => |s| {
             s.engine.resume(&id).await;
             Ok(())
         })
     }
 
     async fn retry_loop(&self, id: &str) -> Result<()> {
-        rt!(self, id => |s| {
+        own!(self[id], id => |s| {
             s.engine.retry(&id).await;
             Ok(())
         })
     }
 
     async fn retry_workspace_setup(&self, id: &str) -> Result<()> {
-        rt!(self, id => |s| s.engine.retry_workspace_setup(&id).await.map_err(err))
+        own!(self[id], id => |s| s.engine.retry_workspace_setup(&id).await.map_err(err))
     }
 
     async fn send_workspace_message(
@@ -581,8 +597,9 @@ impl WorkspacesService for AppServices {
         display_text: &str,
         fresh_session: bool,
     ) -> Result<String> {
-        rt!(self, workspace_id, code, text, model, flags, attachments, mode, display_text, fresh_session => |s| {
-            Ok(s.engine
+        own!(self[workspace_id], workspace_id, code, text, model, flags, attachments, mode, display_text, fresh_session => |s| {
+            let reply = s
+                .engine
                 .send_workspace_turn(
                     &workspace_id,
                     &code,
@@ -594,13 +611,18 @@ impl WorkspacesService for AppServices {
                     &display_text,
                     fresh_session,
                 )
-                .await)
+                .await;
+            // A move that began while it waited its turn: the composer keeps the text.
+            if recur_domain::Refusal::is(&reply) {
+                return Err(Error::new(reply));
+            }
+            Ok(reply)
         })
     }
 
     async fn set_chat_ui_occluded(&self, occluded: bool) -> Result<()> {
         rt!(self, occluded => |s| {
-            s.engine.set_chat_ui_occluded(occluded);
+            s.clients().set_chat_ui_occluded(ClientId::IN_PROCESS, occluded);
             Ok(())
         })
     }
@@ -610,7 +632,7 @@ impl WorkspacesService for AppServices {
         workspace_id: &str,
         base_branch: &str,
     ) -> Result<Workspace> {
-        rt!(self, workspace_id, base_branch => |s| {
+        own!(self[workspace_id], workspace_id, base_branch => |s| {
             s.engine
                 .set_workspace_base_branch(&workspace_id, &base_branch)
                 .await
@@ -620,13 +642,13 @@ impl WorkspacesService for AppServices {
 
     async fn set_workspace_chat_focus(&self, workspace_id: &str, code: &str) -> Result<()> {
         rt!(self, workspace_id, code => |s| {
-            s.engine.set_workspace_chat_focus(&workspace_id, &code);
+            s.clients().set_chat_focus(ClientId::IN_PROCESS, &workspace_id, &code);
             Ok(())
         })
     }
 
     async fn set_workspace_issue(&self, workspace_id: &str, issue: &IssueRef) -> Result<Workspace> {
-        rt!(self, workspace_id, issue => |s| s.set_workspace_issue_at(&workspace_id, issue).await)
+        own!(self[workspace_id], workspace_id, issue => |s| s.set_workspace_issue_at(&workspace_id, issue).await)
     }
 
     async fn set_workspace_loop_policy(
@@ -635,7 +657,7 @@ impl WorkspacesService for AppServices {
         loop_id: &str,
         policy_id: &str,
     ) -> Result<Workspace> {
-        rt!(self, workspace_id, loop_id, policy_id => |s| {
+        own!(self[workspace_id], workspace_id, loop_id, policy_id => |s| {
             s.set_workspace_loop_policy_at(&workspace_id, &loop_id, &policy_id)
         })
     }
@@ -657,6 +679,7 @@ impl WorkspacesService for AppServices {
 
     async fn stop_loop(&self, id: &str) -> Result<()> {
         rt!(self, id => |s| {
+            s.engine.check_not_released(&id).map_err(err)?;
             s.engine.stop(&id).await;
             Ok(())
         })
@@ -670,14 +693,14 @@ impl WorkspacesService for AppServices {
         steps: &[String],
         step_ids: &[String],
     ) -> Result<String> {
-        rt!(self, workspace_id, summary, body, steps, step_ids => |s| {
+        own!(self[workspace_id], workspace_id, summary, body, steps, step_ids => |s| {
             Ok(s.engine
                 .submit_human_plan(&workspace_id, &summary, &body, &steps, &step_ids))
         })
     }
 
     async fn update_plan(&self, workspace_id: &str, plan: &str) -> Result<String> {
-        rt!(self, workspace_id, plan => |s| Ok(s.engine.edit_plan(&workspace_id, &plan)))
+        own!(self[workspace_id], workspace_id, plan => |s| Ok(s.engine.edit_plan(&workspace_id, &plan)))
     }
 
     async fn update_plan_step(
@@ -686,7 +709,7 @@ impl WorkspacesService for AppServices {
         step_id: &str,
         status: &str,
     ) -> Result<String> {
-        rt!(self, workspace_id, step_id, status => |s| {
+        own!(self[workspace_id], workspace_id, step_id, status => |s| {
             Ok(s.engine.update_human_plan_step(&workspace_id, &step_id, &status))
         })
     }
@@ -696,7 +719,7 @@ impl WorkspacesService for AppServices {
         workspace_id: &str,
         method: &str,
     ) -> Result<UpdateWorkspaceResult> {
-        rt!(self, workspace_id, method => |s| {
+        own!(self[workspace_id], workspace_id, method => |s| {
             s.engine
                 .update_working_copy_from_remote(&workspace_id, UpdateBaseMethod::from(method))
                 .await
@@ -709,7 +732,7 @@ impl WorkspacesService for AppServices {
         workspace_id: &str,
         method: &str,
     ) -> Result<UpdateWorkspaceResult> {
-        rt!(self, workspace_id, method => |s| {
+        own!(self[workspace_id], workspace_id, method => |s| {
             s.engine
                 .update_workspace_with_base(&workspace_id, &method)
                 .await
@@ -719,14 +742,14 @@ impl WorkspacesService for AppServices {
 
     async fn watch_workspace(&self, workspace_id: &str) -> Result<()> {
         rt!(self, workspace_id => |s| {
-            s.engine.watch_workspace(&workspace_id);
+            s.clients().watch_workspace(ClientId::IN_PROCESS, &workspace_id);
             Ok(())
         })
     }
 
     async fn unwatch_workspace(&self, workspace_id: &str) -> Result<()> {
         rt!(self, workspace_id => |s| {
-            s.engine.unwatch_workspace(&workspace_id);
+            s.clients().unwatch_workspace(ClientId::IN_PROCESS, &workspace_id);
             Ok(())
         })
     }

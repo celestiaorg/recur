@@ -220,6 +220,32 @@ async fn expand_trailing_text_does_not_fire() {
     te.close().await;
 }
 
+#[tokio::test]
+async fn expand_passes_args_to_an_action_that_takes_them() {
+    let te = TestEngine::new(None);
+    write_prompt_bundle(
+        &te,
+        "act",
+        "#!/bin/sh\nprintf '{\"prompt\":\"WIRE %s\"}\\n' \"$RECUR_PROMPT_ARGS\"\n",
+        "recur.chattest.act",
+    );
+    let toml = Path::new(&te.engine.bundle_roots().default_dir).join("ChatTest/bundle.toml");
+    let body = std::fs::read_to_string(&toml).unwrap();
+    write(&toml, &format!("{body}takesArgs = true\n"));
+    let got = te
+        .engine
+        .expand_composer(
+            &CancellationToken::new(),
+            "/act fix the login",
+            opts("", true),
+        )
+        .await
+        .unwrap();
+    assert!(got.ran_action);
+    assert_eq!(got.prompt, "WIRE fix the login");
+    te.close().await;
+}
+
 #[test]
 fn leading_slash() {
     assert_eq!(

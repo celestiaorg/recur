@@ -32,7 +32,9 @@ mod db;
 mod error;
 mod insights;
 mod migrations;
+mod parked;
 pub mod paths;
+mod saves;
 mod schedules;
 mod secrets;
 mod seed;
@@ -44,7 +46,10 @@ mod tool_calls;
 
 pub use error::{Error, Result};
 pub use migrations::latest_schema_version;
+pub use parked::ParkedQuestion;
+pub use saves::{ImportTarget, Owner};
 pub use schedules::{ACTIVE_RUN_FILTER, ChatWakeup, RUN_SELECT};
+pub use secrets::TokenVault;
 pub use store::{PrKey, Store};
 
 #[cfg(test)]

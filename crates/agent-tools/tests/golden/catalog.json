@@ -2,8 +2,8 @@
   "coding": [
     {
       "name": "Read",
-      "description": "Read a file from the worktree. Returns cat -n format. Optional offset (1-based) and limit (default 2000 lines).",
-      "schema": "{\"type\":\"object\",\"properties\":{\"file_path\":{\"type\":\"string\"},\"offset\":{\"type\":\"integer\"},\"limit\":{\"type\":\"integer\"}},\"required\":[\"file_path\"]}",
+      "description": "Read a file from the worktree. Returns cat -n format. Optional offset (1-based) and limit (default 2000 lines). Shows PNG, JPEG, GIF, WebP and PDF; pages (\"3\" or \"1-5\", at most 20) is required for PDFs over 10 pages.",
+      "schema": "{\"type\":\"object\",\"properties\":{\"file_path\":{\"type\":\"string\"},\"offset\":{\"type\":\"integer\"},\"limit\":{\"type\":\"integer\"},\"pages\":{\"type\":\"string\"}},\"required\":[\"file_path\"]}",
       "halts": false
     },
     {
@@ -172,7 +172,7 @@
     },
     {
       "name": "ask_user",
-      "description": "Ask the human a clarifying question. Use for interactive chats (including Maestro) when you need a decision without pausing the whole workspace. Provide a clear question and optional 2-4 options. This ends your current turn: the chat goes idle and their answer arrives later as a user message. An inbox notification is raised. Do NOT use escalate from interactive chats: that is for non-interactive workflow agents only.",
+      "description": "Ask the human a clarifying question. Use for interactive chats (including Maestro) when you need a decision without pausing the whole workspace. Provide a clear question and optional 2-4 options. This ends your current turn: the chat goes idle and their answer arrives later as a user message. An inbox notification is raised. Do NOT use escalate from interactive chats: that is for non-interactive workflow agents only. Not for plan or design approval: switch_mode to plan and file it with submit_plan, which the human reviews and approves in the Plan panel.",
       "schema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"question\": {\"type\": \"string\", \"description\": \"The question for the human\"},\n    \"context\": {\"type\": \"string\", \"description\": \"Short one-read context\"},\n    \"options\": {\n      \"type\": \"array\",\n      \"description\": \"Optional 2-4 choices (shortcuts; free-text is always available)\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"text\": {\"type\": \"string\"},\n          \"tag\": {\"type\": \"string\"},\n          \"desc\": {\"type\": \"string\"}\n        },\n        \"required\": [\"text\"]\n      }\n    }\n  },\n  \"required\": [\"question\"]\n}",
       "halts": true
     },

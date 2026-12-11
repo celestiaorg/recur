@@ -10,6 +10,7 @@ use crate::catalog::ModelChoice;
 use crate::display::{ToolDisplay, canonical_claude_tool};
 use crate::error::ProviderError;
 use crate::event::{AgentEvent, ContextUsageTracker, TurnResult};
+use crate::login::{Credential, ModelLogin, Route, StandIn};
 use crate::provider::{
     Availability, Flags, HistoryMode, McpTransports, PermissionRoute, Provider, ProviderCaps,
     ProviderStatus, SteerSupport, ToolTransport,
@@ -53,6 +54,7 @@ pub struct ScriptedProvider {
     edits: BTreeMap<String, String>,
     on_run: Option<OnRun>,
     imitate: Option<Arc<dyn Provider>>,
+    login: Option<Arc<dyn ModelLogin>>,
 }
 
 const CAPS: ProviderCaps = ProviderCaps {
@@ -69,6 +71,7 @@ const CAPS: ProviderCaps = ProviderCaps {
         http: true,
         stdio: true,
     },
+    mcp_call_hold: None,
 };
 
 impl ScriptedProvider {
@@ -78,6 +81,7 @@ impl ScriptedProvider {
             edits: BTreeMap::new(),
             on_run: None,
             imitate: None,
+            login: None,
         }
     }
 
@@ -101,6 +105,12 @@ impl ScriptedProvider {
     /// Delegates everything but `run_turn` to `provider`.
     pub fn imitating(mut self, provider: Arc<dyn Provider>) -> Self {
         self.imitate = Some(provider);
+        self
+    }
+
+    /// Signs a sandbox's model requests with `login`.
+    pub fn login(mut self, login: Arc<dyn ModelLogin>) -> Self {
+        self.login = Some(login);
         self
     }
 
@@ -229,6 +239,11 @@ impl Provider for ScriptedProvider {
         }))
     }
 
+    fn login(&self) -> Option<Arc<dyn ModelLogin>> {
+        let imitated = self.imitate.as_ref().and_then(|p| p.login());
+        self.login.clone().or(imitated)
+    }
+
     fn resume_handle_fits(&self, handle: &str) -> bool {
         self.imitate
             .as_ref()
@@ -254,6 +269,68 @@ impl Provider for ScriptedProvider {
 
     fn usage_probe(&self) -> Option<Arc<dyn UsageProbe>> {
         self.imitate.as_ref().and_then(|p| p.usage_probe())
+    }
+}
+
+/// A login with a token in memory: `missing` says it is signed out, and each stale credential
+/// is refreshed to a new token.
+pub struct FakeLogin {
+    pub id: String,
+    pub routes: Vec<Route>,
+    /// The bearer its stand-in sends.
+    pub stand_in: String,
+    pub token: parking_lot::Mutex<String>,
+    pub refreshes: std::sync::atomic::AtomicUsize,
+    pub missing: std::sync::atomic::AtomicBool,
+}
+
+/// The bearer a [`FakeLogin`]'s stand-in sends.
+pub const FAKE_STAND_IN: &str = "standin-token";
+
+impl FakeLogin {
+    pub fn new(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            routes: Vec::new(),
+            stand_in: FAKE_STAND_IN.into(),
+            token: parking_lot::Mutex::new("real-token-1".into()),
+            refreshes: Default::default(),
+            missing: Default::default(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ModelLogin for FakeLogin {
+    fn provider(&self) -> &str {
+        &self.id
+    }
+
+    fn routes(&self) -> Vec<Route> {
+        self.routes.clone()
+    }
+
+    async fn credential(&self, _route: &Route, stale: bool) -> Result<Credential, String> {
+        use std::sync::atomic::Ordering;
+        if self.missing.load(Ordering::Relaxed) {
+            return Err("Fake is not signed in there: run `fake login`.".into());
+        }
+        let mut token = self.token.lock();
+        if stale {
+            let n = self.refreshes.fetch_add(1, Ordering::Relaxed) + 2;
+            *token = format!("real-token-{n}");
+        }
+        Ok(Credential {
+            headers: vec![("authorization".into(), format!("Bearer {token}"))],
+            stand_in: self.stand_in.clone(),
+        })
+    }
+
+    async fn stand_ins(&self) -> Result<Vec<StandIn>, String> {
+        Ok(vec![StandIn {
+            path: ".fake/credentials.json".into(),
+            content: format!(r#"{{"token":"{FAKE_STAND_IN}"}}"#).into_bytes(),
+        }])
     }
 }
 

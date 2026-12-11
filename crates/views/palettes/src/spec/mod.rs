@@ -4,5 +4,6 @@
 mod command;
 mod editor;
 mod harness;
+mod move_to;
 mod run;
 mod shell;

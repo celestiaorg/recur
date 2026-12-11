@@ -252,6 +252,10 @@ impl Db {
             }
             s.pr_number_seq = load_pr_number_seq(c)?;
             s.github_branch_rules = load_github_branch_rules(c)?;
+            s.owners = crate::saves::load_owners(c)?;
+            for i in 0..s.workspaces.len() {
+                crate::saves::stamp_at(s, i);
+            }
             Ok(())
         })
     }
@@ -350,8 +354,9 @@ impl Db {
     pub fn delete_escalations(&self, workspace_id: &str) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "DELETE FROM escalations WHERE workspace_id = ? OR workspace_id LIKE ?",
-                params![workspace_id, format!("{workspace_id}{ESCALATION_KEY_SEP}%")],
+                "DELETE FROM escalations WHERE workspace_id = ?1
+                   OR substr(workspace_id, 1, length(?2)) = ?2",
+                params![workspace_id, format!("{workspace_id}{ESCALATION_KEY_SEP}")],
             )
             .ctx(|| format!("delete escalations for {workspace_id:?}"))?;
             Ok(())
@@ -552,6 +557,8 @@ struct ProjectExtra {
     disabled_mcp: Vec<String>,
     #[serde(rename = "enabledMCP", deserialize_with = "nullable")]
     enabled_mcp: Vec<String>,
+    #[serde(deserialize_with = "nullable")]
+    link: String,
 }
 
 fn load_project_groups(c: &Connection) -> Result<Vec<ProjectGroup>> {
@@ -617,6 +624,7 @@ fn load_projects(c: &Connection) -> Result<Vec<Project>> {
         p.enabled_skills = e.enabled_skills;
         p.disabled_mcp = e.disabled_mcp;
         p.enabled_mcp = e.enabled_mcp;
+        p.link = e.link;
         out.push(p);
     }
     Ok(out)
@@ -673,6 +681,31 @@ fn load_doc_by_workspace<T: DeserializeOwned>(
         out.entry(ws).or_default().push(v);
     }
     Ok(out)
+}
+
+/// One workspace's documents of a table, in order.
+pub(crate) fn load_doc_rows<T: DeserializeOwned>(
+    c: &Connection,
+    table: &str,
+    workspace_id: &str,
+) -> Result<Vec<T>> {
+    let ctx = || format!("query {table}");
+    let mut stmt = c
+        .prepare(&format!(
+            "SELECT doc_json FROM {table} WHERE workspace_id = ? ORDER BY sort"
+        ))
+        .ctx(ctx)?;
+    let rows = stmt
+        .query_map([workspace_id], |r| r.get::<_, String>(0))
+        .ctx(ctx)?;
+    rows.map(|d| serde_json::from_str(&d.ctx(ctx)?).map_err(json_err(format!("unmarshal {table}"))))
+        .collect()
+}
+
+/// One workspace's findings with their notes.
+// simplify: reads every workspace's; add a filtered query if importing shows up in a profile.
+pub(crate) fn load_findings_of(c: &Connection, workspace_id: &str) -> Result<Vec<Finding>> {
+    Ok(load_findings(c)?.remove(workspace_id).unwrap_or_default())
 }
 
 const FINDING_SELECT_COLS: &str = "id, short_id, workspace_id, iteration, file, line, end_line,
@@ -942,6 +975,7 @@ pub(crate) fn upsert_project_tx(c: &Connection, p: &Project, sort: usize) -> Res
         enabled_skills: p.enabled_skills.clone(),
         disabled_mcp: p.disabled_mcp.clone(),
         enabled_mcp: p.enabled_mcp.clone(),
+        link: p.link.clone(),
         ..Default::default()
     })
     .map_err(json_err(""))?;
@@ -984,7 +1018,7 @@ pub(crate) fn upsert_doc_tx<T: Serialize>(
     Ok(())
 }
 
-fn upsert_escalation_tx(c: &Connection, key: &str, e: &Escalation) -> Result<()> {
+pub(crate) fn upsert_escalation_tx(c: &Connection, key: &str, e: &Escalation) -> Result<()> {
     let doc = marshal(e).map_err(json_err(""))?;
     c.execute(
         "INSERT INTO escalations (workspace_id, doc_json) VALUES (?,?)

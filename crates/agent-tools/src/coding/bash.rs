@@ -64,10 +64,9 @@ impl Tool for BashTool {
             }
         }
         let wait = bash_wait(a.float("timeout"));
-        let (out, ctx_err) = run(&c, command, wait).await;
-        match ctx_err {
-            Some(e) => Err(e.into()),
-            None => Ok(out),
+        match run(&c, command, wait).await {
+            (out, true) => Err(out.into()),
+            (out, false) => Ok(out),
         }
     }
 }
@@ -84,10 +83,33 @@ fn bash_wait(timeout: f64) -> Duration {
     Duration::from_nanos(nanos as u64)
 }
 
-/// Runs `bash -lc` in its own process group. Returns the framed output and,
-/// when the command failed because the call's deadline or cancellation fired,
-/// the context error text the tool reports instead.
-async fn run(c: &Call, command: &str, wait: Duration) -> (String, Option<&'static str>) {
+/// The login shell's PATH, read once, so each call runs `bash -c` without the
+/// profile's output.
+async fn login_path(bash: &str) -> Option<&'static str> {
+    static PATH: tokio::sync::OnceCell<Option<String>> = tokio::sync::OnceCell::const_new();
+    const MARK: &str = "\n__recur_path__";
+    PATH.get_or_init(|| async {
+        let mut cmd = tokio::process::Command::new(bash);
+        cmd.args(["-lc", &format!(r#"printf '{MARK}%s' "$PATH""#)])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let out = tokio::time::timeout(Duration::from_secs(10), cmd.output())
+            .await
+            .ok()?
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let path = text.rsplit_once(MARK)?.1.trim();
+        (!path.is_empty()).then(|| path.to_owned())
+    })
+    .await
+    .as_deref()
+}
+
+/// Runs `bash -c` with the login PATH in its own process group. Returns the
+/// framed output and whether the command failed (a non-zero exit, a signal,
+/// or the call's deadline or cancellation), which leads the output.
+async fn run(c: &Call, command: &str, wait: Duration) -> (String, bool) {
     // exec.CommandContext refuses to start once the context is done.
     let already = if c.cancel.is_cancelled() {
         Some(CANCELED)
@@ -97,14 +119,17 @@ async fn run(c: &Call, command: &str, wait: Duration) -> (String, Option<&'stati
         None
     };
     if let Some(e) = already {
-        return (truncate_cmd_output("", "", Some(e)), Some(e));
+        return (frame("", "", Some(e), None), true);
     }
     let bash = match look_path("bash") {
         Ok(p) => p,
-        Err(e) => return (truncate_cmd_output("", "", Some(&e)), None),
+        Err(e) => return (frame("", "", Some(&e), None), true),
     };
     let mut cmd = tokio::process::Command::new(&bash);
-    cmd.arg("-lc")
+    if let Some(path) = login_path(&bash).await {
+        cmd.env("PATH", path);
+    }
+    cmd.arg("-c")
         .arg(command)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -121,7 +146,7 @@ async fn run(c: &Call, command: &str, wait: Duration) -> (String, Option<&'stati
         Ok(ch) => ch,
         Err(e) => {
             let err = format!("{bash}: {e}");
-            return (truncate_cmd_output("", "", Some(&err)), None);
+            return (frame("", "", Some(&err), None), true);
         }
     };
     let pid = child.id().map(|p| Pid::from_raw(p as i32));
@@ -164,10 +189,14 @@ async fn run(c: &Call, command: &str, wait: Duration) -> (String, Option<&'stati
         }
     };
 
-    let mut run_err: Option<String> = match &status {
-        Ok(s) if s.success() => ctx_err.map(String::from),
-        Ok(s) => Some(exit_status_text(s)),
-        Err(e) => Some(e.to_string()),
+    let failure: Option<String> = match (&status, ctx_err) {
+        (Ok(s), _) if s.success() => None,
+        (_, Some(e)) => Some(e.into()),
+        (Ok(s), None) => Some(match s.code() {
+            Some(n) => format!("Exit code {n}"),
+            None => exit_status_text(s),
+        }),
+        (Err(e), None) => Some(e.to_string()),
     };
     // Once the process is gone (or the context fired), wait at
     // most WAIT_DELAY for the pipes to drain, then close them.
@@ -181,19 +210,16 @@ async fn run(c: &Call, command: &str, wait: Duration) -> (String, Option<&'stati
     if !drained {
         out_task.abort();
         err_task.abort();
-        if run_err.is_none() {
-            run_err = Some("exec: WaitDelay expired before I/O complete".into());
-        }
     }
-    let out = truncate_cmd_output(
+    let note =
+        (!drained && failure.is_none()).then_some("exec: WaitDelay expired before I/O complete");
+    let out = frame(
         &stdout.lock().string(),
         &stderr.lock().string(),
-        run_err.as_deref(),
+        failure.as_deref(),
+        note,
     );
-    match (&run_err, ctx_err) {
-        (Some(_), Some(e)) => (out, Some(e)),
-        _ => (out, None),
-    }
+    (out, failure.is_some())
 }
 
 async fn drain<R: AsyncRead + Unpin>(pipe: Option<R>, sink: Arc<Mutex<CapBuffer>>) {
@@ -379,27 +405,23 @@ fn clip_lines(s: &str) -> String {
     lines.join("\n")
 }
 
-fn truncate_cmd_output(stdout: &str, stderr: &str, run_err: Option<&str>) -> String {
-    let mut b = String::new();
-    b.push_str(stdout);
-    if !stderr.is_empty() {
-        if !b.is_empty() {
-            b.push('\n');
-        }
-        b.push_str("stderr:\n");
-        b.push_str(stderr);
+/// The failure first (`Exit code 1`), then stdout, stderr and a late note.
+fn frame(stdout: &str, stderr: &str, failure: Option<&str>, note: Option<&str>) -> String {
+    let stderr = (!stderr.is_empty()).then(|| format!("stderr:\n{stderr}"));
+    let note = note.map(|n| format!("exit: {n}"));
+    let parts: Vec<&str> = [
+        failure,
+        Some(stdout).filter(|s| !s.is_empty()),
+        stderr.as_deref(),
+        note.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    match parts.is_empty() {
+        true => "(no output)".into(),
+        false => parts.join("\n"),
     }
-    if let Some(e) = run_err {
-        if !b.is_empty() {
-            b.push('\n');
-        }
-        b.push_str("exit: ");
-        b.push_str(e);
-    }
-    if b.is_empty() {
-        return "(no output)".into();
-    }
-    b
 }
 
 #[cfg(test)]

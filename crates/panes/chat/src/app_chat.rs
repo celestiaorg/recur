@@ -118,7 +118,7 @@ impl AppChat {
             .filter(|s| !s.is_empty())
             .unwrap_or(APP)
             .to_string();
-        let catalog = state.read(cx).peek_model_catalog().to_vec();
+        let catalog = state.read(cx).peek_model_catalog_on(&active).to_vec();
         let chat =
             cx.new(|cx| AgentChat::new(vcx, Self::chat_props_for(&active, visible), window, cx));
         chat.update(cx, |c, cx| {
@@ -349,7 +349,9 @@ impl AppChat {
             return;
         }
         self.catalog_rev = Some(rev);
-        let load = self.state.update(cx, |s, cx| s.load_model_catalog(cx));
+        let load = self
+            .state
+            .update(cx, |s, cx| s.load_model_catalog_on(&self.active, cx));
         cx.spawn(async move |this, cx| {
             let models = load.await;
             let _ = this.update(cx, |a, cx| {
@@ -366,7 +368,11 @@ impl AppChat {
         if code == self.active {
             return;
         }
+        if recur_domain::machine_of(&code) != recur_domain::machine_of(&self.active) {
+            self.catalog_rev = None;
+        }
         self.active = code;
+        self.sync_catalog(cx);
         self.state.update(cx, |s, _| {
             s.storage_mut().set(ACTIVE_KEY, self.active.clone())
         });
@@ -408,7 +414,7 @@ impl AppChat {
                 }
                 let d = resolved_default_for_mode(
                     "ask",
-                    a.state.read(cx).settings.as_ref(),
+                    a.state.read(cx).settings_on(&code),
                     &a.catalog,
                 );
                 a.model = if sel.model.is_empty() {
@@ -867,6 +873,11 @@ impl AppChat {
                 }
             })
             .child(head)
+            .children(recur_view_widgets::offline::offline_strip(
+                &self.state,
+                &self.active,
+                cx,
+            ))
             .child(
                 div()
                     .flex_1()

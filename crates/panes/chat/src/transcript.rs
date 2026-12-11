@@ -155,6 +155,7 @@ impl AgentChat {
         }
         let ranges = self.block_ranges.clone();
         let n = blocks.len();
+        let tail_steps = crate::blocks::tail_steps_block(blocks, &msgs);
         // Consecutive stubs lay out as one spacer: a long windowed transcript is a handful of
         // nodes plus its live blocks, whatever its length.
         let mut stubs: Vec<(String, f32)> = Vec::new();
@@ -186,7 +187,7 @@ impl AgentChat {
                     &msgs,
                     *start,
                     rows,
-                    bi + 1 == n,
+                    tail_steps == Some(bi),
                     first_checkpoint,
                     window,
                     cx,
@@ -245,7 +246,12 @@ impl AgentChat {
             out.push(div().mt(px(8.)).mb(px(14.)).child(card).into_any_element());
         }
         if self.show_turn_elapsed(cx) {
-            out.push(self.turn_row(format_elapsed(self.turn_elapsed_sec), true, cx));
+            let elapsed = format_elapsed(self.turn_elapsed_sec);
+            let s = match self.props.status_text.as_str() {
+                "" => elapsed,
+                status => format!("{status} · {elapsed}"),
+            };
+            out.push(self.turn_row(s, true, cx));
         } else {
             let wakeup = (self.wakeup_left_sec > 0).then(|| {
                 let left = format!("Checking back in {}", format_elapsed(self.wakeup_left_sec));

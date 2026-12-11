@@ -473,7 +473,10 @@ async fn call(s: &McpServer, b: &Binding, name: &str, args: Value) -> CallToolRe
 
 fn text(r: &CallToolResult) -> &str {
     assert_eq!(r.content.len(), 1, "one content block");
-    &r.content[0].text
+    match &r.content[0] {
+        Content::Text { text } => text,
+        other => panic!("not text: {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -1612,6 +1615,70 @@ async fn client_disconnect_cancels_permission_wait() {
     tokio::time::timeout(Duration::from_secs(2), released.notified())
         .await
         .expect("a dead client releases the permission waiter");
+    s.close().await.unwrap();
+}
+
+/// A call that outlives [`KEEPALIVE`] streams progress to a client that reads event streams, then
+/// its result; the client leaving still cancels the wait.
+#[tokio::test(start_paused = true)]
+async fn a_long_call_streams_keepalives_then_its_result() {
+    let answer = Arc::new(tokio::sync::Notify::new());
+    let released = Arc::new(tokio::sync::Notify::new());
+    let (answer2, released2) = (answer.clone(), released.clone());
+    let cap = Arc::new(Capture {
+        on_ask: Some(Arc::new(move |cancel: CancellationToken| {
+            let (answer, released) = (answer2.clone(), released2.clone());
+            tokio::spawn(async move {
+                tokio::select! {
+                    () = answer.notified() => Ok(PermissionVerdict { allow: true, reason: String::new() }),
+                    () = cancel.cancelled() => {
+                        released.notify_one();
+                        Err(HostError::new("context canceled"))
+                    }
+                }
+            })
+        })),
+        ..Default::default()
+    });
+    let s = server(&cap);
+    s.start().await.unwrap();
+    let (_, url) = s.register("L", "CD", None);
+    let path = url.split_once(&s.port().to_string()).unwrap().1.to_string();
+    let body = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {
+        "name": "permission_request",
+        "arguments": {"tool_name": "Bash", "input": {}},
+        "_meta": {"progressToken": "p1"},
+    }})
+    .to_string();
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: x\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    async fn read_until(conn: &mut tokio::net::TcpStream, got: &mut String, want: &str) {
+        let mut buf = [0u8; 4096];
+        while !got.contains(want) {
+            let n = conn.read(&mut buf).await.unwrap();
+            assert!(n > 0, "closed before {want:?}: {got}");
+            got.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+    }
+    let connect = || tokio::net::TcpStream::connect(("127.0.0.1", s.port()));
+    let mut conn = connect().await.unwrap();
+    conn.write_all(req.as_bytes()).await.unwrap();
+    let mut got = String::new();
+    read_until(&mut conn, &mut got, r#""progress":3"#).await;
+    assert!(got.contains("content-type: text/event-stream"), "{got}");
+    assert!(got.contains(r#""progressToken":"p1""#), "{got}");
+    answer.notify_one();
+    read_until(&mut conn, &mut got, r#"\"behavior\":\"allow\""#).await;
+    assert!(got.contains(r#""id":7"#), "{got}");
+    drop(conn);
+
+    let mut conn = connect().await.unwrap();
+    conn.write_all(req.as_bytes()).await.unwrap();
+    read_until(&mut conn, &mut String::new(), r#""progress":1"#).await;
+    drop(conn);
+    released.notified().await;
     s.close().await.unwrap();
 }
 

@@ -179,6 +179,7 @@ fn children(t: &TestEngine, parent: &str) -> Vec<Workspace> {
         .workspaces()
         .into_iter()
         .filter(|w| w.parent_id == parent)
+        .inspect(|w| assert!(recur_domain::is_permanent(&w.id), "{}", w.id))
         .collect()
 }
 

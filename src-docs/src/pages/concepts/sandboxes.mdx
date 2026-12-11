@@ -1,0 +1,334 @@
+---
+title: Sandboxes
+description: Run a workspace in an isolated machine of its own, and close the laptop
+---
+
+# Sandboxes
+
+A sandbox is an isolated machine for a single workspace. Recur supports these providers:
+
+- **Docker**: a container on this Mac or on a server of yours
+- **Incus**: a container or VM on a server of yours
+- **Apple container**: a small VM on a Mac of yours
+- **Firecracker (Firecrab)**: a Firecracker microVM on a server of yours or on this Mac
+- **Vercel**: a Vercel Sandbox on your account
+- **Sprites**: a sprite at Fly.io on your account
+- **E2B**: an E2B sandbox on your account
+
+Agents in a sandbox keep working while Recur is closed, as long as the machine that manages the sandbox is on. When they finish, the sandbox sleeps, and the result is waiting when you come back.
+
+A sandboxed workspace works like any other: chats, files, diffs, terminals, findings and pull requests behave the same. You can move it to one of your machines, or move a workspace from a machine into a sandbox.
+
+## Machine or sandbox?
+
+Use a sandbox to contain an agent. Whatever the agent runs, it can't read your files, use your logins, reach your network or affect other work, and you can throw the sandbox away afterwards. On a machine, an agent runs as your user and can do anything that user can do there.
+
+Both run workspaces outside this window, and **Move to…** moves a workspace from one to the other.
+
+| | [Machine](/concepts/machines) | Sandbox |
+|---|---|---|
+| **What it is** | A computer of yours that runs Recur: a Mac mini, a Linux server, a second laptop | An isolated box for one workspace, created by one of the providers above |
+| **Workspaces** | Any number, side by side, as your user, with your files | One |
+| **Logins and keys** | Its own: agents, git and `gh` sign in there | None. Model requests go through the managing machine |
+| **Network** | Whatever that computer can reach | Only what its profile allows |
+| **Command approval** | Set in that machine's settings | Off by default. The network rule is what protects you |
+| **Pull requests** | Pushed from that machine | Pushed from the managing machine |
+| **All laptops closed** | Agents keep running | Agents keep running only if a Manager stays on |
+| **When the work is done** | Stays on | Sleeps or is deleted, depending on its profile |
+
+Use a machine when you're fine with the agent working as you. Use a sandbox when the agent should run without approval and can't do damage if something goes wrong.
+
+Every sandbox has a managing machine: your [Manager](/concepts/machines#a-manager), or this app if you don't have one. The agent runs in the sandbox, and everything the sandbox must not hold stays on the managing machine. That machine creates and wakes the sandbox, signs the agent's model requests with your logins, backs up its work and pushes its branch.
+
+A sandbox provider can also run on one of your machines. For example, Docker on the server that is your Manager runs sandboxes next to the workspaces that run there as you.
+
+## Common setups
+
+**Just this laptop.** Workspaces run here with no setup. For agents that run without approval, add **Docker** (OrbStack or Docker Desktop) or **Apple container** on **This Mac**, and pick it under **Runs on**. Sandboxes stop while the laptop sleeps or Recur is closed.
+
+**An always-on Mac mini or desktop.** Add it in **Settings > Machines** over ssh, and sign in to the agents there. Pick it under **Runs on** and close the laptop: its agents keep running. Make it the Manager too, and your phone sees everything while the laptop sleeps.
+
+**A Linux server for unattended agents.** Install `recur-host` there, make it the Manager, sign in to the agents on it, and add **Docker**, **Incus** or **Firecracker (Firecrab)** on that server in **Settings > Sandboxes**. Each workspace gets its own sandbox, and work continues with every laptop closed. See [A Manager on a server without a screen](#a-manager-on-a-server-without-a-screen).
+
+**Cloud sandboxes, no server.** Add **Sprites**, **E2B** or **Vercel** with a token for your account. The sandbox runs at the provider, but its agents reach their models through this app, so they stop while the laptop sleeps or Recur is closed. An always-on Manager keeps them running.
+
+## Connect a provider
+
+Open **Settings > Sandboxes**. The first time, it lists the providers you can connect, with a description and pricing for each. After that, **Add provider…** shows the same list. You can connect any number of each kind, and each one becomes a row under **Providers**. The provider form also sets where sandboxes are created: Vercel's region, your own image (an E2B template), and on Incus with KVM, **Virtual machines** instead of containers.
+
+- **Docker**: containers on an engine you run. Free. Choose where Docker runs:
+  - **This Mac**: Docker Desktop, OrbStack or another engine, version 28 or newer. Recur shows what it found, or why it found nothing.
+  - **A server over ssh**: a Linux server or VM with Docker Engine 28 or newer. Sandboxes keep running while your laptop sleeps.
+  - **A Docker context you set up**: shown only if you have a context for another machine (`docker context ls`).
+- **Incus**: system containers, or VMs if the server has KVM, on a Linux server. Enter `user@host` or a name from your ssh config. Free. Recur can install Incus for you; see [Incus](#incus).
+- **Apple container**: Apple's `container` on this Mac, or on another Mac over ssh (an always-on Mac mini, for example). See [Apple container](#apple-container).
+- **Firecracker (Firecrab)**: one Firecracker microVM per sandbox through [Firecrab](https://github.com/SteelCrab/firecrab), on a Linux server with KVM or on this machine. Free. Recur can install Firecrab for you; see [Firecracker (Firecrab)](#firecracker-firecrab).
+- **Vercel**: Vercel Sandbox on your account, billed by Vercel. Needs an access token from `vercel.com/account/tokens` plus the IDs of the team and project the sandboxes belong to. The token is stored in your credential store and never shown again. Vercel support was built from Vercel's documentation and hasn't been tested on a real account yet. **Run a test (up to $0.02)** creates one small sandbox, deletes it, and reports which checks passed and which didn't.
+- **Sprites**: Linux machines at Fly.io that pause when idle, billed by Fly.io. Needs an API token for your Sprites organization, from the Sprites dashboard. The token is stored the same way as Vercel's. Sprites support hasn't been tested on a real account yet either. **Run a test (up to $0.03)** creates one sprite, deletes it, and reports the results.
+- **E2B**: small VMs at E2B that pause with their memory and disk, billed by E2B. Needs an API key for your E2B team, from its dashboard. For a self-hosted E2B, enter its address under **Use a self-hosted server**. See [E2B](#e2b). E2B support hasn't been tested on a real account yet. **Run a test (up to $0.02)** creates one sandbox, pauses and resumes it, deletes it, and reports the results.
+
+Recur checks the provider before you **Connect**. The first provider comes with a profile, **Standard**, so it appears under **Runs on** in New workspace right away.
+
+Each provider row shows **Works**, **Not working** or **Not checked yet**. **Check** runs the check again and shows the provider's documented prices and how it handles idle sandboxes. When something fails, the row shows what was found, why it matters and how to fix it.
+
+### Docker on a server you own
+
+1. On the server, install Docker Engine 28 or newer (on Ubuntu or Debian: `curl -fsSL https://get.docker.com | sudo sh`). Add your user to the `docker` group with `sudo usermod -aG docker $USER`, then log in again.
+2. On this Mac, make sure `ssh you@server` connects without prompts: accept the server's host key once in a terminal, and load your key into the ssh agent (`ssh-add`). Host names from `~/.ssh/config` work too, and Recur suggests them.
+3. In **Settings > Sandboxes**, choose **Add provider…**, **Docker**, **A server over ssh**. Enter `you@server` or pick a host, and choose **Check**. Recur connects over ssh and asks Docker for its version. If something is missing, it shows the ssh or Docker output and the command that fixes it.
+4. Choose **Connect**.
+
+Recur runs `docker --host ssh://you@server` and doesn't change your Docker configuration. The first sandbox builds an image on the server. This happens once.
+
+Docker 28 is required because older versions let a container reach the host and its network.
+
+To run workspaces directly on the server, without containers, add it in **Settings > Machines** instead.
+
+With a [Manager](/concepts/machines#a-manager), these settings belong to the Manager, and the Manager creates the sandboxes: **This Mac** means the Manager's machine, and ssh connections start from there. Without a Manager, this app is its own Manager.
+
+### A Manager on a server without a screen
+
+To run sandboxes with every laptop closed, make an always-on server the Manager and configure its sandboxes from your app:
+
+1. On the server, install `recur-host` as a service and create a pairing code: `recur host install --listen <its tailnet address>:7391`, then `recur host pair`. On Linux, `loginctl enable-linger $USER` keeps it running after you log out. See [Other machines](/concepts/machines).
+2. In your app, open **Settings > Machines > Manager**, choose **Use another…**, then **Add a new machine…**, and enter the server's address and the code. If you already added the server, pick it instead.
+3. **Settings > Sandboxes** now edits the server's sandboxes. The simplest option is **Docker** on the server itself: Docker Engine 28 or newer, with the user that runs `recur-host` in the `docker` group. Firecrab on the server works too if it has KVM.
+4. For providers reached over ssh, the server makes the connection with its own `~/.ssh`. A service has no ssh agent, so give it a key without a passphrase that `ssh you@place` uses from the server without prompts.
+
+Vercel, Sprites and E2B tokens are stored in the server's data dir, since it has no keychain.
+
+## Incus
+
+[Incus](https://linuxcontainers.org/incus/) runs system containers and virtual machines on a Linux server. It's the community fork of LXD. Choose it if you have your own server and want sandboxes on it.
+
+- **Compared to Docker on a server**: each sandbox is a full, unprivileged Linux system with systemd, on its own network that Incus isolates at the host. If the server has KVM, a profile can create virtual machines instead, which don't share a kernel with the server. Incus only needs ssh: Recur never opens its HTTPS port.
+- **Compared to adding the server under Machines**: a machine runs all its workspaces side by side, as your user, with your files. A sandbox is one workspace in an isolated box that can reach only the domains its profile allows, and you can throw it away.
+
+A sandbox in Incus can't reach the server, the server's network or other sandboxes. All its traffic goes through its gateway, a second small container that allows outbound TLS connections to allowed domains. Its disk persists while it sleeps. If its work finishes while Recur is closed, it shuts down on its own.
+
+### Let Recur set it up
+
+In **Settings > Sandboxes**, pick **Incus** and enter the server as for Docker: `user@host` or a name from your ssh config, which must connect without prompts. Recur inspects the server over ssh without changing anything, and reports:
+
+- the OS and its version
+- whether Incus is installed, and which version
+- whether your user is in the `incus-admin` group
+- whether Incus is initialized
+- whether KVM is available for virtual machines
+
+For each missing piece, it shows the exact command.
+
+Recur can install Incus on Debian 13, Ubuntu 24.04 or newer, and Fedora. Nothing runs until you click **Install**, and only the commands shown run as root:
+
+- If `sudo` works on the server without a password, Recur runs them over ssh.
+- Otherwise, **Install** opens a terminal on the Terminals page that runs `ssh -t` with exactly those commands under `sudo`, and you type your password there. Recur never sees it, and re-checks the server until the install finishes. If your Manager is on another machine, Recur shows the command for you to run in a terminal there.
+
+Membership in `incus-admin` is equivalent to root on the server: anyone who logs in as that user can do anything there.
+
+The first sandbox builds Recur's image on the server from `images:debian/13`, which takes a few minutes, once. Recur creates its own networks and network ACLs, all with keys that start with `user.recur.`, and leaves Incus's default bridge alone.
+
+**Remove from this server** deletes everything Recur created there: its images, networks and ACLs, and, after you confirm, any of its sandboxes still on the server. Delete your sandboxes in Recur first so their work is backed up. Incus stays installed; remove it with `sudo apt remove incus` (or `sudo dnf remove incus`).
+
+### Set it up yourself
+
+On other distributions, or if you prefer to do it by hand:
+
+1. Install Incus following [its documentation](https://linuxcontainers.org/incus/docs/main/installing/). On Debian 13 and Ubuntu 24.04: `sudo apt install incus`. On Ubuntu, also install `qemu-system` if a profile should create virtual machines; containers need neither.
+2. `sudo usermod -aG incus-admin $USER`
+3. Log in again so the new group takes effect. A persistent ssh connection (`ControlMaster`) keeps the old groups; close it with `ssh -O exit <host>`.
+4. `incus admin init --minimal`
+5. In Recur, choose **Check**.
+
+**Check** shows the Incus version, the free space in its storage pool and whether virtual machines are available, or what's wrong and the command that fixes it. If the server is itself a container, its host must allow nesting (`security.nesting=true`) for Incus to start containers inside it.
+
+## Profiles
+
+A profile defines what a new sandbox looks like. Every profile works with every provider. Profiles are under **Profiles** in **Settings > Sandboxes**: **Edit** changes one, and **Add a profile** creates one. Removing a provider keeps its profiles.
+
+| Setting | What it does |
+|---|---|
+| **Size** | Small (2 CPUs, 4 GB), Medium (4 CPUs, 8 GB), Large (8 CPUs, 16 GB), or **Custom** with **CPUs** and **Memory** in GB. Providers with fixed sizes use the closest one |
+| **Sleep after idle** (minutes) | While Recur is open (or a Manager is on), the sandbox sleeps after this many minutes without work, unless someone has its chat open |
+| **Run time with Recur closed** (minutes) | With Recur closed, the sandbox stops after this long at most. With Recur open, it gets more time while an agent is working |
+| **Max run time** (minutes) | The longest it runs at a stretch, no matter what is running |
+| **When finished** | **Sleep** keeps its disk. **Delete after backup** deletes it once its latest state is backed up |
+| **Network** | **Default**: GitHub and the installers and package registries of common languages (Node, Python, Rust, Go, Ruby, Java, PHP, .NET, Elixir and more). Models are reached through the Manager. **Allowlist**: only the domains you list under **Domains**. **Open**: everything. See below for how each provider enforces it |
+| **Require approval for commands** | Off by default: agents in a sandbox run commands without approval. The network rule is what protects you |
+
+How providers enforce the **Network** setting:
+
+| Provider | Allowed traffic |
+|---|---|
+| Docker, Incus, Apple container, Firecrab, Vercel | TLS connections to the allowed domains, nothing else |
+| Sprites | Any connection to the allowed names |
+| E2B | HTTP and TLS to the allowed domains, plus its name server |
+
+### Logins
+
+A sandbox holds no keys or logins. Every agent runs inside it as it does on your Mac: Claude Code, Codex, Cursor, OpenCode and Antigravity with their own tools, project settings and sessions, and your own model endpoints and ChatGPT account with Recur's tools. They're signed in with placeholder credentials. Only their model requests leave the sandbox. They go through the managing machine, which signs them with your logins and forwards nothing else.
+
+So the managing machine needs the logins:
+
+| Agent | Sign in on the managing machine |
+|---|---|
+| Claude Code | `claude`, then `/login` |
+| Codex | ChatGPT sign-in in **Settings > Providers**, or `codex login` |
+| Cursor | **Connect** in **Settings > Providers** |
+| OpenCode | Uses the Codex login for ChatGPT models; `opencode auth login` for OpenCode Zen |
+| Antigravity | `agy`, then sign in |
+| ChatGPT account, model endpoints | The account, or the endpoints' keys |
+
+A model endpoint must be reachable over `https`. An endpoint on the managing machine's own `localhost` isn't reachable from a sandbox.
+
+If the managing machine is unreachable, an agent in the sandbox stops with a message that names the machine. Retry when it's back.
+
+### Limits
+
+**Limits** apply across all profiles: **Sandboxes at once** and **Hours a month**. At a limit, no sandbox starts or wakes, and running ones sleep when their work is done. You can have at most 20 sandboxes that aren't deleted.
+
+Cost estimates are the provider's documented prices times the running time, so they're an upper bound.
+
+### Custom images
+
+A custom image uses the provider's own format and needs a shell, apt and git.
+
+- **Docker**: the image must be built from Recur's image, `recur-box`. It's trusted to stop the sandbox at its end time.
+- **Incus**: the image also needs systemd and the agent CLIs you use, which Recur's image includes. Build one with `incus publish` from a sandbox running Recur's image.
+
+### Start ready
+
+**Start ready**, in a project's settings under **Run**, starts the project's sandboxes with the code already cloned and the setup script already run. It uses a snapshot that holds no keys, stored at a provider that supports snapshots, and rebuilt when the base branch moves.
+
+It's off until you turn it on for a provider, since the provider may charge for storing the snapshot. **Settings > Sandboxes** lists every project that uses it, with **Rebuild** and **Turn off**.
+
+On E2B a snapshot keeps its size, so only a profile with 2 CPUs and 4 GB can start ready there.
+
+## Start a sandbox
+
+In **New workspace**, pick a provider under **Runs on**, then a profile next to it. The profile stays selected when you switch providers.
+
+The row shows what it's waiting for: the sandbox, the project, the base branch's code, your first message. Until all of that is ready, closing Recur pauses setup, and it resumes when you open Recur again. If your Manager is on another machine, the Manager handles this.
+
+Once the row says **Safe to close**, you can close Recur. Your message is already stored in the sandbox, before any setup runs.
+
+A sandbox holds no GitHub credentials. **Open PR** and **Push** copy the workspace's committed branch out of the sandbox, then push it and open the pull request from this machine, or your Manager, with your own `gh` login. Agents in the sandbox commit, and you push. **Merge** without a pull request isn't available.
+
+To bring uncommitted changes along, use **Move to…** on a workspace and pick the profile. To leave the workspace where it is, choose **Send a copy and keep this one here** instead.
+
+## Sandbox states
+
+The icon on the workspace row and the name in the title bar show the sandbox's state. Click the name to open its card. It shows:
+
+- how long it has run and roughly what it has cost so far
+- when it will sleep or stop
+- when it was last backed up
+- **Sleep** and **Keep awake 1h** (or **Wake**)
+
+**Move to…** and **Delete sandbox…** are under **⋯**. Deleting asks for confirmation. If some work on the disk isn't backed up, it offers **Back up and delete** or **Delete without backup**. The workspace stays, and continuing it starts a new sandbox from its backup.
+
+When this Mac is the Manager, the sandbox's agents use your logins here, so keep Recur open while the sandbox runs.
+
+| State | What it means |
+|---|---|
+| **Asleep** | You pay only for the disk. Chats, changes and files are readable from the last backup. Sending a message, opening a terminal, or running or committing something wakes it, which takes a few seconds; your action is queued and runs once. Viewing the workspace, or a list that shows it, never wakes it |
+| **Needs you** | A question is waiting while it sleeps. Answering wakes it, including from your phone |
+| **Finished** | The work is done. A deleted sandbox stays readable, and sending a message starts a new sandbox from its backup, in the same workspace |
+| **Lost** | The provider no longer has it. **Continue in a new sandbox** or **Continue elsewhere…** resumes from the last backup |
+| **Did not start** | The row shows the reason and the next step, such as an account limit, a rejected key or an engine that isn't running. Choose **Try again**, or remove it |
+
+Schedules and check-backs in a sleeping sandbox wake it while a Manager is on. Otherwise they run late, the next time it wakes. Scheduled wakes get at most **Max run time** in total per 24 hours. After that, the row says it's waiting for you.
+
+With the laptop closed and no Manager, a Docker, Incus, Apple container or Firecrab sandbox, or a sprite, shuts down on its own when its work is done. Vercel and E2B sandboxes can't shut themselves down, so they run until the time you set. E2B sandboxes then pause.
+
+A forwarded dev server port doesn't keep a sandbox awake. Opening one wakes it.
+
+On a [phone](/concepts/phone) you can start a workspace in a sandbox, see each sandbox's state, wake it and put it to sleep. Profiles and limits are desktop-only. Removing a sandbox's workspace from the phone deletes the sandbox.
+
+## Cleanup
+
+If Recur crashes while it creates or deletes a sandbox, it finishes the job on the next start. Sandboxes that Recur finds at a provider but has no record of are listed under **Untracked sandboxes** in Settings, with **Delete…**. Recur never deletes a sandbox that might hold the only copy of some work.
+
+Before you uninstall Recur and delete its data, delete your sandboxes and turn off **Start ready**. Recur can't find anything left after that. To find leftovers yourself:
+
+| Provider | How to find Recur's resources | What happens to them |
+|---|---|---|
+| Vercel, Sprites | Names start with `recur-` | Stops at its end time; disk charges continue |
+| E2B | Metadata `recur-manager` and `recur-sandbox`; templates named `recur-box-…` | Pauses at its end time and is kept until killed |
+| Docker, Apple container | Label `build.recur.manager` | |
+| Incus | Key `user.recur.manager` (images: property `recur.manager`) | **Remove from this server** deletes all of it |
+| Firecrab | Names start with `recur-`; VMs have `RECUR_MANAGER` in their environment | |
+
+## Sprites
+
+A sprite is a Linux machine at Fly.io that runs while something uses it and pauses about 30 seconds after, keeping its disk. Recur keeps it awake while an agent works, up to the time you set, and lets it pause when the work is done, even with Recur closed.
+
+- **Pricing** (Fly.io, pay as you go, as of 2026-12-03): CPU time used at $0.0385 per CPU-hour, memory in use at $0.021875 per GB-hour, and disk at $0.50 per GB-month while awake plus $0.02 per GB-month always. A paused sprite costs only its disk. Recur's estimate assumes all 8 vCPUs and the profile's memory are busy the whole time, so it's the most a run can cost.
+- **Size**: every sprite has 8 vCPUs and a 100 GB disk. The profile's memory is a cap. Its CPUs, region and image are ignored, since sprites run Fly.io's own Ubuntu.
+- **Network**: the profile's rule becomes the sprite's network policy, which Fly.io enforces by name. Names the rule doesn't allow are refused, as are raw IP addresses and private addresses.
+- **Access**: Recur connects through the Sprites API with your token, so the sprite's web address stays private and the token never enters the sprite.
+- **Start ready** isn't available: a sprite can't start from another sprite's checkpoint.
+
+A process in a sprite can keep it awake past its end time while Recur isn't running. Recur puts it to sleep when it's back.
+
+## E2B
+
+[E2B](https://e2b.dev) runs each sandbox as a small Firecracker VM. A paused sandbox keeps its memory and disk, so running processes continue where they left off when it resumes.
+
+- **Pricing** (E2B, as of 2026-12-04, same rates on every plan): $0.000014 per vCPU-second ($0.0504 per vCPU-hour) and $0.0000045 per GiB-second ($0.0162 per GiB-hour) while running. Disk is included, and E2B lists no charge for paused sandboxes or template builds. Hobby is free with a one-time $100 usage credit. Pro is $150 a month plus usage.
+- **Run time**: at most 1 hour at a stretch on Hobby, 24 hours on Pro. Pausing and resuming resets the clock. When the time runs out, the sandbox pauses on its own, and a paused sandbox is kept until it's deleted. Hobby allows 10 sandboxes at once with a 10 GiB disk, Pro 100 with 20 GiB.
+- **Image**: the first sandbox of each size builds Recur's template on your account from the same recipe as Recur's Docker image (Debian with Node.js, git, gh and the agent CLIs). This takes a few minutes, once, and the template is kept. Each size gets its own template. A profile's image can name one of your own templates instead. Region is ignored.
+- **Network**: the profile's rule becomes the sandbox's egress rule. Allowed domains are matched by name over HTTP and TLS, and every other address is refused. Whenever any domain is allowed, E2B also lets the sandbox reach its name server (8.8.8.8), for any traffic. Rule changes apply immediately.
+- **Access**: the sandbox's port address rejects requests without its traffic token. Recur adds the token on your computer, so the token and the address stay with Recur.
+- **Start ready** works: a project's snapshot is a template of a sandbox's disk.
+
+**Self-hosted E2B.** E2B's infrastructure is open source ([e2b-dev/infra](https://github.com/e2b-dev/infra)). Under **Use a self-hosted server**, enter its domain (`e2b.example.com`, with its API at `api.e2b.example.com`) or its API's `https://` address. Recur talks to it like E2B's hosted service, but shows no prices: the cost is whatever your machines cost.
+
+## Apple container
+
+[Apple's `container`](https://github.com/apple/container) runs Linux containers on a Mac, each in its own small VM, without Docker. Recur's sandboxes there are isolated from each other and from your Mac like VMs, not only like containers.
+
+It requires a Mac with Apple silicon and macOS 26. To install it:
+
+1. Download `container-<version>-installer-signed.pkg` from [its releases](https://github.com/apple/container/releases) (Recur was built against 1.7.1) and open it. It asks for your administrator password and installs to `/usr/local`.
+2. In Terminal, run `container system start --enable-kernel-install`. It downloads a Linux kernel the first time. Run it again after every restart of that Mac; nothing starts it automatically.
+3. Allow Apple's helper on the local network: when macOS asks whether `container-runtime-linux` can find devices on your local network, allow it. If you missed the prompt, turn it on in **System Settings > Privacy & Security > Local Network**, then run `container system stop` and `container system start`. Without this, nothing can reach a sandbox.
+4. In **Settings > Sandboxes**, choose **Add provider…**, **Apple container**, **This Mac**. Recur checks the macOS version, the chip, the `container` version and the helper's permission, and tells you what to do if something is missing. Then choose **Connect**.
+
+Some networks block `container`'s own DNS server from answering its VMs. Recur gives its image builds and sandbox gateways your Mac's DNS server instead, and **Check** shows which one is used.
+
+For another Mac (an always-on Mac mini, for example), do steps 1 to 3 on that Mac, make sure `ssh you@mac` works from this one without prompts, and choose **Another Mac over ssh** in step 4. Its sandboxes keep running while this Mac sleeps.
+
+Choose Apple container over Docker if you want each sandbox in its own VM and don't run Docker. Choose Docker on Intel Macs, on Linux, or if you already run OrbStack or Docker Desktop.
+
+How it differs from Docker: the network a sandbox shares with its gateway also includes your Mac, so the sandbox's own system blocks everything except the gateway. That applies to everything the agents run, since they run unprivileged. In testing on a real Mac, a sandbox couldn't reach the Mac, its network or other sandboxes. A process that gained root inside the sandbox could remove that block and reach the Mac, which Docker's design prevents, so a custom image (built from Recur's `recur-box`) is trusted not to. The provider's **Network rule** row says so: "Enforced inside the sandbox; root there could bypass it". Programs that could give an agent root lose that ability each time the sandbox starts.
+
+## Firecracker (Firecrab)
+
+[Firecrab](https://github.com/SteelCrab/firecrab) runs [Firecracker](https://firecracker-microvm.github.io/) microVMs, the VMs AWS Lambda runs in, on a machine of yours. Each sandbox is a VM with its own kernel, so it shares only the hardware with the server. Choose it if you have a Linux server with KVM and want that isolation without Docker or Incus.
+
+- **A server over ssh**: a Linux server with systemd and KVM (`/dev/kvm`). Enter `user@host` or a name from your ssh config, which must connect without prompts. Sandboxes keep running while your laptop sleeps.
+- **This computer**: the Linux machine your Manager runs on, or this Mac. On a Mac, Firecrab runs its VMs inside its own Debian VM (its microManager), which needs Apple silicon M3 or later and macOS 15 or later for nested virtualization.
+
+A sandbox in Firecrab can't reach the server, the server's network or other sandboxes. Its gateway, a second small VM next to it, allows outbound TLS connections to allowed domains, and nothing else gets out: Firecrab isolates the sandbox's network and only lets it connect to its gateway. The sandbox doesn't resolve DNS names. Its disk persists while it sleeps. If its work finishes while Recur is closed, it shuts down on its own.
+
+### Let Recur set it up
+
+In **Settings > Sandboxes**, pick **Firecracker (Firecrab)** and where it runs. Recur inspects the target without changing anything, and reports the OS, KVM, and whether Firecrab is installed and responding. For anything missing it shows the exact commands, and runs them only after you click **Install**:
+
+- **Linux**: the Firecrab installer from the release Recur was built against (0.4.4), downloaded from GitHub and verified against that release's checksum before it runs. It runs as your user and uses sudo for steps that need root. If sudo needs a password, **Install** opens a terminal where you type it. If the `dnsmasq` service that the installer adds holds the DNS port, Recur offers to stop it, since Firecrab's networks need that port.
+- **Mac**: Firecrab's CLI, verified the same way, then `firecrab service install`, which downloads Debian and Firecracker and starts Firecrab's VM. This installs the latest Firecrab release, regardless of the version Recur was built against.
+
+The first sandbox builds Recur's image on that machine inside a temporary Debian VM, which takes a few minutes, once. Recur's VMs, networks and security groups there have names that start with `recur-`.
+
+### Set it up yourself
+
+1. Install Firecrab following [its installation guide](https://github.com/SteelCrab/firecrab/blob/v0.4.4/public-docs/getting-started/installation.md). On Linux: `curl -fsSL https://github.com/SteelCrab/firecrab/releases/download/v0.4.4/install.sh | bash`. On a Mac: its CLI, then `firecrab service install`.
+2. Check that `curl http://127.0.0.1:5523/api/info` responds on that machine.
+3. In **Settings > Sandboxes**, choose **Add provider…**, **Firecracker (Firecrab)**, and where it runs. **Check** shows the Firecrab and Firecracker versions and free space, or what's wrong and the command that fixes it. A server without KVM is reported when a sandbox first starts, with a command to check.
+
+How it differs from Docker:
+
+- Firecrab's API on that machine has no authentication. Any process running there as any user, or on a Mac any program, can control every Firecrab VM, including Recur's sandboxes, and get into them. Use a server that only you log in to.
+- A sandbox's port for Recur is forwarded on all of the server's addresses, and Firecrab only lets through connections from the server itself.
+- There are no snapshots, so **Start ready** isn't available and every sandbox starts from Recur's image.
+- Recur's Firecrab support has been tested against a real Firecrab (its API, image import and networks) but not yet with a running VM, because the machine it was built on had no KVM. Let us know what you find.

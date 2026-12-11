@@ -278,7 +278,7 @@ impl Auth {
     }
 
     /// The caller holds the state lock through refresh and persistence.
-    async fn access_credentials(
+    pub(crate) async fn access_credentials(
         &self,
         st: &State,
         account_id: &str,

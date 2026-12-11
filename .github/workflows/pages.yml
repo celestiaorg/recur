@@ -5,7 +5,19 @@ name: Pages
 on:
   push:
     branches: [main]
-    paths: ["src-web/**", "src-docs/**", "bundles/**", ".github/workflows/pages.yml"]
+    paths:
+      - "src-web/**"
+      - "src-docs/**"
+      - "bundles/**"
+      - ".github/workflows/pages.yml"
+      # The phone page at /pair/ (mise run site:phone).
+      - "crates/remote/web/**"
+      - "crates/remote/src/server/web.rs"
+      - "crates/phone-link/**"
+      - "crates/ui/assets/icons/**"
+      - "crates/ui/assets/file-icons/**"
+      - "scripts/build-phone-site.mjs"
+      - "Cargo.lock"
   workflow_dispatch:
 
 permissions:
@@ -14,7 +26,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  group: pages-deploy
   cancel-in-progress: false
 
 jobs:
@@ -43,6 +55,10 @@ jobs:
       - run: pnpm --dir src-web run build
         env:
           VITE_DOWNLOADS_URL: ${{ vars.DOWNLOADS_URL }}
+      # simplify: the phone page is built from main, which can be ahead of the hosts people
+      # run. The page tells the user to update the host when it calls a method the host lacks;
+      # building from the latest release tag would avoid that.
+      - run: mise run site:phone
       - run: pnpm --dir src-docs install --frozen-lockfile
       - run: pnpm --dir src-docs run build
         env:

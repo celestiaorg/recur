@@ -222,6 +222,10 @@ impl Engine {
         self.remove_loop(handle);
         self.gov.release_loop();
         self.publish_resource();
+        if self.check_not_released(&handle.id).is_err() {
+            self.drain_queued().await;
+            return;
+        }
         if let Some(w) = &wrap {
             self.emit_settled_wrap_up(handle, w).await;
         }

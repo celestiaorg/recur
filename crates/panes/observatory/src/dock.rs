@@ -18,10 +18,10 @@ use gpui_kit::{
     Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
-use recur_services::api::GLOBAL_TERMINALS;
+use recur_services::api::{GLOBAL_TERMINALS, TerminalService};
 use recur_services::{AppEvent, Services};
 use recur_terminal_view::{
-    FindBarEvent, TerminalBackend, TerminalEvent, TerminalFindBar, TerminalOptions,
+    BackendCall, FindBarEvent, TerminalBackend, TerminalEvent, TerminalFindBar, TerminalOptions,
     TerminalPrefs as FontPrefs, TerminalThemeInfo, TerminalView, ThemeContext,
     resolve_terminal_font,
 };
@@ -37,41 +37,67 @@ use recur_view_core::run::{run_label, workspace_run, workspace_runs};
 use recur_view_core::{AppState, call};
 use recur_view_review::style::hsla;
 
-/// Session calls a pane makes, through `TerminalService` (the desktop's PTY manager behind it).
+/// Session calls a pane makes, through `TerminalService`: the desktop's PTY manager, or another
+/// machine's.
 pub struct ServicesBackend(pub Services);
 
+impl ServicesBackend {
+    fn call<F: Future<Output = recur_services::Result<()>> + Send>(
+        &self,
+        id: &str,
+        f: impl FnOnce(Arc<dyn TerminalService>, String) -> F + Send + 'static,
+    ) -> BackendCall {
+        let (t, id) = (self.0.terminal.clone(), id.to_string());
+        Box::pin(async move {
+            let _ = f(t, id).await;
+        })
+    }
+}
+
 impl TerminalBackend for ServicesBackend {
-    fn attach(&self, id: &str) -> Result<Vec<u8>, String> {
-        let b64 = futures::executor::block_on(self.0.terminal.attach_terminal(id))
-            .map_err(|e| e.message)?;
-        base64::engine::general_purpose::STANDARD
-            .decode(b64.as_bytes())
-            .map_err(|e| e.to_string())
+    fn attach(&self, id: &str) -> BackendCall<Result<Vec<u8>, String>> {
+        let (t, id) = (self.0.terminal.clone(), id.to_string());
+        Box::pin(async move {
+            let b64 = t.attach_terminal(&id).await.map_err(|e| e.message)?;
+            base64::engine::general_purpose::STANDARD
+                .decode(b64.as_bytes())
+                .map_err(|e| e.to_string())
+        })
     }
 
-    fn detach(&self, id: &str) {
-        let _ = futures::executor::block_on(self.0.terminal.detach_terminal(id));
+    fn detach(&self, id: &str) -> BackendCall {
+        self.call(id, |t, id| async move { t.detach_terminal(&id).await })
     }
 
-    fn ack(&self, id: &str, n: usize) {
-        let _ = futures::executor::block_on(self.0.terminal.ack_terminal(id, n as i64));
+    fn ack(&self, id: &str, n: usize) -> BackendCall {
+        self.call(id, move |t, id| async move {
+            t.ack_terminal(&id, n as i64).await
+        })
     }
 
-    fn write(&self, id: &str, data: &[u8]) {
-        let s = String::from_utf8_lossy(data);
-        let _ = futures::executor::block_on(self.0.terminal.write_terminal(id, &s));
+    fn write(&self, id: &str, data: &[u8]) -> BackendCall {
+        let s = String::from_utf8_lossy(data).into_owned();
+        self.call(id, |t, id| async move { t.write_terminal(&id, &s).await })
     }
 
-    fn resize(&self, id: &str, cols: u16, rows: u16) {
-        let _ = futures::executor::block_on(self.0.terminal.resize_terminal(
-            id,
-            i64::from(cols),
-            i64::from(rows),
-        ));
+    fn resize(&self, id: &str, cols: u16, rows: u16) -> BackendCall {
+        self.call(id, move |t, id| async move {
+            t.resize_terminal(&id, i64::from(cols), i64::from(rows))
+                .await
+        })
     }
 
-    fn clear_replay(&self, id: &str) {
-        let _ = futures::executor::block_on(self.0.terminal.clear_terminal(id));
+    fn clear_replay(&self, id: &str) -> BackendCall {
+        self.call(id, |t, id| async move { t.clear_terminal(&id).await })
+    }
+
+    /// A connection keeps its calls in order, so typing does not wait out a round trip per key.
+    fn writes_in_flight(&self, id: &str) -> usize {
+        if recur_domain::machine_of(id).is_some() {
+            32
+        } else {
+            1
+        }
     }
 }
 
@@ -130,8 +156,8 @@ pub struct DockProps {
 }
 
 pub struct TerminalDock {
-    state: Entity<AppState>,
-    services: Services,
+    pub(crate) state: Entity<AppState>,
+    pub(crate) services: Services,
     backend: Arc<dyn TerminalBackend>,
     workspace_id: String,
     pub props: DockProps,
@@ -151,6 +177,11 @@ pub struct TerminalDock {
     run_task: Option<Task<()>>,
     reorder_task: Option<Task<()>>,
     released: bool,
+    /// The machine the tabs are on.
+    place: Option<String>,
+    /// There were tabs when a move began.
+    had_tabs: bool,
+    closed_by_move: bool,
     seen_workspace: Option<recur_domain::Workspace>,
     /// The terminal theme context and what it was built from (`theme_key`).
     theme_memo: Option<(u64, ThemeContext)>,
@@ -158,6 +189,7 @@ pub struct TerminalDock {
     hidden: Vec<recur_term::Info>,
     bg_menu: bool,
     bg_hover: bool,
+    pub(crate) ports: crate::dock_ports::Ports,
     _subs: Vec<Subscription>,
 }
 
@@ -271,15 +303,42 @@ impl TerminalDock {
             run_task: None,
             reorder_task: None,
             released: false,
+            place: None,
+            had_tabs: false,
+            closed_by_move: false,
             seen_workspace: None,
             theme_memo: None,
             hidden: Vec::new(),
             bg_menu: false,
             bg_hover: false,
+            ports: Default::default(),
             _subs: subs,
         };
+        d.place = d.state.read(cx).place(&d.workspace_id);
         d.mount(window, cx);
         d
+    }
+
+    /// The workspace is on another machine now, and its terminals ended there.
+    fn note_move(&mut self, cx: &mut Context<Self>) {
+        let s = self.state.read(cx);
+        let (place, moving) = (
+            s.place(&self.workspace_id),
+            s.moving(&self.workspace_id).is_some(),
+        );
+        self.had_tabs |= moving && !self.tabs.is_empty();
+        if place == self.place {
+            self.had_tabs &= moving;
+            return;
+        }
+        self.place = place;
+        self.closed_by_move = std::mem::take(&mut self.had_tabs) || !self.tabs.is_empty();
+        let ids: Vec<String> = self.tabs.drain(..).map(|t| t.id).collect();
+        for id in ids {
+            self.drop_pane(&id, cx);
+        }
+        self.active_id.clear();
+        self.emit_tabs(cx);
     }
 
     pub fn workspace_id(&self) -> &str {
@@ -901,6 +960,10 @@ impl TerminalDock {
                 .detach();
                 self.emit_tabs(cx);
             }
+            TerminalEvent::OpenLink(url) => {
+                let ws = self.workspace_id.clone();
+                self.state.update(cx, |s, cx| s.open_link(url, &ws, cx));
+            }
             TerminalEvent::Exit(code) => self.on_exit(id, *code, cx),
             TerminalEvent::FindResults {
                 index,
@@ -971,7 +1034,11 @@ impl TerminalDock {
 
     /// Run requests and focus requests from elsewhere (titlebar, palette, chat chips).
     fn state_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.watch_ports(cx);
         let ws = self.workspace_id.clone();
+        if !self.global() {
+            self.note_move(cx);
+        }
         if !self.loading && self.state.update(cx, |s, _| s.take_opened_terminals(&ws)) {
             self.adopt_new(window, cx);
         }
@@ -1468,6 +1535,9 @@ impl TerminalDock {
                     .on_click(cx.guarded_listener(|d, _, window, cx| d.run_or_stop(window, cx))),
             ));
         }
+        if let Some(ports) = self.render_ports(cx) {
+            strip = strip.trailing(ports);
+        }
         if !self.hidden.is_empty() {
             strip = strip.trailing(self.render_hidden(cx));
         }
@@ -1560,7 +1630,11 @@ impl TerminalDock {
         if self.loading {
             panes = panes.child(term_empty("Starting shell…", &t));
         } else if self.tabs.is_empty() {
-            panes = panes.child(term_empty("No terminals. Press + to start one.", &t));
+            let why = match self.closed_by_move {
+                true => "The terminals closed when the workspace moved. Press + to start one here.",
+                false => "No terminals. Press + to start one.",
+            };
+            panes = panes.child(term_empty(why, &t));
         }
         for tab in &self.tabs {
             let Some(p) = self.panes.get(&tab.id) else {

@@ -1,0 +1,115 @@
+---
+title: Recur on your phone
+description: Follow and steer the agents on your computer from a phone
+---
+
+# Recur on your phone
+
+A phone can follow the agents on a computer that runs Recur, from a page on Recur's website or one the computer serves. From it you can:
+
+- see what needs you, what is working and what to pick up, as in the Inbox
+- answer permission requests, questions and decisions, and approve plans
+- find any workspace, and pause, resume or stop it, retry one that stopped on a limit, or remove one you are done with
+- read a chat as it streams, send a message, steer or stop the agent, choose the mode, model and effort of the next message (in Autopilot, its workflow and policy), and open another chat or close one
+- type `/` for prompt actions (such as `/commit` or `/review`) and skills; an action goes to the chat it would go to on the desktop, and suggests its arguments as you type
+- read what changed, in a workspace, a turn or a pull request, file by file
+- start a workspace
+- look at pull requests, their files and their checks, and comment, approve or merge
+
+Touch and hold a workspace for what you can do with it. Touch and hold **Send** while an agent runs to queue a message where a tap would steer, or the other way round, following **Queue follow-ups while an agent runs** in the host's settings.
+
+The agents, code and logins stay on the computer. The phone is a window onto them, and closing it stops nothing.
+
+Paired with a [Manager](/concepts/machines), or with a computer that shows other machines, the phone shows all of them: one list, with a small icon on a workspace that runs somewhere else, and notifications of every machine's agents. **New** has **Runs on**, and a machine that lacks the project gets it first. It can also start in a [sandbox](/concepts/sandboxes); a sleeping one wakes when you send something, and its menu has **Wake** and **Sleep now**. While a machine is out of reach its workspaces are dimmed, and their chats and changes are the last backup, with its time.
+
+## Set it up
+
+The computer is the host. Either run the app and allow remote control, or run Recur without a window:
+
+```sh
+recur config set remoteControl true   # in the running app
+recur host install                    # or: a host that starts by itself
+```
+
+Then make a pairing code:
+
+```sh
+recur host pair --kind phone
+```
+
+In the app, it is **Pair a phone** in Settings > Machines. **Use a Tailscale address…** beside the code is for a phone that opens this computer's own page instead.
+
+Scan the QR code with the phone's camera. The code works once, for ten minutes. Nothing else is needed: no Tailscale, no port forwarding, no account.
+
+**iPhone and iPad.** The installed app is paired separately from Safari, so install it first: open the link in Safari, then tap **Share** and **Add to Home Screen**. Open Recur from the home screen, tap **Scan QR code** and point the camera at the code on the host. Pasting the link into the code field works too.
+
+**Android.** Pair in the browser, then choose **Install app** or **Add to Home screen** from its menu.
+
+### How it connects
+
+The page now comes from Recur's website, `recur.build/pair`, not from your computer. The QR code holds the pairing code and your computer's public key, after the `#` of the address, which the browser never sends to the website.
+
+The page connects to that key with [iroh](https://iroh.computer), through a relay run by n0, the company behind iroh. The connection is encrypted end to end to the key in the QR code, so only your computer can answer it. The relay sees encrypted traffic and the two public keys, your phone's and your computer's, and nothing else. Recur runs no server.
+
+n0 offers its public relays for light use, with rate limits. `recur config set remoteRelay off`, or **Relay > Off** in **Settings > Machines**, turns this path off, and phones then need Tailscale.
+
+### Use a paid or your own relay
+
+For more than light use, buy a relay at [iroh.computer](https://iroh.computer), or run [iroh-relay](https://docs.iroh.computer) yourself. In **Settings > Machines**, choose **Relay > Your own or paid relay**, and enter its address and, if it needs one, its token. On a machine without a screen, run `recur config set remoteRelay https://relay.example.com`, put the token in `secrets.json` in its data folder as `"remoteRelayToken": "…"`, and restart `recur-host`.
+
+The relay's address and token go in the QR code, and the page keeps them with that computer's pairing. Pair the phone again after you change the relay or its token.
+
+One phone page can be paired with several computers. Scan each one's code. Switch between them in the page's **Settings**. Notifications come from the one you last turned them on for.
+
+The website's page can be newer or older than Recur on your computer. When the two do not fit, the page says which one to update.
+
+### With Tailscale instead
+
+Your computer can also serve the page itself. Install [Tailscale](https://tailscale.com) on the computer and the phone, sign in on both, then on the computer run
+
+```sh
+tailscale serve --bg 7391
+```
+
+It prints an address such as `https://mini.your-tailnet.ts.net`. Make a pairing code for that address:
+
+```sh
+recur host pair --kind phone --url https://mini.your-tailnet.ts.net
+```
+
+On iPhone and iPad, install the page first as above, then type the code in the installed app.
+
+A host can also listen on a tailnet address directly, with `recur host --listen 100.x.y.z:7391` or the `remoteListen` setting, and pair with `--url http://100.x.y.z:7391`. Tailscale still encrypts the traffic, and the page works, but without HTTPS there are no notifications and the page cannot open while the host is away.
+
+Do not use `tailscale funnel` or another tunnel that puts the host on the public internet. Pairing would still be required, but anyone could try.
+
+## Notifications
+
+In the page, open **Settings** (the gear) and turn on notifications. You hear when an agent asks for permission, asks a question or needs a decision, and when a chat finishes that nobody is looking at.
+
+A notification says that something needs you and nothing else: no code, prompts or commands. It goes from your computer, encrypted for your phone, through the browser's own push service (Apple's, Google's or Mozilla's). Recur runs no server for it.
+
+Notifications need HTTPS, which Recur's website and `tailscale serve` both provide. On iPhone and iPad they also need the installed app (iOS 16.4 or later).
+
+## What a phone may do
+
+A paired phone holds a token for that host only. It may do what is listed at the top of this page and nothing else. It cannot open a terminal, read files other than the changed ones, change any file directly, see or change settings and keys, or turn off permission prompts.
+
+It can send messages to your agents and approve what they ask for, so treat a paired phone like an unlocked computer. A long request has to be scrolled to its end before it can be allowed, and an approval from the phone allows that one call; "for the rest of the turn" is only on the desktop.
+
+Lost the phone? On the host:
+
+```sh
+recur host devices
+recur host revoke <id>
+```
+
+That closes its connection at once and stops its notifications.
+
+The phone keeps the names, branches and counts of your projects, workspaces and pull requests, so its lists show at once, and the drafts and queued messages you typed. It keeps nothing from chats or commands. **Forget this host** in its settings, or revoking it, removes all of it.
+
+## When the host is away
+
+The page says it is offline. You can still write to a chat: **Queue** keeps the message on the phone, shown as waiting to send, and it survives a reload. Tap its **×** to take it back into the composer. When the host is back, the page sends queued messages in order, each after the turn before it ends. Answers, approvals, **Stop** and everything else still need the host.
+
+If the connection breaks while something is being sent, the page asks the host for the result when it returns, also after a reload. It never sends the same message twice. If the host restarted meanwhile, or the page was closed and opened again, it says that the message may or may not have been sent, so check the chat before you send it again.

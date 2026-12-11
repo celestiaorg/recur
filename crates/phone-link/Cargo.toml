@@ -1,0 +1,30 @@
+[package]
+name = "recur-phone-link"
+description = "How the phone page on Recur's website reaches a host over iroh: the protocol names and relays both ends share, and the browser's end, compiled to wasm."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+iroh.workspace = true
+rqrr = { version = "0.11", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+getrandom-02 = { package = "getrandom", version = "0.2", features = ["js"] }
+tokio = { version = "1", default-features = false, features = ["io-util"] }
+tokio-tungstenite = { version = "0.30", default-features = false }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+
+[dev-dependencies]
+qrcodegen.workspace = true
+
+[lints]
+workspace = true

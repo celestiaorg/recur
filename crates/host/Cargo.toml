@@ -1,0 +1,35 @@
+[package]
+name = "recur-host"
+description = "The headless Recur host: the backend without a window, served to paired devices."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "recur-host"
+path = "src/main.rs"
+
+[dependencies]
+recur-platform.workspace = true
+recur-remote.workspace = true
+recur-services.workspace = true
+recur-store.workspace = true
+recur-term.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+recur-domain.workspace = true
+recur-services = { workspace = true, features = ["fake"] }
+base64.workspace = true
+futures.workspace = true
+parking_lot.workspace = true
+regex.workspace = true
+serde_json.workspace = true
+tokio-tungstenite.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

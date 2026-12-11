@@ -8,16 +8,17 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use recur_domain::{
-    Agent, AgentSkill, Artifact, AttentionCounts, BranchChoice, BriefAction, BriefingCounts,
-    BriefingSnapshot, ChatAttachment, ChatItem, Commit, CompatibleFlagDim, CompatibleProvider,
-    CopyFilesPreview, DiffLine, DiffStat, Escalation, FeedItem, FileContent, FileDiff,
-    FileDiffResult, FileSearchHit, FileSearchResult, Finding, Group, InboxItem, IssueRef,
-    OpenInTarget, OpenPathResult, OutlineSymbol, PendingLineComment, PermissionRequest, Policy, Pr,
-    PrComment, PrParticipant, PrReaction, Project, ProjectGroup, ReplaceResult, Resource,
-    ScheduledPrompt, SearchHit, SearchOpts, SearchResult, SessionView, Settings, SymbolDef,
-    SymbolRef, TreeEntry, UpdateWorkspaceResult, UserQuestion, Workspace, WorkspaceBrief,
-    WorkspaceChanges, WorkspaceChatTab, WorkspaceContext, WorkspaceLandState, WorkspaceOverview,
-    WorkspaceState, WorktreeCommitResult,
+    Activity, Agent, AgentSkill, Artifact, AttentionCounts, BranchChoice, BriefAction,
+    BriefingCounts, BriefingSnapshot, ChatAttachment, ChatItem, Commit, CompatibleFlagDim,
+    CompatibleProvider, CopyFilesPreview, DiffLine, DiffStat, Escalation, FeedItem, FileContent,
+    FileDiff, FileDiffResult, FileSearchHit, FileSearchResult, Finding, Group, InboxItem, IssueRef,
+    OpenInTarget, OpenPathResult, OutlineSymbol, PendingLineComment, PermissionRequest, Place,
+    Policy, Pr, PrComment, PrParticipant, PrReaction, Project, ProjectGroup, ReplaceResult,
+    Resource, SaveHave, SaveImport, SaveManifest, SaveMark, SavePart, ScheduledPrompt, SearchHit,
+    SearchOpts, SearchResult, SessionView, Settings, SymbolDef, SymbolRef, TreeEntry,
+    UpdateWorkspaceResult, UserQuestion, Workspace, WorkspaceBrief, WorkspaceChanges,
+    WorkspaceChatTab, WorkspaceContext, WorkspaceLandState, WorkspaceOverview, WorkspaceRelease,
+    WorkspaceStart, WorkspaceState, WorktreeCommitResult,
 };
 use recur_engine::chat::tabs::apply_chat_tab_order;
 use recur_engine::view::chat_surface::peel_chat_surface;
@@ -1800,6 +1801,189 @@ fake_services! {
         }
     }
 
+    ManagerService {
+        async fn sandbox_settings(&self) -> Result<SandboxSettings> {
+            Ok(SandboxSettings::default())
+        }
+
+        async fn save_sandbox_provider(&self, provider: &SandboxProvider, key: &str) -> Result<String> {
+            Ok("p1".into())
+        }
+
+        async fn delete_sandbox_provider(&self, id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn check_sandbox_provider(&self, id: &str) -> Result<SandboxCheck> {
+            Ok(SandboxCheck::default())
+        }
+
+        async fn try_sandbox_provider(&self, id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn probe_sandbox_provider(&self, provider: &SandboxProvider) -> Result<SandboxCheck> {
+            Ok(SandboxCheck {
+                name: "OrbStack, Docker 28.3.2".into(),
+                stops_when_done: true,
+                ..SandboxCheck::default()
+            })
+        }
+
+        async fn docker_contexts(&self) -> Result<Vec<DockerContext>> {
+            Ok(Vec::new())
+        }
+
+        async fn plan_incus(&self, host: &str) -> Result<SandboxSetup> {
+            Ok(SandboxSetup::default())
+        }
+
+        async fn set_up_incus(&self, host: &str, commands: &[String]) -> Result<SandboxSetup> {
+            Ok(SandboxSetup::default())
+        }
+
+        async fn plan_firecrab(&self, host: &str) -> Result<SandboxSetup> {
+            Ok(SandboxSetup::default())
+        }
+
+        async fn set_up_firecrab(&self, host: &str, commands: &[String]) -> Result<SandboxSetup> {
+            Ok(SandboxSetup::default())
+        }
+
+        async fn remove_incus(&self, provider: &str, boxes: bool) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        async fn save_sandbox_profile(&self, profile: &SandboxProfile) -> Result<String> {
+            Ok("f1".into())
+        }
+
+        async fn delete_sandbox_profile(&self, id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn set_sandbox_limits(&self, limits: &SandboxLimits) -> Result<()> {
+            Ok(())
+        }
+
+        async fn prepare_sandbox(&self, provider: &str, project_id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn delete_prepared_sandbox(&self, provider: &str, project_id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn delete_sandbox_orphan(&self, provider: &str, name: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn start_sandbox(&self, start: &SandboxStart) -> Result<String> {
+            unanswered()
+        }
+
+        async fn sandbox_action(&self, workspace_id: &str, action: SandboxAction) -> Result<()> {
+            Ok(())
+        }
+
+        async fn add_machine(&self, target: &str, code: &str) -> Result<String> {
+            unanswered()
+        }
+
+        async fn plan_host(&self, id: &str) -> Result<HostPlan> {
+            unanswered()
+        }
+
+        async fn install_host(&self, id: &str, changes: &[String], force: bool) -> Result<()> {
+            Ok(())
+        }
+
+        async fn plan_uninstall(&self, machine: &str, erase: bool) -> Result<HostPlan> {
+            unanswered()
+        }
+
+        async fn uninstall_host(&self, machine: &str, erase: bool, force: bool) -> Result<()> {
+            Ok(())
+        }
+
+        async fn host_jobs(&self) -> Result<Vec<HostJob>> {
+            Ok(self.with(|s| s.host_jobs.clone()))
+        }
+
+        async fn cancel_host_job(&self, id: &str) -> Result<()> {
+            self.with(|s| s.host_jobs.retain(|j| j.id != id));
+            Ok(())
+        }
+
+        async fn rename_machine(&self, machine: &str, name: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn forget_machine(&self, machine: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn retry_machine(&self, machine: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn list_conflicts(&self) -> Result<Vec<PlaceConflict>> {
+            Ok(Vec::new())
+        }
+
+        async fn resolve_conflict(&self, workspace_id: &str, machine: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn save_status(&self, workspace_id: &str) -> Result<SaveStatus> {
+            Ok(SaveStatus::default())
+        }
+
+        async fn saves_overview(&self) -> Result<SavesOverview> {
+            Ok(SavesOverview::default())
+        }
+
+        async fn set_saving(&self, machine: &str, on: bool) -> Result<()> {
+            Ok(())
+        }
+
+        async fn delete_saves(&self, workspace_id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn ensure_project(&self, machine: &str, project_id: &str) -> Result<String> {
+            unanswered()
+        }
+
+        async fn list_project_setups(&self) -> Result<Vec<ProjectSetup>> {
+            Ok(Vec::new())
+        }
+
+        async fn cancel_project_setup(&self, machine: &str, project_id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn move_workspace(&self, workspace_id: &str, machine: &str, stop: bool) -> Result<String> {
+            Ok(workspace_id.to_owned())
+        }
+
+        async fn cancel_move(&self, workspace_id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn recover_workspace(&self, workspace_id: &str, machine: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn copy_missing_files(&self, workspace_id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn list_moves(&self) -> Result<Vec<WorkspaceMove>> {
+            Ok(Vec::new())
+        }
+    }
+
     ObservatoryService {
         async fn add_finding_note(&self, workspace_id: &str, finding_id: &str, body: &str) -> Result<Finding> {
             unanswered()
@@ -1852,6 +2036,66 @@ fake_services! {
     }
 
     ProjectsService {
+        async fn branch_tip(&self, project_id: &str, branch: &str) -> Result<String> {
+            unanswered()
+        }
+
+        async fn fetch_branch_tip(&self, project_id: &str, branch: &str) -> Result<String> {
+            unanswered()
+        }
+
+        async fn bundle_branch(&self, project_id: &str, branch: &str, have: &[String]) -> Result<SavePart> {
+            unanswered()
+        }
+
+        async fn put_branch(&self, project_id: &str, branch: &str, tip: &str, bundle: &Option<SavePart>) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        async fn export_project(&self, project_id: &str) -> Result<ProjectInstall> {
+            unanswered()
+        }
+
+        async fn bundle_project(&self, project_id: &str) -> Result<SavePart> {
+            unanswered()
+        }
+
+        async fn list_copied_files(&self, project_id: &str) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        async fn missing_copied_files(&self, project_id: &str, paths: &[String]) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        async fn read_copied_file(&self, project_id: &str, path: &str) -> Result<String> {
+            Ok(String::new())
+        }
+
+        async fn put_copied_file(&self, project_id: &str, path: &str, data: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn copy_files_into(&self, workspace_id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn read_project_bundle(&self, sha256: &str, offset: i64) -> Result<String> {
+            Ok(String::new())
+        }
+
+        async fn put_project_bundle(&self, part: &SavePart, offset: i64, data: &str) -> Result<i64> {
+            unanswered()
+        }
+
+        async fn install_project(&self, install: &ProjectInstall) -> Result<Project> {
+            unanswered()
+        }
+
+        async fn cancel_project_install(&self, token: &str) -> Result<()> {
+            Ok(())
+        }
+
         async fn add_project(&self, p: &Project) -> Result<Project> {
             let name = or(&p.name, "new-project").to_owned();
             let is_git = p.is_git || !p.repo_path.contains("no-git");
@@ -1936,6 +2180,30 @@ fake_services! {
                 names.insert(0, preferred);
             }
             Ok(branch_choices(&names))
+        }
+
+        async fn clone_repository(&self, url: &str, parent: &str) -> Result<String> {
+            let name = url.trim_end_matches(".git").rsplit('/').next().unwrap_or_default();
+            Ok(format!("{parent}/{name}"))
+        }
+
+        async fn list_directories(&self, path: &str, hidden: bool) -> Result<DirListing> {
+            let path = if path.is_empty() { "/home/dev" } else { path };
+            let dir = |name: &str, repo| DirEntry {
+                name: name.to_owned(),
+                path: format!("{}/{name}", path.trim_end_matches('/')),
+                repo,
+            };
+            let mut dirs = vec![dir("code", false), dir("storefront", true)];
+            if hidden {
+                dirs.insert(0, dir(".config", false));
+            }
+            Ok(DirListing {
+                parent: path.rsplit_once('/').map(|(p, _)| if p.is_empty() { "/" } else { p }.to_owned()).filter(|p| p != path).unwrap_or_default(),
+                path: path.to_owned(),
+                dirs,
+                truncated: false,
+            })
         }
 
         async fn list_project_groups(&self) -> Result<Vec<ProjectGroup>> {
@@ -2163,6 +2431,10 @@ fake_services! {
             Ok(Pr { state: "Merged".into(), group: "merged".into(), ..pr })
         }
 
+        async fn open_branch_pr(&self, project_id: &str, workspace: &Workspace, tip: &str, force: bool) -> Result<String> {
+            Ok(workspace.id.clone())
+        }
+
         async fn ready_pr(&self, pr_id: &str) -> Result<Pr> {
             PrsService::set_pr_draft(self, pr_id, false).await
         }
@@ -2315,6 +2587,115 @@ fake_services! {
 
         async fn list_pending_questions(&self) -> Result<Vec<UserQuestion>> {
             Ok(Vec::new())
+        }
+    }
+
+    SavesService {
+        async fn activity(&self) -> Result<Activity> {
+            Ok(Activity::default())
+        }
+
+        async fn list_save_marks(&self) -> Result<Vec<SaveMark>> {
+            Ok(self.with(|s| {
+                s.workspaces
+                    .iter()
+                    .filter(|w| !w.archived && !w.is_main)
+                    .map(|w| SaveMark {
+                        workspace_id: w.id.clone(),
+                        generation: w.generation,
+                        mark: "fake.0".into(),
+                        reason: String::new(),
+                    })
+                    .collect()
+            }))
+        }
+
+        async fn take_save(&self, workspace_id: &str, have: &SaveHave) -> Result<SaveManifest> {
+            unanswered()
+        }
+
+        async fn read_save_part(&self, workspace_id: &str, sha256: &str, offset: i64) -> Result<String> {
+            Ok(String::new())
+        }
+
+        async fn quiesce(&self, workspace_id: &str, stop: bool, wait_ms: i64, hold_ms: i64) -> Result<()> {
+            Ok(())
+        }
+
+        async fn unquiesce(&self, workspace_id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn release(
+            &self,
+            workspace_id: &str,
+            to: &Place,
+            generation: i64,
+            digest: &str
+        ) -> Result<WorkspaceRelease> {
+            Ok(WorkspaceRelease {
+                workspace_id: workspace_id.to_owned(),
+                generation,
+                to: to.clone(),
+                digest: digest.to_owned(),
+                recovered: false,
+            })
+        }
+
+        async fn begin_import(&self, project_id: &str, manifest: &SaveManifest) -> Result<SaveImport> {
+            Ok(SaveImport {
+                workspace_id: manifest.workspace_id.clone(),
+                digest: manifest.digest.clone(),
+                ..SaveImport::default()
+            })
+        }
+
+        async fn put_save_part(
+            &self,
+            workspace_id: &str,
+            sha256: &str,
+            offset: i64,
+            data: &str
+        ) -> Result<i64> {
+            Ok(offset)
+        }
+
+        async fn prepare_import(&self, workspace_id: &str) -> Result<SaveImport> {
+            Ok(SaveImport {
+                workspace_id: workspace_id.to_owned(),
+                prepared: true,
+                ..SaveImport::default()
+            })
+        }
+
+        async fn activate(&self, release: &WorkspaceRelease) -> Result<Workspace> {
+            unanswered()
+        }
+
+        async fn drop_import(&self, workspace_id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn list_imports(&self) -> Result<Vec<SaveImport>> {
+            Ok(Vec::new())
+        }
+
+        async fn supersede(&self, workspace_id: &str, to: &Place, generation: i64) -> Result<bool> {
+            Ok(true)
+        }
+
+        async fn discard_copy(
+            &self,
+            workspace_id: &str,
+            generation: i64,
+            keep: bool,
+            force: bool
+        ) -> Result<Option<Workspace>> {
+            Ok(None)
+        }
+
+        async fn make_permanent(&self, workspace_id: &str) -> Result<Workspace> {
+            unanswered()
         }
     }
 
@@ -2506,6 +2887,24 @@ fake_services! {
             unanswered()
         }
 
+        async fn get_forwarded_projects(&self) -> Result<Vec<String>> {
+            Ok(self.with(|s| s.forwarded.clone()))
+        }
+
+        async fn set_forwarded_project(&self, project_id: &str, on: bool) -> Result<()> {
+            self.with(|s| {
+                s.forwarded.retain(|p| p != project_id);
+                if on {
+                    s.forwarded.push(project_id.to_owned());
+                }
+            });
+            Ok(())
+        }
+
+        async fn get_runs_on(&self) -> Result<BTreeMap<String, String>> {
+            Ok(self.with(|s| s.runs_on.clone()))
+        }
+
         // Last-open workspace and view; survives a reload within a spec.
         async fn get_shell_state(&self) -> Result<ShellState> {
             Ok(self.with(|s| s.shell_state.clone().unwrap_or_default()))
@@ -2525,6 +2924,11 @@ fake_services! {
         }
 
         async fn set_issues_view(&self, v: &IssuesView) -> Result<()> {
+            Ok(())
+        }
+
+        async fn set_runs_on(&self, project_id: &str, machine: &str) -> Result<()> {
+            self.with(|s| s.runs_on.insert(project_id.to_owned(), machine.to_owned()));
             Ok(())
         }
 
@@ -2569,6 +2973,10 @@ fake_services! {
 
         async fn list_terminal_dock_chrome(&self) -> Result<Vec<TerminalDockChrome>> {
             Ok(Vec::new())
+        }
+
+        async fn list_ports(&self, workspace_id: &str) -> Result<Vec<WorkspacePort>> {
+            Ok(self.with(|s| s.ports.get(workspace_id).cloned().unwrap_or_default()))
         }
 
         async fn list_terminals(&self, workspace_id: &str) -> Result<Vec<TermInfo>> {
@@ -2656,6 +3064,10 @@ fake_services! {
 
         async fn create_workspace(&self, project_id: &str, name: &str, base_branch: &str, mode: &str, prompt: &str, autonomy: &str, simplify: Option<bool>) -> Result<Workspace> {
             Ok(created_workspace(project_id, base_branch, mode, None))
+        }
+
+        async fn begin_workspace(&self, start: &WorkspaceStart) -> Result<Workspace> {
+            unanswered()
         }
 
         async fn create_workspace_chat(&self, workspace_id: &str) -> Result<WorkspaceChatTab> {
@@ -2766,6 +3178,15 @@ fake_services! {
             Ok(())
         }
 
+        async fn mark_workspace_merged(&self, workspace_id: &str) -> Result<Workspace> {
+            let w = self.with(|s| workspace_or_empty(s, workspace_id));
+            Ok(with_mock_worktree(&Workspace {
+                state: WorkspaceState::Merged,
+                status_label: "merged".into(),
+                ..w
+            }))
+        }
+
         async fn merge_workspace(&self, workspace_id: &str, method: &str) -> Result<Workspace> {
             let w = self.with(|s| workspace_or_empty(s, workspace_id));
             Ok(with_mock_worktree(&Workspace {
@@ -2830,6 +3251,10 @@ fake_services! {
         }
 
         async fn open_workspace_in(&self, workspace_id: &str, target_id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn open_ssh_in(&self, ssh: &str, path: &str, target_id: &str) -> Result<()> {
             Ok(())
         }
 

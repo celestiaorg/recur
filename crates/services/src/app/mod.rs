@@ -12,6 +12,7 @@
 mod assets;
 mod bridge;
 pub(crate) mod bundle;
+mod clients;
 mod code;
 mod conductor;
 mod editor_session;
@@ -19,9 +20,11 @@ mod issues;
 mod lsp;
 mod model_catalog;
 mod open_path;
+mod project_install;
 mod projects;
 mod prs;
 mod rt;
+mod saves;
 mod settings;
 mod shell;
 mod simple;
@@ -32,8 +35,10 @@ mod workspaces;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use parking_lot::Mutex;
 use recur_agent::Provider;
@@ -56,8 +61,10 @@ use recur_usage::UsageService;
 use crate::events::{AppEvent, EventHub};
 use crate::{Error, Services};
 
+pub use clients::Clients;
 pub use code::LooseFiles;
 pub use editor_session::merge_editor_session;
+pub use recur_engine::clients::ClientId;
 pub use shell::{clamp_shell_state, known_shell_view};
 pub use terminal_persist::persist_delay;
 
@@ -166,7 +173,11 @@ pub struct AppServices {
     providers: Providers,
     pub(crate) term: recur_term::Manager,
     pub(crate) term_persist: terminal_persist::Persist,
+    pub(crate) ports: terminals::Ports,
     pub(crate) restore_mu: tokio::sync::Mutex<()>,
+    installing: tokio::sync::Mutex<()>,
+    /// The project installs under way, by their tokens.
+    installs: Mutex<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>,
     pub(crate) lsp: recur_lsp::Manager,
     pub(crate) index: recur_code::IndexHub,
     pub(crate) loose: LooseFiles,
@@ -174,6 +185,8 @@ pub struct AppServices {
     pub(crate) shell: shell::ShellStore,
     pub(crate) catalog: bundle::CatalogCache,
     pub(crate) usage: Arc<UsageService>,
+    /// Checkouts' join keys, and when the git config each was read from changed.
+    pub(crate) remote_keys: Mutex<HashMap<String, (SystemTime, String)>>,
     /// Serializes `OpenPath`.
     pub(crate) open_mu: tokio::sync::Mutex<()>,
 }
@@ -197,24 +210,29 @@ impl AppServices {
             ]
         }));
         let env_scrub = trackers.secret_env();
+        let codex = Arc::new(CodexProvider::new(CodexConfig {
+            data_dir: config.data_dir.clone(),
+            home: None,
+            settings: settings.clone(),
+            env_scrub: env_scrub.clone(),
+            seed_auth_from: None,
+        }));
         let providers = Providers {
             claude: Arc::new(ClaudeProvider::new(ClaudeConfig {
+                // Where no turn goes to it, it is not asked for its models either.
+                bin: match opts.pin {
+                    Some(_) => "/nonexistent/claude".into(),
+                    None => String::new(),
+                },
                 turn_pid_dir: config.data_dir.join("claude-turns"),
                 projects_dir: claude_projects_dir(config.home.as_deref()),
-                ..Default::default()
             })),
             cursor: Arc::new(CursorProvider::new(CursorConfig {
                 data_dir: config.data_dir.clone(),
                 settings: settings.clone(),
                 home: config.home.clone(),
             })),
-            codex: Arc::new(CodexProvider::new(CodexConfig {
-                data_dir: config.data_dir.clone(),
-                home: None,
-                settings: settings.clone(),
-                env_scrub: env_scrub.clone(),
-                seed_auth_from: None,
-            })),
+            codex: Arc::clone(&codex),
             chatgpt: Arc::new(ChatGPTProvider::new(
                 config.data_dir.clone(),
                 settings.clone(),
@@ -229,6 +247,10 @@ impl AppServices {
                         AcpConfig {
                             data_dir: config.data_dir.clone(),
                             env_scrub: env_scrub.clone(),
+                            chatgpt: Some(Arc::new({
+                                let codex = Arc::clone(&codex);
+                                move || codex.login()
+                            })),
                         },
                     ))
                 })
@@ -342,8 +364,11 @@ impl AppServices {
                 config,
                 providers,
                 term_persist: terminal_persist::Persist::new(weak.clone()),
+                ports: Default::default(),
                 term,
                 restore_mu: tokio::sync::Mutex::new(()),
+                installing: tokio::sync::Mutex::new(()),
+                installs: Mutex::default(),
                 lsp,
                 index,
                 loose: LooseFiles::default(),
@@ -351,6 +376,7 @@ impl AppServices {
                 shell: shell::ShellStore::default(),
                 catalog: bundle::CatalogCache::default(),
                 usage,
+                remote_keys: Mutex::default(),
                 open_mu: tokio::sync::Mutex::new(()),
             }
         });
@@ -422,9 +448,10 @@ impl AppServices {
             });
     }
 
-    /// The window lost or regained key status.
+    /// This process's window lost or regained key status.
     pub fn set_app_focused(&self, focused: bool) {
-        self.engine.set_app_focused(focused);
+        self.clients()
+            .set_app_focused(ClientId::IN_PROCESS, focused);
     }
 
     /// App teardown: loops and chats are cancelled and joined, terminal tabs

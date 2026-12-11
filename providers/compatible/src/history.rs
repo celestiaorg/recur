@@ -2,7 +2,6 @@
 //! turn.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 use std::path::Path;
 
 use base64::Engine as _;
@@ -22,78 +21,20 @@ use crate::types::{
 /// limits; the oldest groups drop first.
 pub const MAX_HISTORY_BYTES: usize = 8 << 20;
 
-/// Codex's default AGENTS.md budget.
-pub const MAX_REPO_RULES_BYTES: u64 = 32 << 10;
-
 /// The AutoResume continuation display. Its turn's
 /// prompt is only a continue note, so the original user row stays in input.
 pub const CHAT_RESUME_DISPLAY: &str = "Recur restarted: continuing";
 
-/// The base prompt, environment, repo rules, then the turn's overlays.
+/// The base prompt, the workspace the engine described, then the turn's
+/// overlays.
 pub fn harness_instructions(req: &TurnRequest) -> String {
-    let wt = req.worktree.to_string_lossy();
     join_system_parts(&[
         RECUR_CODING_PROMPT,
-        &harness_env(&wt),
-        &repo_rules(&wt),
+        &req.workspace_context,
         &req.system_prompt,
         &req.append_system_prompt,
         &req.turn_append_prompt,
     ])
-}
-
-/// The worktree, platform and date block; empty without a worktree.
-pub fn harness_env(worktree: &str) -> String {
-    if worktree.is_empty() {
-        return String::new();
-    }
-    let (os, arch) = go_platform();
-    format!(
-        "## Environment\nWorktree (Bash cwd): {worktree}\nPlatform: {os}/{arch}\nToday's date: {}",
-        chrono::Local::now().format("%Y-%m-%d")
-    )
-}
-
-/// This build's OS and arch as GOOS / GOARCH names (`darwin`, `amd64`).
-pub fn go_platform() -> (&'static str, &'static str) {
-    let os = match std::env::consts::OS {
-        "macos" => "darwin",
-        other => other,
-    };
-    let arch = match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        "x86" => "386",
-        other => other,
-    };
-    (os, arch)
-}
-
-/// The worktree's AGENTS.md (else CLAUDE.md), which Claude Code, Codex and
-/// Cursor load on their own. Regular files only: a symlinked AGENTS.md could
-/// point outside the worktree and ship a secret to the provider.
-pub fn repo_rules(worktree: &str) -> String {
-    if worktree.is_empty() {
-        return String::new();
-    }
-    for name in ["AGENTS.md", "CLAUDE.md"] {
-        let p = Path::new(worktree).join(name);
-        match std::fs::symlink_metadata(&p) {
-            Ok(m) if m.file_type().is_file() => {}
-            _ => continue,
-        }
-        let Ok(f) = std::fs::File::open(&p) else {
-            continue;
-        };
-        let mut b = Vec::new();
-        let _ = f.take(MAX_REPO_RULES_BYTES).read_to_end(&mut b);
-        let body = String::from_utf8_lossy(&b);
-        let body = body.trim();
-        if !body.is_empty() {
-            return format!("## Repo instructions ({name})\n{body}");
-        }
-    }
-    String::new()
 }
 
 /// Non-blank trimmed parts joined by a blank line.

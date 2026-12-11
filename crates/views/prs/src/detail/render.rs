@@ -853,6 +853,12 @@ impl PrDetail {
         // In a workspace the tab row is the center's (`PrHead`) and the header leads the
         // conversation.
         let hosted = self.host_ws.is_some();
+        let offline = (!hosted)
+            .then(|| {
+                let id = self.pr_id(cx);
+                recur_view_widgets::offline::offline_strip(self.state(), &id, cx)
+            })
+            .flatten();
         let header = (!hosted).then(|| self.header(pr.as_deref(), window, cx));
         let tabs = (!hosted).then(|| self.tabs(pr.as_deref(), None, window, cx));
         let tab = self.tab(cx);
@@ -955,6 +961,7 @@ impl PrDetail {
                     }
                 }),
             )
+            .children(offline)
             .children(header)
             .child(split)
             // The open line notes' text boxes: the card stack may be a cached view, so they

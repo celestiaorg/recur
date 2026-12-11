@@ -4,26 +4,11 @@ use std::collections::{BTreeMap, HashSet};
 
 use recur_domain::{PermissionRequest, UserQuestion, Workspace};
 
-const RUN_ACTIVE: [&str; 5] = ["queued", "planning", "coding", "reviewing", "verifying"];
-const RUN_SETTLED_PAUSE: [&str; 4] = ["idle", "artifact", "phase missing", "loop refs missing"];
+use recur_engine::view::modes::{RUN_ACTIVE, RUN_SETTLED_PAUSE};
 
 /// Whether the autopilot has (ever) been engaged (`domain.Workspace.HasRun`).
 pub fn ws_has_run(w: &Workspace) -> bool {
     w.has_run()
-}
-
-/// The autopilot currently owns the worktree, plus a live paused/escalated goroutine that will
-/// resume editing. Walker-idle pauses are settled: the human can commit/merge.
-pub fn ws_run_active(w: Option<&Workspace>) -> bool {
-    let Some(w) = w else { return false };
-    let state = w.state.as_str();
-    if state.is_empty() {
-        return false;
-    }
-    if RUN_ACTIVE.contains(&state) || state == "escalated" {
-        return true;
-    }
-    state == "paused" && !RUN_SETTLED_PAUSE.contains(&w.phase.as_str())
 }
 
 /// Amber pulse: any live agent (Maestro included) or an in-flight loop. Escalated is "needs
@@ -141,7 +126,7 @@ use recur_engine::view::modes as rules;
 pub use recur_engine::view::modes::{
     CatalogModel, ModelPick, NEW_CHAT_TITLE, chat_has_started, default_model_for_mode,
     is_mode_default_selection, picker_after_mode_change, resolved_default_for_mode, ws_chat_held,
-    ws_create_failed, ws_setup_status,
+    ws_create_failed, ws_run_active, ws_setup_status,
 };
 
 /// How a chat tab's agent may act. The mode belongs to the chat session; the rules over it

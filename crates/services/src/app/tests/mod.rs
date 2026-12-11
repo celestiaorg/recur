@@ -4,12 +4,15 @@
 
 mod assets;
 mod bundle;
+mod clients;
 mod code_service;
 mod codex_login;
 mod editor_session;
 mod model_catalog;
 mod observatory;
 mod open_path;
+mod projects;
+mod saves;
 mod services;
 mod settings;
 mod shell;

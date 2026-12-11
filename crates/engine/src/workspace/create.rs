@@ -250,6 +250,37 @@ impl Engine {
         name: &str,
         base_branch: &str,
     ) -> Result<Workspace> {
+        let rec = self.creating_row(project_id, name, base_branch).await?;
+        let repo = self.store.project(project_id).map(|p| p.repo_path);
+        let mgr = self.git_manager(&repo.unwrap_or_default());
+        let saved = {
+            let _id = self.id_mu.lock().await;
+            let id = self.mint_workspace_id(project_id, Some(&mgr)).await;
+            let rec = Workspace {
+                branch: self.workspace_branch(&recur_git::workspace_slug(&id)),
+                id,
+                ..rec
+            };
+            self.store
+                .add_workspace(rec)
+                .map_err(|e| EngineError(e.to_string()))?
+        };
+        self.publish_loop_updated(
+            &saved.id,
+            saved.state.clone(),
+            &saved.phase,
+            saved.iteration,
+        );
+        Ok(saved)
+    }
+
+    /// The row of a workspace to be made, without its id and branch.
+    pub(super) async fn creating_row(
+        &self,
+        project_id: &str,
+        name: &str,
+        base_branch: &str,
+    ) -> Result<Workspace> {
         let proj = self
             .store
             .project(project_id)
@@ -275,36 +306,19 @@ impl Engine {
         if name.is_empty() {
             name = DEFAULT_WORKSPACE_TITLE.into();
         }
-        let mgr = self.git_manager(&proj.repo_path);
-        let saved = {
-            let _id = self.id_mu.lock().await;
-            let id = self.mint_workspace_id(project_id, Some(&mgr)).await;
-            let rec = Workspace {
-                id: id.clone(),
-                project_id: project_id.to_owned(),
-                r#type: recur_domain::WORKSPACE_SOLO.into(),
-                group: Group::Active,
-                goal: name.clone(),
-                short: truncate(&name, 48),
-                status_label: STATUS_CREATING.into(),
-                phase: PHASE_CREATING.into(),
-                branch: self.workspace_branch(&recur_git::workspace_slug(&id)),
-                base_branch: base,
-                last: "creating".into(),
-                elapsed_label: "just now".into(),
-                ..Workspace::default()
-            };
-            self.store
-                .add_workspace(rec)
-                .map_err(|e| EngineError(e.to_string()))?
-        };
-        self.publish_loop_updated(
-            &saved.id,
-            saved.state.clone(),
-            &saved.phase,
-            saved.iteration,
-        );
-        Ok(saved)
+        Ok(Workspace {
+            project_id: project_id.to_owned(),
+            r#type: recur_domain::WORKSPACE_SOLO.into(),
+            group: Group::Active,
+            short: truncate(&name, 48),
+            goal: name,
+            status_label: STATUS_CREATING.into(),
+            phase: PHASE_CREATING.into(),
+            base_branch: base,
+            last: "creating".into(),
+            elapsed_label: "just now".into(),
+            ..Workspace::default()
+        })
     }
 
     pub(crate) fn start_allocate(&self, rec: Workspace) {
@@ -838,6 +852,18 @@ impl Engine {
 
     /// Overlays glob-matched files from the checkout onto a new worktree
     /// before setup_cmd (bounded by the hook timeout and `cancel`).
+    /// The project's copied files, for a workspace that was made without them.
+    pub async fn copy_files_into(&self, workspace_id: &str) -> crate::core::Result<()> {
+        let ws = self.store.workspace(workspace_id);
+        let proj = ws.as_ref().and_then(|w| self.store.project(&w.project_id));
+        let (Some(ws), Some(proj)) = (ws, proj) else {
+            return Err("workspace not found".into());
+        };
+        self.copy_project_files(&CancellationToken::new(), &proj, &ws.worktree_path)
+            .await
+            .map_err(crate::core::EngineError)
+    }
+
     pub(crate) async fn copy_project_files(
         &self,
         cancel: &CancellationToken,

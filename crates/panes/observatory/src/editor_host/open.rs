@@ -1171,7 +1171,7 @@ impl Observatory {
         );
         cx.background_spawn(async move {
             if is_abs_filesystem_path(&path) {
-                return crate::workspace_file::read_external_editor_file(&svc, &path)
+                return crate::workspace_file::read_external_editor_file(&svc, &wid, &path)
                     .await
                     .map_err(recur_services::Error::new);
             }

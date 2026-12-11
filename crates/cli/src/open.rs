@@ -62,6 +62,10 @@ pub fn resolve_open_arg(arg: &str) -> Result<String, String> {
 
 pub fn send_or_launch(abs: &str) -> Result<(), String> {
     let sock = paths::open_sock_path()?;
+    // The app offers to stop the host; where there is no app, the host opens the path itself.
+    if openipc::headless_owner(Path::new(&sock)) && launch_recur(abs).is_ok() {
+        return Ok(());
+    }
     let err = match call_open(&sock, abs) {
         Ok(()) => return Ok(()),
         Err(e) => e,

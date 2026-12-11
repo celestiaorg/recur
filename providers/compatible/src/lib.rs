@@ -11,6 +11,7 @@ pub mod flags;
 mod harness;
 pub mod history;
 pub mod prompt;
+mod sandbox;
 pub mod sse;
 pub mod status;
 pub mod tools;
@@ -48,6 +49,7 @@ pub const HARNESS_CAPS: ProviderCaps = ProviderCaps {
         http: false,
         stdio: false,
     },
+    mcp_call_hold: None,
 };
 
 /// One user-configured endpoint, registered under its own slug.
@@ -215,6 +217,13 @@ impl Provider for CompatibleProvider {
             .clone()
             .or_else(|| recur_store::paths::data_dir().ok());
         run_harness(&config, &client, data_root, req, cx).await
+    }
+
+    /// This machine's key and headers for the endpoint, which sign a sandbox's requests.
+    fn login(&self) -> Option<std::sync::Arc<dyn recur_agent::ModelLogin>> {
+        Some(std::sync::Arc::new(sandbox::CompatibleLogin {
+            config: self.config(),
+        }))
     }
 
     /// History lives in the Recur store, so any stored handle (a previous

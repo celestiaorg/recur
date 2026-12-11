@@ -3,7 +3,7 @@
 //! `schedulesVersion` so the lists refresh.
 
 use recur_ui::guard::Guarded;
-use recur_view_core::{ObserveState as _, Topics};
+use recur_view_core::{ObserveState as _, Topics, place_id};
 use std::time::Duration;
 
 use gpui_kit::base::input::{InputEvent, InputState, Textarea, TextareaState};
@@ -14,11 +14,12 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
     relative,
 };
-use recur_domain::{BranchChoice, ScheduledPrompt};
+use recur_domain::{BranchChoice, ScheduledPrompt, Settings, machine_of};
 use recur_engine::view::loops::{
     LoopInfo, PolicyInfo, default_loop_id, default_policy_id, enabled_loops, enabled_policies,
     fallback_loops, fallback_policies,
 };
+use recur_services::api::NEW_SANDBOX;
 use recur_ui::fonts::weight;
 use recur_ui::logic::date_time::Kind as DateTimeKind;
 use recur_ui::shadow::with_shadow;
@@ -38,7 +39,8 @@ use recur_view_core::modes::{
 use recur_view_core::{ScheduleEditorRequest, ViewContext};
 
 use crate::dialog::{cycle, window_keys};
-use crate::new_task::{picker_trigger, simplify_chip};
+use crate::new_task::{picker_trigger, project_options, simplify_chip};
+use crate::runs_on::{machines, picked, runs_on_select, set_up_first, sync_runs_on};
 
 const LOOP_PLACEHOLDER: &str = "What should the workflow work on each run?";
 const AGENT_PLACEHOLDER: &str =
@@ -221,12 +223,14 @@ pub struct ScheduleEditor {
     preview_task: Option<Task<()>>,
     branches: Vec<BranchChoice>,
     branches_loading: bool,
-    branch_key: Option<String>,
+    /// The machine and the project.
+    branch_key: Option<(String, String)>,
     branch_task: Option<Task<()>>,
     models: Vec<CatalogModel>,
     loops: Vec<LoopInfo>,
     policies: Vec<PolicyInfo>,
     seen_settings: Option<Option<recur_domain::Settings>>,
+    seen_rev: u64,
     local_zone: String,
     return_focus: Option<FocusHandle>,
     prompt: Entity<TextareaState>,
@@ -236,6 +240,7 @@ pub struct ScheduleEditor {
     time: Entity<DateTimeField>,
     repo_sel: Entity<Select>,
     branch_sel: Entity<Select>,
+    runs_on_sel: Entity<Select>,
     repeat_sel: Entity<Select>,
     zone_sel: Entity<Select>,
     mode_sel: Entity<Select>,
@@ -342,6 +347,7 @@ impl ScheduleEditor {
         let repo_sel = mk("Repository", false, window, cx);
         let branch_sel = mk("Base branch", true, window, cx);
         branch_sel.update(cx, |s, cx| s.set_icon(Some(IconName::GitBranch), cx));
+        let runs_on_sel = runs_on_select(window, cx);
         let ghost = TriggerStyle {
             no_outline: true,
             kb_ring: true,
@@ -435,6 +441,11 @@ impl ScheduleEditor {
                     this.choose_project(v, cx);
                 }
             }),
+            cx.guarded_subscribe(&runs_on_sel, |this, _, ev: &SelectEvent, cx| {
+                if let SelectEvent::Change(v) = ev {
+                    this.run_on(picked(v), cx);
+                }
+            }),
             cx.guarded_subscribe(&branch_sel, |this, _, ev: &SelectEvent, cx| {
                 if let SelectEvent::Change(v) = ev
                     && let Some(d) = this.draft.as_mut()
@@ -507,6 +518,7 @@ impl ScheduleEditor {
             loops: fallback_loops(),
             policies: fallback_policies(),
             seen_settings: None,
+            seen_rev: 0,
             local_zone: local_time_zone(),
             return_focus: None,
             prompt,
@@ -516,6 +528,7 @@ impl ScheduleEditor {
             time,
             repo_sel,
             branch_sel,
+            runs_on_sel,
             repeat_sel,
             zone_sel,
             mode_sel,
@@ -563,9 +576,11 @@ impl ScheduleEditor {
             return;
         }
         if self.draft.is_some() {
-            let settings = self.vcx.state.read(cx).settings.clone();
-            if self.seen_settings.as_ref() != Some(&settings) {
+            let settings = self.settings(cx).cloned();
+            let rev = self.vcx.state.read(cx).model_catalog_rev();
+            if self.seen_settings.as_ref() != Some(&settings) || self.seen_rev != rev {
                 self.seen_settings = Some(settings);
+                self.seen_rev = rev;
                 self.refresh_catalogs(cx);
             }
         }
@@ -574,39 +589,28 @@ impl ScheduleEditor {
     /// `refreshCatalogs`: loops and policies, then the model catalog (normalizing the draft's
     /// flags against it).
     fn refresh_catalogs(&mut self, cx: &mut Context<Self>) {
-        let svc = self.vcx.services.clone();
+        let id = self.place(cx);
+        let on = id.clone();
+        let (loops, load) = self.vcx.state.update(cx, |s, cx| {
+            (s.load_loops(&id, cx), s.load_model_catalog_on(&id, cx))
+        });
         cx.spawn(async move |this, cx| {
-            let loops = svc.bundle.list_loops().await.unwrap_or_default();
-            let policies = svc.bundle.list_policies().await.unwrap_or_default();
+            let (loops, policies) = loops.await;
             let _ = this.update(cx, |m, cx| {
-                if !loops.is_empty() {
-                    m.loops = loops
-                        .into_iter()
-                        .map(|l| LoopInfo {
-                            id: l.id,
-                            name: l.name,
-                            hint: l.hint,
-                        })
-                        .collect();
+                if m.place(cx) == id {
+                    m.loops = loops;
+                    m.policies = policies;
+                    cx.notify();
                 }
-                if !policies.is_empty() {
-                    m.policies = policies
-                        .into_iter()
-                        .map(|p| PolicyInfo {
-                            id: p.id,
-                            name: p.name,
-                            hint: p.hint,
-                        })
-                        .collect();
-                }
-                cx.notify();
             });
         })
         .detach();
-        let load = self.vcx.state.update(cx, |s, cx| s.load_model_catalog(cx));
         cx.spawn(async move |this, cx| {
             let models = load.await;
             let _ = this.update(cx, |m, cx| {
+                if m.place(cx) != on {
+                    return;
+                }
                 if let Some(d) = m.draft.as_mut() {
                     let flags: FlagMap = d.flags.clone();
                     d.flags = normalize_flags(&flags_for_model(&models, &d.model), Some(&flags));
@@ -618,21 +622,56 @@ impl ScheduleEditor {
         .detach();
     }
 
+    fn project_id(&self) -> String {
+        let d = self.draft.as_ref();
+        d.map(|d| d.project_id.clone()).unwrap_or_default()
+    }
+
+    /// The machine the schedule runs on: its own once it is saved.
+    fn runs_on(&self, cx: &App) -> String {
+        match &self.draft {
+            Some(d) if !d.id.is_empty() => machine_of(&d.id).unwrap_or_default().to_owned(),
+            Some(d) => {
+                let s = self.vcx.state.read(cx);
+                match s.runs_on(&d.project_id) {
+                    key if key.starts_with(NEW_SANDBOX) => {
+                        s.place(&d.project_id).unwrap_or_default()
+                    }
+                    key => key,
+                }
+            }
+            None => String::new(),
+        }
+    }
+
+    /// [`Self::runs_on`] as an id.
+    fn place(&self, cx: &App) -> String {
+        place_id(&self.runs_on(cx))
+    }
+
+    fn settings<'a>(&self, cx: &'a App) -> Option<&'a Settings> {
+        self.vcx.state.read(cx).settings_on(&self.place(cx))
+    }
+
     fn branches_effect(&mut self, cx: &mut Context<Self>) {
         let id = self
             .draft
             .as_ref()
             .map(|d| d.project_id.clone())
             .unwrap_or_default();
-        if id.is_empty() || self.branch_key.as_deref() == Some(id.as_str()) {
+        let key = (self.runs_on(cx), id.clone());
+        if id.is_empty() || self.branch_key.as_ref() == Some(&key) {
             return;
         }
-        self.branch_key = Some(id.clone());
+        let services = match set_up_first(&id, &key.0, self.vcx.state.read(cx)) {
+            Some(_) => Ok(self.vcx.services.clone()),
+            None => self.vcx.services.at(&key.0, &id),
+        };
+        self.branch_key = Some(key);
         self.branches.clear();
         self.branches_loading = true;
-        let services = self.vcx.services.clone();
         self.branch_task = Some(cx.spawn(async move |this, cx| {
-            let r = services.projects.list_branches(&id).await;
+            let r = async { services?.projects.list_branches(&id).await }.await;
             let _ = this.update(cx, |m, cx| {
                 match r {
                     Ok(rows) => m.branches = rows,
@@ -697,7 +736,12 @@ impl ScheduleEditor {
         self.cron_help = false;
         let (projects, settings) = {
             let s = self.vcx.state.read(cx);
-            (s.projects.clone(), s.settings.clone())
+            let wanted = req.schedule.as_ref().map(|p| &p.project_id);
+            let id = wanted.or(req.project_id.as_ref());
+            let target = s.projects.iter().find(|p| Some(&p.id) == id);
+            let id = target.or(s.projects.first()).map_or("", |p| &p.id);
+            self.models = s.peek_model_catalog_on(id).to_vec();
+            (s.projects.clone(), s.settings_on(id).cloned())
         };
         let d = draft_for(
             &req,
@@ -723,7 +767,8 @@ impl ScheduleEditor {
         self.time.update(cx, |s, cx| s.set_value(&time, cx));
         self.branch_key = None;
         self.preview_key = None;
-        self.seen_settings = Some(settings);
+        self.seen_settings = Some(self.settings(cx).cloned());
+        self.seen_rev = self.vcx.state.read(cx).model_catalog_rev();
         self.refresh_catalogs(cx);
         self.branches_effect(cx);
         self.preview_effect(cx);
@@ -759,6 +804,7 @@ impl ScheduleEditor {
             .project(id)
             .map(|p| p.base_branch.clone())
             .unwrap_or_default();
+        let from = self.place(cx);
         let Some(d) = self.draft.as_mut() else {
             return;
         };
@@ -767,13 +813,50 @@ impl ScheduleEditor {
         }
         d.project_id = id.to_string();
         d.base_branch = base;
+        let to = self.place(cx);
+        self.moved(&from, &to, cx);
         self.branches_effect(cx);
         cx.notify();
     }
 
+    /// Picks the machine (drivers and specs).
+    pub fn run_on(&mut self, key: &str, cx: &mut Context<Self>) {
+        let (from, project) = (self.place(cx), self.project_id());
+        self.vcx
+            .state
+            .update(cx, |s, cx| s.set_runs_on(&project, key, cx));
+        let to = self.place(cx);
+        self.moved(&from, &to, cx);
+        self.branches_effect(cx);
+        cx.notify();
+    }
+
+    /// The draft's models, workflow and policy are those of the machine it runs on.
+    fn moved(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        let Some(d) = self.draft.as_mut() else {
+            return;
+        };
+        if from != to {
+            let state = self.vcx.state.read(cx);
+            let settings = state.settings_on(to).cloned();
+            self.models = state.peek_model_catalog_on(to).to_vec();
+            let def = resolved_default_for_mode(
+                ChatMode::from_key(&d.mode).key(),
+                settings.as_ref(),
+                &self.models,
+            );
+            d.model = def.model;
+            d.flags = def.flags;
+            d.loop_id = default_loop_id(settings.as_ref());
+            d.policy_id = default_policy_id(settings.as_ref());
+            self.seen_settings = Some(settings);
+            self.refresh_catalogs(cx);
+        }
+    }
+
     /// `pickMode`: follow the new mode's default model only while on the old mode's default.
     fn pick_mode(&mut self, m: ChatMode, cx: &mut Context<Self>) {
-        let settings = self.vcx.state.read(cx).settings.clone();
+        let settings = self.settings(cx).cloned();
         let models = self.models.clone();
         let Some(d) = self.draft.as_mut() else {
             return;
@@ -794,11 +877,12 @@ impl ScheduleEditor {
         cx.notify();
     }
 
-    pub fn can_save(&self) -> bool {
+    pub fn can_save(&self, cx: &App) -> bool {
         let Some(d) = &self.draft else {
             return false;
         };
         !d.prompt.trim().is_empty()
+            && !self.vcx.state.read(cx).offline(&self.place(cx))
             && !d.model.is_empty()
             && !d.base_branch.is_empty()
             && !self.branches_loading
@@ -808,7 +892,7 @@ impl ScheduleEditor {
     }
 
     pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_save() || self.busy {
+        if !self.can_save(cx) || self.busy {
             return;
         }
         let Some(d) = &self.draft else {
@@ -823,9 +907,18 @@ impl ScheduleEditor {
         self.busy = true;
         self.error.clear();
         cx.notify();
-        let services = self.vcx.services.clone();
+        let (services, key) = (self.vcx.services.clone(), self.runs_on(cx));
+        let missing = set_up_first(&p.project_id, &key, self.vcx.state.read(cx)).is_some();
         cx.spawn_in(window, async move |this, cx| {
-            let r = services.projects.save_scheduled_prompt(&p).await;
+            let r = async {
+                if missing {
+                    let there = services.manager.ensure_project(&key, &p.project_id);
+                    p.project_id = there.await?;
+                }
+                let there = services.at(&key, &p.project_id)?;
+                there.projects.save_scheduled_prompt(&p).await
+            }
+            .await;
             let _ = this.update_in(cx, |m, window, cx| {
                 m.busy = false;
                 match r {
@@ -857,6 +950,9 @@ impl ScheduleEditor {
         if !self.branches_loading && !self.branches.is_empty() {
             v.push(self.branch_sel.focus_handle(cx));
         }
+        if d.id.is_empty() && !machines(&d.project_id, self.vcx.state.read(cx)).is_empty() {
+            v.push(self.runs_on_sel.focus_handle(cx));
+        }
         v.push(self.prompt.read(cx).focus_handle(cx));
         v.push(self.repeat_sel.focus_handle(cx));
         if d.cadence == "once" {
@@ -878,7 +974,7 @@ impl ScheduleEditor {
             v.extend(self.model_pickers.read(cx).focus_handles(cx));
         }
         v.push(self.simplify_focus.clone());
-        if self.can_save() && !self.busy {
+        if self.can_save(cx) && !self.busy {
             v.push(self.go_focus.clone());
         }
         v
@@ -888,6 +984,7 @@ impl ScheduleEditor {
         [
             &self.repo_sel,
             &self.branch_sel,
+            &self.runs_on_sel,
             &self.repeat_sel,
             &self.zone_sel,
             &self.mode_sel,
@@ -954,14 +1051,9 @@ impl ScheduleEditor {
         let vw = f32::from(window.viewport_size().width);
         let (projects, settings) = {
             let s = self.vcx.state.read(cx);
-            (s.projects.clone(), s.settings.clone())
+            (s.projects.clone(), self.settings(cx).cloned())
         };
-        let repo_opts: Vec<SelectOption> = projects
-            .iter()
-            .map(|p| {
-                SelectOption::new(p.id.clone(), p.name.clone()).pic(p.pic.clone(), p.color.clone())
-            })
-            .collect();
+        let repo_opts = project_options(&projects);
         let project = projects.iter().find(|p| p.id == d.project_id).cloned();
         let slot: recur_ui::widgets::select::IconSlot = match project {
             Some(r) => std::rc::Rc::new(move |_, _| {
@@ -1000,9 +1092,13 @@ impl ScheduleEditor {
             }
             s.set_disabled(disabled.then_some(t.pane), cx);
             if s.trigger() != &trig {
-                s.set_trigger_style(trig, cx);
+                s.set_trigger_style(trig.clone(), cx);
             }
         });
+        let places = machines(&d.project_id, self.vcx.state.read(cx));
+        sync_runs_on(&self.runs_on_sel, &places, &self.runs_on(cx), &trig, cx);
+        self.runs_on_sel
+            .update(cx, |s, cx| s.set_disabled(editing.then_some(t.pane), cx));
         let cadence = d.cadence.clone();
         self.repeat_sel.update(cx, |s, cx| {
             if s.value().as_ref() != cadence {
@@ -1186,7 +1282,11 @@ impl ScheduleEditor {
                     .min_w_0()
                     .flex_1()
                     .child(div().flex_none().child(self.repo_sel.clone()))
-                    .child(div().flex_none().child(self.branch_sel.clone())),
+                    .child(div().flex_none().child(self.branch_sel.clone()))
+                    .children(
+                        (!machines(&self.project_id(), self.vcx.state.read(cx)).is_empty())
+                            .then(|| div().flex_none().child(self.runs_on_sel.clone())),
+                    ),
             )
             .child(
                 div()
@@ -1358,8 +1458,10 @@ impl ScheduleEditor {
             window,
             cx,
         ));
-        if !self.error.is_empty() {
-            let e = self.error.clone();
+        let state = self.vcx.state.read(cx);
+        let offline = state.offline_reason(&self.project_id());
+        let e = offline.unwrap_or_else(|| self.error.clone());
+        if !e.is_empty() {
             foot = foot.child(
                 div()
                     .debug_selector({
@@ -1379,7 +1481,7 @@ impl ScheduleEditor {
                     ),
             );
         }
-        let can = self.can_save() && !self.busy;
+        let can = self.can_save(cx) && !self.busy;
         let editing = !d.id.is_empty();
         let mut go = recur_ui::style::primary_button("sc-go", (!can).then_some(t.pane), cx)
             .debug_selector(move || format!("sc-go:{}", if can { "on" } else { "off" }))

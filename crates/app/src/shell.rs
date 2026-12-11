@@ -330,8 +330,10 @@ impl Shell {
             let on = s.view == ViewName::Detail
                 && s.selected_workspace().is_some()
                 && !recur_view_core::modes::ws_main_blocked(s.selected_workspace());
-            menu_state.open_in = Some(on);
+            menu_state.open_in = Some(on && s.can_open_in(&s.selected_workspace_id));
             menu_state.copy_path = Some(on);
+            let id = &s.selected_workspace_id;
+            menu_state.move_to = Some(on && (s.can_move(id) || s.can_recover(id)));
             menu_state.go_terminals = Some(s.terminal_prefs.page);
             // This runs on every store change: sort the theme lists only when they change.
             let mark = {

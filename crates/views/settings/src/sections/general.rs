@@ -1,5 +1,6 @@
 //! General: Simplify, concurrency caps, agent turns, power, workspace branches and schedules.
 
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
@@ -53,6 +54,107 @@ impl SettingsView {
             .into_any_element()
     }
 
+    fn concurrency_group(
+        &mut self,
+        s: &recur_domain::Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let loops = self.num_field(
+            "max-loops",
+            "Max concurrent workflows",
+            s.max_loops,
+            window,
+            cx,
+        );
+        let agents = self.num_field(
+            "max-agents",
+            "Max concurrent agents",
+            s.max_agents,
+            window,
+            cx,
+        );
+        settings_group("grp-concurrency", "Concurrency")
+            .blurb("How many workflows and agent turns can run at once.")
+            .child(rows(
+                GROUP_ROWS,
+                vec![
+                            Row::new()
+                                .child(copy(
+                                    "max-loops",
+                                    "Max concurrent workflows",
+                                    Some(vec![span(
+                                        "Further workflows wait in queue until a slot frees. Default 4. 0 is unlimited.",
+                                    )]),
+                                    cx,
+                                ))
+                                .child(loops),
+                            Row::new()
+                                .child(copy(
+                                    "max-agents",
+                                    "Max concurrent agents",
+                                    Some(vec![span(
+                                        "Agent turns wait for a free slot. Default 8. 0 is unlimited.",
+                                    )]),
+                                    cx,
+                                ))
+                                .child(agents),
+                        ],
+                window,
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn timeout_rows(
+        &mut self,
+        s: &recur_domain::Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> [Row; 2] {
+        let timeout_v = if s.agent_turn_timeout_minutes == 0 {
+            240
+        } else {
+            s.agent_turn_timeout_minutes
+        };
+        let timeout = self.num_field(
+            "turn-timeout",
+            "Agent turn time limit in minutes",
+            timeout_v,
+            window,
+            cx,
+        );
+        let permission = self.num_field(
+            "permission-timeout",
+            "Permission request time limit in minutes",
+            s.permission_timeout_minutes,
+            window,
+            cx,
+        );
+        [
+                            Row::new()
+                                .child(copy(
+                                    "turn-timeout",
+                                    "Turn time limit",
+                                    Some(vec![span(
+                                        "Minutes before an agent chat turn is stopped. Default 240 (4 hours); max 10080 (7 days). Stop still cancels immediately.",
+                                    )]),
+                                    cx,
+                                ))
+                                .child(timeout),
+                            Row::new()
+                                .child(copy(
+                                    "permission-timeout",
+                                    "Permission request time limit",
+                                    Some(vec![span(
+                                        "Minutes an agent's permission request waits before it is denied. 0 waits until you answer.",
+                                    )]),
+                                    cx,
+                                ))
+                                .child(permission),
+        ]
+    }
+
     pub(crate) fn general_pane(
         &mut self,
         window: &mut Window,
@@ -85,32 +187,8 @@ impl SettingsView {
                 ),
             );
 
-        let loops = self.num_field(
-            "max-loops",
-            "Max concurrent workflows",
-            s.max_loops,
-            window,
-            cx,
-        );
-        let agents = self.num_field(
-            "max-agents",
-            "Max concurrent agents",
-            s.max_agents,
-            window,
-            cx,
-        );
-        let timeout_v = if s.agent_turn_timeout_minutes == 0 {
-            240
-        } else {
-            s.agent_turn_timeout_minutes
-        };
-        let timeout = self.num_field(
-            "turn-timeout",
-            "Agent turn time limit in minutes",
-            timeout_v,
-            window,
-            cx,
-        );
+        let concurrency = self.concurrency_group(&s, window, cx);
+        let [turn_row, permission_row] = self.timeout_rows(&s, window, cx);
         let keep = self.num_field(
             "sched-keep",
             "Keep last N scheduled workspaces per schedule",
@@ -263,53 +341,15 @@ impl SettingsView {
                     .blurb("Keep agents from over-building. They reuse what’s already here and ship the smallest change that works.")
                     .child(rows(GROUP_ROWS, vec![simplify_row], window, cx)),
             )
-            .child(
-                settings_group("grp-concurrency", "Concurrency")
-                    .blurb("How many workflows and agent turns can run at once.")
-                    .child(rows(
-                        GROUP_ROWS,
-                        vec![
-                            Row::new()
-                                .child(copy(
-                                    "max-loops",
-                                    "Max concurrent workflows",
-                                    Some(vec![span(
-                                        "Further workflows wait in queue until a slot frees. Default 4. 0 is unlimited.",
-                                    )]),
-                                    cx,
-                                ))
-                                .child(loops),
-                            Row::new()
-                                .child(copy(
-                                    "max-agents",
-                                    "Max concurrent agents",
-                                    Some(vec![span(
-                                        "Agent turns wait for a free slot. Default 8. 0 is unlimited.",
-                                    )]),
-                                    cx,
-                                ))
-                                .child(agents),
-                        ],
-                        window,
-                        cx,
-                    )),
-            )
+            .child(concurrency)
             .child(
                 settings_group("grp-agents", "Agents")
                     .blurb("How interactive agents run.")
                     .child(rows(
                         GROUP_ROWS,
                         vec![
-                            Row::new()
-                                .child(copy(
-                                    "turn-timeout",
-                                    "Turn time limit",
-                                    Some(vec![span(
-                                        "Minutes before an agent chat turn is stopped. Default 240 (4 hours); max 10080 (7 days). Stop still cancels immediately.",
-                                    )]),
-                                    cx,
-                                ))
-                                .child(timeout),
+                            turn_row,
+                            permission_row,
                             Row::new()
                                 .child(copy(
                                     "queue",
@@ -396,7 +436,7 @@ impl SettingsView {
                         cx,
                     )),
             )
-            .child(
+            .when(self.scope.is_none(), |d| d.child(
                 settings_group("grp-sidebar", "Sidebar")
                     .blurb("Optional pages in the sidebar.")
                     .child(rows(
@@ -427,7 +467,7 @@ impl SettingsView {
                         window,
                         cx,
                     )),
-            )
+            ))
             .into_any_element()
     }
 
@@ -471,6 +511,16 @@ impl SettingsView {
                         0 => 240,
                         m => m,
                     },
+                    cx,
+                );
+            }
+            ("permission-timeout", FieldEvent::Change) => {
+                let n = js_round(number_input_value(&value)).max(0.) as i64;
+                self.save_number(
+                    key,
+                    n,
+                    |s, n| s.permission_timeout_minutes = n,
+                    |s| s.permission_timeout_minutes,
                     cx,
                 );
             }

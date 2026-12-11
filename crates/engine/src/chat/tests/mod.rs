@@ -13,5 +13,5 @@ mod send;
 mod steer;
 mod switch_mode;
 mod tabs;
-mod test_support;
+pub(crate) mod test_support;
 mod wakeups;

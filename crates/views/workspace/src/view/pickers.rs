@@ -33,12 +33,13 @@ impl LoopCatalog {
 }
 
 impl WorkspaceView {
+    /// The settings its agents run with: those of the workspace's machine.
+    pub(crate) fn settings<'a>(&self, cx: &'a App) -> Option<&'a recur_domain::Settings> {
+        self.state.read(cx).settings_on(&self.ws_id)
+    }
+
     fn simplify_setting(&self, cx: &App) -> bool {
-        self.state
-            .read(cx)
-            .settings
-            .as_ref()
-            .is_some_and(|s| s.simplify_enabled())
+        self.settings(cx).is_some_and(|s| s.simplify_enabled())
     }
 
     /// `simplifyOn`.
@@ -60,7 +61,7 @@ impl WorkspaceView {
     }
 
     pub(crate) fn load_simplify(&mut self, id: &str, code: &str, cx: &mut Context<Self>) {
-        if id.is_empty() || code.is_empty() || self.state.read(cx).settings.is_none() {
+        if id.is_empty() || code.is_empty() || self.settings(cx).is_none() {
             return;
         }
         let key = self.key(code);
@@ -133,11 +134,7 @@ impl WorkspaceView {
         code: &str,
         cx: &mut Context<Self>,
     ) -> Task<bool> {
-        if id.is_empty()
-            || code.is_empty()
-            || code == "MA"
-            || self.state.read(cx).settings.is_none()
-        {
+        if id.is_empty() || code.is_empty() || code == "MA" || self.settings(cx).is_none() {
             return Task::ready(false);
         }
         let key = self.key(code);
@@ -171,7 +168,7 @@ impl WorkspaceView {
                 if need_catalog {
                     let load = this
                         .update(cx, |v, cx| {
-                            v.state.update(cx, |s, cx| s.load_model_catalog(cx))
+                            v.state.update(cx, |s, cx| s.load_model_catalog_on(&id, cx))
                         })
                         .ok();
                     if let Some(load) = load {
@@ -185,7 +182,7 @@ impl WorkspaceView {
                 }
                 let ready = this
                     .update(cx, |v, cx| {
-                        !v.catalog_models.is_empty() && v.state.read(cx).settings.is_some()
+                        !v.catalog_models.is_empty() && v.settings(cx).is_some()
                     })
                     .unwrap_or(false);
                 if !ready {
@@ -202,7 +199,7 @@ impl WorkspaceView {
                             .map(|t| t.mode.clone())
                             .unwrap_or_default(),
                     );
-                    let settings = v.state.read(cx).settings.clone();
+                    let settings = v.settings(cx).cloned();
                     let write = |v: &mut Self, next: ChatPickerSnap| {
                         if v.picker_gen.get(&k).copied().unwrap_or(0) == gen_ {
                             v.apply_chat_pickers(&k, next);
@@ -354,7 +351,7 @@ impl WorkspaceView {
         let started = chat_has_started(title.as_deref(), queued.as_deref());
         let (model, flags) = self.dock_model(cx);
         let cur = self.chat_mode(cx);
-        let settings = self.state.read(cx).settings.clone();
+        let settings = self.settings(cx).cloned();
         let pick = picker_after_mode_change(
             cur.key(),
             next.key(),
@@ -461,35 +458,19 @@ impl WorkspaceView {
     }
 
     pub(crate) fn load_loops(&mut self, cx: &mut Context<Self>) {
-        let svc = self.services.clone();
+        let remote = self.services.machines.place(&self.ws_id).is_some();
+        let load = self.state.update(cx, |s, cx| s.load_loops(&self.ws_id, cx));
         cx.spawn(async move |this, cx| {
-            let loops = svc.bundle.list_loops().await.unwrap_or_default();
-            let policies = svc.bundle.list_policies().await.unwrap_or_default();
+            let (loops, policies) = load.await;
             let _ = this.update(cx, |v, cx| {
-                if !loops.is_empty() {
-                    v.catalog_loops = loops
-                        .into_iter()
-                        .map(|l| LoopInfo {
-                            id: l.id,
-                            name: l.name,
-                            hint: l.hint,
-                        })
-                        .collect();
+                v.catalog_loops = loops;
+                v.catalog_policies = policies;
+                if !remote {
+                    cx.set_global(LoopCatalog(
+                        v.catalog_loops.clone(),
+                        v.catalog_policies.clone(),
+                    ));
                 }
-                if !policies.is_empty() {
-                    v.catalog_policies = policies
-                        .into_iter()
-                        .map(|p| PolicyInfo {
-                            id: p.id,
-                            name: p.name,
-                            hint: p.hint,
-                        })
-                        .collect();
-                }
-                cx.set_global(LoopCatalog(
-                    v.catalog_loops.clone(),
-                    v.catalog_policies.clone(),
-                ));
                 v.touch(cx);
             });
         })
@@ -503,7 +484,9 @@ impl WorkspaceView {
             return;
         }
         self.catalog_rev = Some(rev);
-        let load = self.state.update(cx, |s, cx| s.load_model_catalog(cx));
+        let load = self
+            .state
+            .update(cx, |s, cx| s.load_model_catalog_on(&self.ws_id, cx));
         cx.spawn(async move |this, cx| {
             let models = load.await;
             let _ = this.update(cx, |v, cx| {
@@ -518,7 +501,7 @@ impl WorkspaceView {
 
     /// Whether `promptModelsReady`'s preconditions hold, loading the catalog when it is empty.
     pub(crate) fn prompt_models_ready(&mut self, cx: &mut Context<Self>) -> Task<bool> {
-        if self.state.read(cx).settings.is_none() {
+        if self.settings(cx).is_none() {
             toast(
                 ToastKind::Error,
                 "Models are still loading: try again in a moment",
@@ -529,7 +512,9 @@ impl WorkspaceView {
         if !self.catalog_models.is_empty() {
             return Task::ready(true);
         }
-        let load = self.state.update(cx, |s, cx| s.load_model_catalog(cx));
+        let load = self
+            .state
+            .update(cx, |s, cx| s.load_model_catalog_on(&self.ws_id, cx));
         cx.spawn(async move |this, cx| {
             let models = load.await;
             this.update(cx, |v, cx| {

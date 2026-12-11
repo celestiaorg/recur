@@ -7,6 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::APP_CHAT_TOOLS;
 use crate::bus::EngineEvent;
+use crate::clients::ClientId;
 use crate::loops::test_support::CaptureScript;
 use crate::testing::{BusRecorder, TestEngine};
 use crate::turn::test_support::maestro_fixture;
@@ -164,7 +165,7 @@ async fn app_chat_unseen_and_focus() {
     let c = te.store.attention_counts();
     assert_eq!(c.app_unseen, 1);
     assert!(c.dock >= 1, "dock must include app unseen: {c:?}");
-    te.engine.set_app_chat_focus(true, "");
+    te.engine.set_app_chat_focus(ClientId::IN_PROCESS, true, "");
     assert_eq!(te.store.attention_counts().app_unseen, 0);
     te.close().await;
 }

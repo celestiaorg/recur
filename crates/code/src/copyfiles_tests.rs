@@ -382,3 +382,19 @@ fn preview_lists_dir_once_at_any_depth() {
     let anchored = preview(&never(), None, s(src.path()), "apps/*/node_modules/\n");
     assert_eq!(anchored.files.unwrap(), ["apps/web/node_modules/"]);
 }
+
+/// Code that was checked out may have a link where a copy goes.
+#[test]
+fn a_link_leads_no_copy_out() {
+    let (src, dest, out) = (tmp(), tmp(), tmp());
+    let (src, dest, out) = (src.path(), dest.path(), out.path());
+    write(src, "conf/.env", "K=1");
+    write(src, "deps/in/a", "a");
+    write(src, "in/.env", "K=2");
+    std::os::unix::fs::symlink(out, dest.join("conf")).unwrap();
+    std::os::unix::fs::symlink(out, dest.join("in")).unwrap();
+    fs::create_dir(dest.join("deps")).unwrap();
+    std::os::unix::fs::symlink(out, dest.join("deps/in")).unwrap();
+    copy(&never(), None, s(src), s(dest), ".env\ndeps/").unwrap();
+    assert_eq!(fs::read_dir(out).unwrap().count(), 0);
+}

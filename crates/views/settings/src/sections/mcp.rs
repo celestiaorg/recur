@@ -77,7 +77,8 @@ impl SettingsView {
         let mut blurb = vec![span(
             "Search and update issues from chat. Uses the API key in Settings → Integrations. Ask, Plan, and Review can look up issues; Agent can change them.",
         )];
-        let link = linear_on && !key_set;
+        // Integrations are this machine's.
+        let link = linear_on && !key_set && self.scope.is_none();
         if link {
             blurb.push(span(" "));
             blurb.push(span("Connect Linear…").color(t.amber));

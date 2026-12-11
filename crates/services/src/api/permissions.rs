@@ -10,7 +10,7 @@ use crate::Result;
 #[async_trait]
 pub trait PermissionsService: Send + Sync {
     /// AnswerPermission delivers the human's verdict to the waiting agent. It errors
-    /// when the request is already gone (answered in another window, timed out, or
+    /// when the request is already gone (answered by another client, timed out, or
     /// its turn ended), so the UI can drop a stale prompt instead of appearing to
     /// have done something.
     async fn answer_permission(

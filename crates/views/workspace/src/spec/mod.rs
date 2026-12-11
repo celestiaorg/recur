@@ -4,5 +4,6 @@ mod activity;
 mod chat;
 mod frame_cost;
 mod harness;
+mod machines;
 mod shell;
 mod smoke;

@@ -87,10 +87,16 @@ pub fn prepare_chat_attachments(
 /// Reloads a persisted attachment from its data-dir path, so a Retry sends
 /// the same bytes. `None` when the file is gone, empty or oversized.
 pub fn user_image_from_stored(data_dir: &Path, p: &ImagePayload) -> Option<UserImage> {
-    if p.id.is_empty() || p.path.is_empty() {
+    let rel = p.path.trim_start_matches('/');
+    // Rows may be another machine's: only an attachment is read.
+    let parts: Vec<&str> = rel.split('/').collect();
+    let ["workspaces" | "artifacts", ws, "attachments", file] = parts[..] else {
+        return None;
+    };
+    if p.id.is_empty() || [ws, file].iter().any(|s| matches!(*s, "" | "." | "..")) {
         return None;
     }
-    let raw = std::fs::read(data_dir.join(p.path.trim_start_matches('/'))).ok()?;
+    let raw = std::fs::read(data_dir.join(rel)).ok()?;
     if raw.is_empty() || raw.len() > MAX_CHAT_ATTACHMENT_BYTES {
         return None;
     }

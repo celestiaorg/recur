@@ -1,0 +1,76 @@
+[package]
+name = "recur-remote"
+description = "Remote hosts: the protocol, the server a host runs, and the client that implements every service over it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+recur-agent.workspace = true
+recur-agent-tools.workspace = true
+recur-base.workspace = true
+recur-code.workspace = true
+recur-domain.workspace = true
+recur-engine.workspace = true
+recur-forge.workspace = true
+recur-git.workspace = true
+recur-http.workspace = true
+recur-phone-link.workspace = true
+recur-platform.workspace = true
+recur-runners.workspace = true
+recur-services.workspace = true
+recur-store.workspace = true
+recur-term.workspace = true
+recur-textmate.workspace = true
+ammonia.workspace = true
+async-trait.workspace = true
+aws-lc-rs.workspace = true
+base64.workspace = true
+chrono.workspace = true
+bytes.workspace = true
+comrak.workspace = true
+futures.workspace = true
+getrandom.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client"] }
+hyper-util.workspace = true
+iroh.workspace = true
+libc.workspace = true
+nix = { workspace = true, features = ["fs"] }
+parking_lot.workspace = true
+qrcodegen.workspace = true
+rcgen.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[build-dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full", "visit-mut", "extra-traits"] }
+
+[dev-dependencies]
+iroh-relay = { workspace = true, features = ["server"] }
+recur-agent = { workspace = true, features = ["testing"] }
+recur-engine = { workspace = true, features = ["testing"] }
+recur-exec.workspace = true
+recur-runners = { workspace = true, features = ["testing"] }
+recur-services = { workspace = true, features = ["fake"] }
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

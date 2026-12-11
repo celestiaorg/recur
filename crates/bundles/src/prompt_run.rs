@@ -8,8 +8,10 @@ use recur_domain::path;
 use serde_json::{Value, json};
 
 use crate::env::PromptRunContext;
-use crate::exec::{PromptResult, RunCtx, parse_prompt_result_json, run_prompt_shebang};
-use crate::manifest::{PROMPT_TIMEOUT, PromptAction};
+use crate::exec::{
+    PromptCompleteResult, PromptResult, RunCtx, parse_prompt_result_json, run_prompt_shebang,
+};
+use crate::manifest::{PROMPT_COMPLETE_TIMEOUT, PROMPT_TIMEOUT, PromptAction};
 use crate::{Error, err};
 
 /// Dispatches a `[[prompt]]` by interpreter.
@@ -71,6 +73,34 @@ pub async fn run_prompt_type_script(
         }
         Err(e) => Err(err!("prompt {:?} exited 1: {}{e}", prompt.id, out.logs)),
     }
+}
+
+/// Compiles a TypeScript complete script and runs it on a Worker of its own. Language server
+/// problems are the UI's, so `ctx.diagnostics` is empty here.
+pub async fn run_prompt_complete_type_script(
+    ctx: &RunCtx,
+    cache_dir: &str,
+    prompt: &PromptAction,
+    rc: &PromptRunContext,
+) -> Result<PromptCompleteResult, Error> {
+    let compiled = crate::compile_complete_macro(cache_dir, prompt)?;
+    let ctx = ctx.or_timeout(PROMPT_COMPLETE_TIMEOUT);
+    let mut args = json!({ "args": rc.args, "diagnostics": [] });
+    if !rc.complete_arg.is_empty() {
+        args["arg"] = json!(rc.complete_arg);
+    }
+    if !rc.params.is_empty() {
+        args["params"] = json!(rc.params);
+    }
+    let msg = json!({ "code": compiled.js, "ctx": args });
+    let out = tokio::select! {
+        out = crate::js::run_once("complete", crate::js::COMPLETE_BOOT, &msg, crate::js::UNTIL_CANCELLED) => out,
+        why = ctx.done() => return Err(err!("complete cancelled or timed out: {why}")),
+    };
+    let v = out
+        .result
+        .map_err(|e| err!("prompt {:?} complete exited 1: {}{e}", prompt.id, out.logs))?;
+    serde_json::from_value(v).map_err(|e| err!("prompt {:?} complete: {e}", prompt.id))
 }
 
 fn prompt_ctx(rc: &PromptRunContext) -> BTreeMap<&'static str, Value> {

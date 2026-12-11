@@ -60,6 +60,7 @@ impl Observatory {
             }
         };
         let root = self.workspace_root(cx);
+        let workspace_id = self.props.workspace_id.clone();
         let state = self.state.clone();
         cx.spawn(async move |_, cx| {
             let cmds = cmds.await;
@@ -90,6 +91,7 @@ impl Observatory {
                     path: path.clone(),
                     project_directory: root.clone(),
                     work_dir: root.clone(),
+                    workspace_id: workspace_id.clone(),
                     timeout_ms: remaining.as_millis().min(12_000) as i64,
                     ..Default::default()
                 };
@@ -169,6 +171,14 @@ impl Observatory {
 
     /// `saveEdit`: the focused pane, scratch buffers in memory, files through `WriteFile`.
     pub(crate) fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = self.props.workspace_id.clone();
+        let scratch = match self.focused_pane {
+            Pane::Split if self.split_open => is_scratch_path(&self.split_path),
+            _ => self.file.as_ref().is_some_and(|f| is_scratch_path(&f.path)),
+        };
+        if !scratch && self.state.update(cx, |s, cx| s.refuse_offline(&ws, cx)) {
+            return;
+        }
         if let Some(path) = self.focused_card(window, cx) {
             self.save_card(&path, window, cx);
             return;

@@ -21,7 +21,7 @@ Two meta-facts:
 | `--input-format <text\|stream-json>` | `stream-json` = multi-turn streaming input over stdin. |
 | `--verbose` | **Mandatory with `--output-format stream-json`.** Not positional. |
 | `--system-prompt <p>` | Replaces entire default system prompt (role definition). |
-| `--append-system-prompt <p>` | Appends to default prompt. |
+| `--append-system-prompt <p>` | Appends to default prompt. **Ignored on `--resume`**: the session keeps the one it started with (checked 2026-12-04 on 2.1.322), so Recur sends a resumed turn's notes in a `<system-reminder>` in the user message. |
 | `--allowedTools <tools...>` | Comma/space list; permission-rule syntax e.g. `"Bash(git diff *)" "Read" "mcp__recur__*"`. Auto-approves. |
 | `--disallowedTools <tools...>` | Deny rules. Bare name removes tool from context (`"Edit"`, `"mcp__*"`). |
 | `--mcp-config <configs...>` | Load MCP servers from JSON **files or inline strings**. |
@@ -84,9 +84,10 @@ Verified properties Recur depends on:
   `--allowedTools` does **not** mean the tool can be hidden from `tools/list`
   while staying callable: do not re-attempt an advertise-vs-callable split for
   Claude bindings.
-- **The CLI blocks for as long as the tool takes.** An 8s hold in the handler
-  produced a 12s run that then proceeded normally: this is what lets a human
-  actually decide.
+- **The CLI blocks for as long as its MCP limits allow.** v2.1.322 gives up
+  after 60 s without response headers, 5 min without progress, and 27.8 h in
+  all. Recur raises the per-server `timeout` in `--mcp-config` (24.8 days) and
+  its MCP server streams keepalives (`docs/remote.md`, "Approvals").
 - **It only fires under a mode that asks.** With `--permission-mode default`,
   allowlisted tools are auto-approved without consulting it, and some Bash
   commands the CLI classifies as safe (e.g. `echo`) never reach it either. Under
@@ -179,6 +180,23 @@ claude -p \
 # The permission mode is global (Settings.BypassPermissions, default off: shown above).
 # With it ON, swap those two flags for: --permission-mode bypassPermissions
 ```
+
+## In a sandbox
+
+Claude Code runs in the box as anywhere, signed in with a stand-in
+`~/.claude/.credentials.json`; its model requests reach `api.anthropic.com`
+through `HTTPS_PROXY` (the box's host) and the Manager's model proxy, which
+trusts nothing but the stand-in bearer and swaps in the Manager's own login
+(`docs/places.md`, Sandboxes). Three ways to point it there were tried
+(2026-12-04, 2.1.322): `ANTHROPIC_BASE_URL` makes Claude Code treat the host as a
+gateway and drop five betas and the `advisor` tool; `ANTHROPIC_UNIX_SOCKET` (its
+own `claude ssh` path) keeps the betas but not `advisor`; the transparent proxy
+(`HTTPS_PROXY` and the Manager's CA in `NODE_EXTRA_CA_CERTS`) is identical to a
+native run, so Recur uses it. Only `POST /v1/messages` is forwarded; everything
+else it calls (profile, bootstrap, GrowthBook flags, fast mode, `/v1/mcp_servers`,
+telemetry) is refused without visible cost, and its OAuth refresh
+(`platform.claude.com/v1/oauth/token`) is never forwarded. A stand-in that
+expires within 5 minutes makes it try that refresh; Recur's never expires.
 
 ## Spec deltas (vs PRD §8 as written)
 - `--bare` is real but **strips OAuth**: only use with an explicit API key/helper. PRD's bare example would break subscription-login users; v1 default avoids `--bare`.

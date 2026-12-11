@@ -10,7 +10,9 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, px,
 };
-use recur_domain::{CompatibleFlagDim, CompatibleFlagOption, CompatibleModel, CompatibleProvider};
+use recur_domain::{
+    CompatibleFlagDim, CompatibleFlagOption, CompatibleModel, CompatibleProvider, REDACTED,
+};
 use recur_services::Services;
 use recur_ui::fonts::{Family, weight};
 use recur_ui::style::{card, flex_share};
@@ -129,8 +131,15 @@ impl CompatibleProviderCard {
     ) {
         let saved = self.header_saved();
         let n = saved.len();
-        let patch =
-            |(k, v): (String, String)| (key.clone().unwrap_or(k), value.clone().unwrap_or(v));
+        let patch = |(k, v): (String, String)| {
+            // A stored value is known by its name, so it does not follow a rename.
+            let v = if key.is_some() && v == REDACTED {
+                String::new()
+            } else {
+                v
+            };
+            (key.clone().unwrap_or(k), value.clone().unwrap_or(v))
+        };
         if i < n {
             let next: Vec<_> = saved
                 .into_iter()
@@ -479,9 +488,28 @@ impl CompatibleProviderCard {
         match parts.first().copied().unwrap_or("") {
             "name" => self.emit_set(|p| p.name = v, cx),
             "url" => self.emit_set(|p| p.base_url = v, cx),
-            "key" => self.emit_set(|p| p.api_key = v, cx),
+            "key" => {
+                if self.provider.api_key == REDACTED
+                    && let Some(f) = self.fields.get_mut("key")
+                {
+                    f.rewrite("");
+                    if v.is_empty() {
+                        return;
+                    }
+                }
+                self.emit_set(|p| p.api_key = v, cx)
+            }
             "hk" => self.set_header(idx(1), Some(v), None, cx),
-            "hv" => self.set_header(idx(1), None, Some(v), cx),
+            "hv" => {
+                let stored = self
+                    .header_rows()
+                    .get(idx(1))
+                    .is_some_and(|r| r.1 == REDACTED);
+                if stored && v.is_empty() {
+                    return;
+                }
+                self.set_header(idx(1), None, Some(v), cx)
+            }
             "mid" => self.set_model(
                 idx(1),
                 move |m| {
@@ -577,6 +605,14 @@ fn cols(s: &str, cx: &App) -> Text {
         .nowrap()
 }
 
+/// The placeholder of a credential another machine keeps and does not show.
+pub(crate) const STORED: &str = "Set. Type a new one to replace it.";
+
+/// What a field shows of a stored credential: never the marker that stands for it.
+pub(crate) fn readable(v: &str) -> &str {
+    if v == REDACTED { "" } else { v }
+}
+
 impl CompatibleProviderCard {
     fn render_view(
         &mut self,
@@ -590,7 +626,14 @@ impl CompatibleProviderCard {
         // Display name, base URL, key.
         let name = self.bound("name", &p.name, FieldOpts::default(), window, cx);
         let url = self.bound("url", &p.base_url, FieldOpts::default(), window, cx);
-        let key = self.bound("key", &p.api_key, FieldOpts::default(), window, cx);
+        let stored = p.api_key == REDACTED;
+        let key = self.bound(
+            "key",
+            readable(&p.api_key),
+            FieldOpts::default(),
+            window,
+            cx,
+        );
         if let Some(f) = self.fields.get("key") {
             f.set_masked(!self.key_visible, window, cx);
         }
@@ -613,33 +656,53 @@ impl CompatibleProviderCard {
                     .gap(px(8.))
                     .w_full()
                     .child(
-                        cell("API key".into(), &key, "sk-…", InpStyle::BASE, window, cx).flex_1(),
+                        cell(
+                            "API key".into(),
+                            &key,
+                            if stored { STORED } else { "sk-…" },
+                            InpStyle::BASE,
+                            window,
+                            cx,
+                        )
+                        .flex_1(),
                     )
-                    .child(
-                        tbtn("compat-eye", p.api_key.is_empty(), cx)
-                            .h_auto()
-                            .debug_selector(move || {
-                                format!(
-                                    "btn:{}",
-                                    if visible {
-                                        "Hide API key"
-                                    } else {
-                                        "Show API key"
-                                    }
-                                )
-                            })
-                            .child(tbtn_icon(if visible {
-                                IconName::EyeOff
-                            } else {
-                                IconName::Eye
-                            }))
-                            .when(!p.api_key.is_empty(), |d| {
-                                d.on_click(cx.guarded_listener(|this, _, _, cx| {
-                                    this.key_visible = !this.key_visible;
-                                    cx.notify();
+                    .when(stored, |d| {
+                        d.child(
+                            tbtn_label("compat-key-remove", "Remove key", false, cx)
+                                .h_auto()
+                                .debug_selector(|| "btn:Remove key".into())
+                                .on_click(cx.guarded_listener(|this, _, _, cx| {
+                                    this.emit_set(|p| p.api_key.clear(), cx)
+                                })),
+                        )
+                    })
+                    .when(!stored, |d| {
+                        d.child(
+                            tbtn("compat-eye", p.api_key.is_empty(), cx)
+                                .h_auto()
+                                .debug_selector(move || {
+                                    format!(
+                                        "btn:{}",
+                                        if visible {
+                                            "Hide API key"
+                                        } else {
+                                            "Show API key"
+                                        }
+                                    )
+                                })
+                                .child(tbtn_icon(if visible {
+                                    IconName::EyeOff
+                                } else {
+                                    IconName::Eye
                                 }))
-                            }),
-                    )
+                                .when(!p.api_key.is_empty(), |d| {
+                                    d.on_click(cx.guarded_listener(|this, _, _, cx| {
+                                        this.key_visible = !this.key_visible;
+                                        cx.notify();
+                                    }))
+                                }),
+                        )
+                    })
                     .child(
                         tbtn_label(
                             "compat-test",
@@ -669,7 +732,13 @@ impl CompatibleProviderCard {
         let mut headers = div().flex().flex_col().gap(px(8.)).w_full();
         for (i, (k, v)) in self.header_rows().into_iter().enumerate() {
             let ki = self.bound(&format!("hk:{i}"), &k, FieldOpts::default(), window, cx);
-            let vi = self.bound(&format!("hv:{i}"), &v, FieldOpts::default(), window, cx);
+            let vi = self.bound(
+                &format!("hv:{i}"),
+                readable(&v),
+                FieldOpts::default(),
+                window,
+                cx,
+            );
             headers =
                 headers.child(
                     div()
@@ -693,7 +762,7 @@ impl CompatibleProviderCard {
                             cell(
                                 "Header value".into(),
                                 &vi,
-                                "Value",
+                                if v == REDACTED { STORED } else { "Value" },
                                 InpStyle::COMPAT,
                                 window,
                                 cx,

@@ -13,7 +13,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use recur_bundles::PromptAction;
-use recur_domain::{BranchChoice, IssueRef, Settings, Workspace};
+use recur_domain::{BranchChoice, IssueRef, Settings, Workspace, WorkspaceStart};
 use recur_engine::view::chat::ChatAttachmentDraft;
 use recur_engine::view::loops::{
     LoopInfo, PolicyInfo, autonomy_from_policy_id, default_loop_id, default_policy_id,
@@ -28,6 +28,7 @@ use recur_engine::view::prompts::{
     PromptWorkspace, build_prompt_context, find_prompt_by_slash, params_from_args,
     prompt_action_error_message, prompt_enabled,
 };
+use recur_services::api::{SandboxStart, sandbox_of};
 use recur_ui::fonts::weight;
 use recur_ui::guard::Guarded;
 use recur_ui::shadow::with_shadow;
@@ -46,12 +47,16 @@ use recur_view_core::modes::{
     CatalogModel, ChatMode, is_mode_default_selection, resolved_default_for_mode,
 };
 use recur_view_core::{ObserveState as _, Topics};
-use recur_view_core::{ViewContext, call, toast};
+use recur_view_core::{ViewContext, call, place_id, toast};
 
 use crate::dialog::{cycle, window_keys};
 use crate::new_workspace::{
-    Abort, OpeningSeed, link_linear_project, reveal_created_workspace, wait_for_worktree,
-    wire_attachments,
+    Abort, OpeningSeed, link_linear_project, opening_wire, reveal_created_workspace,
+    wait_for_worktree, wire_attachments,
+};
+use crate::runs_on::{
+    ensure_project, picked, places, profile_select, runs_on_select, sandbox_why_not, set_up_first,
+    sync_profile, sync_runs_on,
 };
 
 /// The remembered mode (`recur.newWorkspaceMode`).
@@ -81,12 +86,13 @@ pub struct NewTaskModal {
     base_branch: String,
     branches: Vec<BranchChoice>,
     loading_branches: bool,
-    branch_key: Option<(String, String)>,
+    branch_key: Option<(String, String, String)>,
     branch_task: Option<Task<()>>,
     pending_id: String,
     pending: Option<Pending>,
     eager: Option<EagerCancel>,
-    eager_key: Option<(String, String)>,
+    /// The machine, the project and the branch.
+    eager_key: Option<(String, (String, String))>,
     claimed: bool,
     loop_id: String,
     policy_id: String,
@@ -100,12 +106,18 @@ pub struct NewTaskModal {
     seen_settings: Option<(Option<Settings>, u64)>,
     /// Bumped whenever `catalog_models` changes (the open effect tracks it).
     catalog_gen: u64,
-    seen_catalog_rev: Option<u64>,
+    /// The catalog revision and the machine it was read for.
+    seen_catalog: Option<(u64, String)>,
     prompt_busy: bool,
     prompt_abort: Option<Abort>,
     chat: Entity<AgentChat>,
     repo_sel: Entity<Select>,
     branch_sel: Entity<Select>,
+    runs_on_sel: Entity<Select>,
+    /// The sandbox's profile, while Runs on is a sandbox provider.
+    profile_sel: Entity<Select>,
+    /// How far the project has come to where it is to run.
+    setting_up: Option<String>,
     mode_sel: Entity<Select>,
     loops: Entity<LoopPolicyPickers>,
     models: Entity<ModelPickers>,
@@ -114,7 +126,7 @@ pub struct NewTaskModal {
     simplify_focus: FocusHandle,
     go_focus: FocusHandle,
     hover_x: bool,
-    chat_key: Option<(bool, bool, String, String, String, String)>,
+    chat_key: Option<(bool, bool, [String; 5])>,
     _subs: Vec<Subscription>,
 }
 
@@ -192,6 +204,8 @@ impl NewTaskModal {
         let repo_sel = mk("Repository", false, window, cx);
         let branch_sel = mk("Base branch", true, window, cx);
         branch_sel.update(cx, |s, cx| s.set_icon(Some(IconName::GitBranch), cx));
+        let runs_on_sel = runs_on_select(window, cx);
+        let profile_sel = profile_select(window, cx);
         let mode_sel = cx.new(|cx| {
             Select::new(Vec::new(), window, cx)
                 .label("Mode")
@@ -260,6 +274,24 @@ impl NewTaskModal {
                 },
             ),
             cx.guarded_subscribe_in(
+                &runs_on_sel,
+                window,
+                |this, _, ev: &SelectEvent, window, cx| {
+                    if let SelectEvent::Change(v) = ev {
+                        this.run_on(picked(v), window, cx);
+                    }
+                },
+            ),
+            cx.guarded_subscribe_in(
+                &profile_sel,
+                window,
+                |this, _, ev: &SelectEvent, window, cx| {
+                    if let SelectEvent::Change(v) = ev {
+                        this.run_on(v, window, cx);
+                    }
+                },
+            ),
+            cx.guarded_subscribe_in(
                 &mode_sel,
                 window,
                 |this, _, ev: &SelectEvent, window, cx| {
@@ -324,12 +356,15 @@ impl NewTaskModal {
             simplify_seeded: false,
             seen_settings: None,
             catalog_gen: 0,
-            seen_catalog_rev: None,
+            seen_catalog: None,
             prompt_busy: false,
             prompt_abort: None,
             chat,
             repo_sel,
             branch_sel,
+            runs_on_sel,
+            profile_sel,
+            setting_up: None,
             mode_sel,
             loops,
             models,
@@ -365,6 +400,98 @@ impl NewTaskModal {
             .cloned()
     }
 
+    /// What "Runs on" says.
+    fn runs_on_pick(&self, cx: &App) -> String {
+        self.vcx.state.read(cx).runs_on(&self.repo_id)
+    }
+
+    /// The provider and profile of the sandbox the workspace will run in.
+    fn sandbox(&self, cx: &App) -> Option<(String, String)> {
+        let pick = self.runs_on_pick(cx);
+        sandbox_of(&pick).map(|(a, b)| (a.to_owned(), b.to_owned()))
+    }
+
+    /// The machine the workspace will run on. A sandbox is made as the project's own machine has
+    /// it, models included.
+    fn runs_on(&self, cx: &App) -> String {
+        match self.sandbox(cx) {
+            Some(_) => {
+                let s = self.vcx.state.read(cx);
+                s.place(&self.repo_id).unwrap_or_default()
+            }
+            None => self.runs_on_pick(cx),
+        }
+    }
+
+    /// [`Self::runs_on`] as an id.
+    fn place(&self, cx: &App) -> String {
+        place_id(&self.runs_on(cx))
+    }
+
+    /// Picks the machine (drivers and specs).
+    pub fn run_on(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self.repo_id.clone();
+        self.vcx
+            .state
+            .update(cx, |s, cx| s.set_runs_on(&project, key, cx));
+        self.effects(window, cx);
+    }
+
+    /// That the project is set up first, or how far that has come and what stops it.
+    fn setup_line(&self, cx: &mut Context<Self>) -> Option<(String, Option<AnyElement>)> {
+        if self.offline(cx).is_some() {
+            return None;
+        }
+        let Some(step) = self.setting_up.clone() else {
+            let pick = self.runs_on_pick(cx);
+            let s = self.vcx.state.read(cx);
+            if s.sandbox_choice(&pick).is_some() {
+                return sandbox_why_not(&pick, s).map(|n| (n, None));
+            }
+            return Some((self.set_up_first(cx)?, None));
+        };
+        let (key, project) = (self.runs_on(cx), self.repo_id.clone());
+        let t = Theme::of(cx).tokens;
+        let stop = div()
+            .id("nt-setup-cancel")
+            .debug_selector(|| "nt-setup-cancel".into())
+            .cursor_pointer()
+            .tab_index(0)
+            .on_click(cx.guarded_listener(move |m, _, _, cx| {
+                let (manager, key) = (m.vcx.services.manager.clone(), key.clone());
+                let project = project.clone();
+                cx.background_spawn(async move {
+                    let _ = manager.cancel_project_setup(&key, &project).await;
+                })
+                .detach();
+            }))
+            .child(text("Cancel").size(12.).color(t.amber));
+        Some((format!("{step}…"), Some(stop.into_any_element())))
+    }
+
+    fn settings<'a>(&self, cx: &'a App) -> Option<&'a recur_domain::Settings> {
+        self.vcx.state.read(cx).settings_on(&self.place(cx))
+    }
+
+    /// What has to happen before anything can start on that machine.
+    fn set_up_first(&self, cx: &App) -> Option<String> {
+        if self.sandbox(cx).is_some() {
+            return None;
+        }
+        set_up_first(&self.repo_id, &self.runs_on(cx), self.vcx.state.read(cx))
+    }
+
+    /// Why nothing can start on that machine.
+    fn offline(&self, cx: &App) -> Option<String> {
+        self.vcx.state.read(cx).offline_reason(&self.place(cx))
+    }
+
+    /// Picks a repository (drivers and specs).
+    pub fn pick_repo(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.repo_id = id.to_string();
+        self.effects(window, cx);
+    }
+
     pub fn mode(&self) -> ChatMode {
         self.mode
     }
@@ -390,6 +517,8 @@ impl NewTaskModal {
             && !self.base_branch.is_empty()
             && !self.loading_branches
             && !self.starting
+            && self.offline(cx).is_none()
+            && sandbox_why_not(&self.runs_on_pick(cx), self.vcx.state.read(cx)).is_none()
             && (self.mode != ChatMode::Loop || !self.task.trim().is_empty())
     }
 
@@ -426,39 +555,7 @@ impl NewTaskModal {
             .update(cx, |s, cx| s.refresh_projects(cx))
             .detach();
         self.seen_settings = None;
-        self.seen_catalog_rev = None;
-        let svc = self.vcx.services.clone();
-        cx.spawn(async move |this, cx| {
-            let loops = svc.bundle.list_loops().await.unwrap_or_default();
-            let policies = svc.bundle.list_policies().await.unwrap_or_default();
-            let _ = this.update(cx, |m, cx| {
-                if !m.open {
-                    return;
-                }
-                if !loops.is_empty() {
-                    m.catalog_loops = loops
-                        .into_iter()
-                        .map(|l| LoopInfo {
-                            id: l.id,
-                            name: l.name,
-                            hint: l.hint,
-                        })
-                        .collect();
-                }
-                if !policies.is_empty() {
-                    m.catalog_policies = policies
-                        .into_iter()
-                        .map(|p| PolicyInfo {
-                            id: p.id,
-                            name: p.name,
-                            hint: p.hint,
-                        })
-                        .collect();
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.seen_catalog = None;
         self.apply_draft(window, cx);
         self.focus_composer(window, cx);
     }
@@ -548,7 +645,7 @@ impl NewTaskModal {
     /// On open (and when Settings or the catalog change): the default loop, policy and the
     /// mode's model; the mode keeps the remembered choice.
     fn defaults_effect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = self.vcx.state.read(cx).settings.clone();
+        let settings = self.settings(cx).cloned();
         let key = Some((settings.clone(), self.catalog_gen));
         if self.seen_settings == key {
             return;
@@ -567,27 +664,34 @@ impl NewTaskModal {
         if self.simplify_seeded {
             return;
         }
-        if let Some(s) = self.vcx.state.read(cx).settings.as_ref() {
-            self.simplify_on = s.simplify_enabled();
+        if let Some(on) = self.settings(cx).map(|s| s.simplify_enabled()) {
+            self.simplify_on = on;
             self.simplify_seeded = true;
         }
     }
 
-    /// Load the model catalog on open and whenever it is invalidated.
+    /// Load the model catalog, workflows and policies of the machine on open, when that changes
+    /// and when the catalog is invalidated.
     fn catalog_effect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rev = self.vcx.state.read(cx).model_catalog_rev();
-        if self.seen_catalog_rev == Some(rev) {
+        let on = self.place(cx);
+        let key = Some((rev, on.clone()));
+        if self.seen_catalog == key {
             return;
         }
-        self.seen_catalog_rev = Some(rev);
-        let load = self.vcx.state.update(cx, |s, cx| s.load_model_catalog(cx));
+        self.seen_catalog = key.clone();
+        let (load, loops) = self.vcx.state.update(cx, |s, cx| {
+            (s.load_model_catalog_on(&on, cx), s.load_loops(&on, cx))
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let models = load.await;
+            let (models, (loops, policies)) = futures::join!(load, loops);
             let _ = this.update_in(cx, |m, window, cx| {
-                if !m.open {
+                if !m.open || m.seen_catalog != key {
                     return;
                 }
-                let settings = m.vcx.state.read(cx).settings.clone();
+                m.catalog_loops = loops;
+                m.catalog_policies = policies;
+                let settings = m.settings(cx).cloned();
                 let d = resolved_default_for_mode(m.mode.key(), settings.as_ref(), &models);
                 // Only follow the catalogue while still on the mode default.
                 if m.model.is_empty() || m.model == d.model {
@@ -605,7 +709,7 @@ impl NewTaskModal {
     }
 
     /// Branches of the picked repository, defaulting to its configured base. Keyed on the
-    /// project id and fallback, not the project object, so a refresh does not reload them.
+    /// machine, the project id and fallback, not the project object, so a refresh does not reload them.
     fn branches_effect(&mut self, cx: &mut Context<Self>) {
         let repo = self.repo(cx);
         let id = repo.as_ref().map(|r| r.id.clone()).unwrap_or_default();
@@ -614,7 +718,8 @@ impl NewTaskModal {
             .map(|r| r.base_branch.clone())
             .filter(|b| !b.is_empty())
             .unwrap_or_else(|| "main".into());
-        let key = (id.clone(), fallback.clone());
+        let on = self.runs_on(cx);
+        let key = (on.clone(), id.clone(), fallback.clone());
         if self.branch_key.as_ref() == Some(&key) {
             return;
         }
@@ -628,9 +733,13 @@ impl NewTaskModal {
         }
         self.loading_branches = true;
         self.base_branch = fallback.clone();
-        let services = self.vcx.services.clone();
+        // Before it is there, they are as where it is.
+        let services = match self.set_up_first(cx) {
+            Some(_) => Ok(self.vcx.services.clone()),
+            None => self.vcx.services.at(&on, &id),
+        };
         self.branch_task = Some(cx.spawn(async move |this, cx| {
-            let r = services.projects.list_branches(&id).await;
+            let r = async { services?.projects.list_branches(&id).await }.await;
             let _ = this.update(cx, |m, cx| {
                 match r {
                     Ok(list) => {
@@ -675,8 +784,12 @@ impl NewTaskModal {
             self.mode == ChatMode::Loop,
             &self.repo_id,
             &self.base_branch,
-            self.claimed,
+            self.claimed
+                || self.offline(cx).is_some()
+                || self.set_up_first(cx).is_some()
+                || self.sandbox(cx).is_some(),
         );
+        let input = input.map(|i| (self.runs_on(cx), i));
         if input == self.eager_key {
             return;
         }
@@ -686,18 +799,20 @@ impl NewTaskModal {
             self.pending = None;
         }
         self.eager_key = input.clone();
-        let Some((project, branch)) = input else {
+        let Some((on, (project, branch))) = input else {
             return;
         };
+        let there = self.vcx.services.at(&on, &project);
         let services = self.vcx.services.clone();
         let state = self.vcx.state.clone();
         let me = cx.entity().downgrade();
         // Abandon runs off the UI thread; the drop lands back on it.
         let (atx, mut arx) = futures::channel::mpsc::unbounded::<String>();
         let (rtx, mut rrx) = futures::channel::mpsc::unbounded::<Workspace>();
-        let svc = services.clone();
         let create = async move {
-            svc.workspaces
+            there
+                .ok()?
+                .workspaces
                 .create_workspace(&project, "", &branch, "agent", "", "", None)
                 .await
                 .ok()
@@ -748,7 +863,7 @@ impl NewTaskModal {
 
     /// `pickMode`: follow the new mode's default model only while on the old mode's default.
     fn pick_mode(&mut self, m: ChatMode, cx: &mut Context<Self>) {
-        let settings = self.vcx.state.read(cx).settings.clone();
+        let settings = self.settings(cx).cloned();
         if is_mode_default_selection(
             self.mode.key(),
             &self.model,
@@ -770,13 +885,18 @@ impl NewTaskModal {
     /// The AgentChat props.
     fn sync_chat(&mut self, cx: &mut Context<Self>) {
         let repo = self.repo(cx);
+        let runs_on = self.runs_on(cx);
         let props = ChatProps {
             composer_only: true,
             sending: self.starting,
             prompt_busy: self.prompt_busy || self.starting,
             project_id: repo.as_ref().map(|r| r.id.clone()).unwrap_or_default(),
             workspace_id: self.pending_id.clone(),
-            root_path: repo.map(|r| r.repo_path).unwrap_or_default(),
+            root_path: repo
+                .filter(|_| runs_on.is_empty())
+                .map(|r| r.repo_path)
+                .unwrap_or_default(),
+            runs_on,
             placeholder: if self.mode == ChatMode::Loop {
                 LOOP_PLACEHOLDER.into()
             } else {
@@ -787,10 +907,13 @@ impl NewTaskModal {
         let key = (
             props.sending,
             props.prompt_busy,
-            props.project_id.clone(),
-            props.workspace_id.clone(),
-            props.root_path.clone(),
-            props.placeholder.clone(),
+            [
+                props.project_id.clone(),
+                props.workspace_id.clone(),
+                props.root_path.clone(),
+                props.runs_on.clone(),
+                props.placeholder.clone(),
+            ],
         );
         if self.chat_key.as_ref() != Some(&key) {
             self.chat_key = Some(key);
@@ -844,6 +967,9 @@ impl NewTaskModal {
         let services = self.vcx.services.clone();
         let state = self.vcx.state.clone();
         let repo = self.repo(cx);
+        let missing = self.set_up_first(cx).map(|_| self.runs_on(cx));
+        let sandbox = self.sandbox(cx);
+        let there = self.vcx.services.at(&self.runs_on(cx), &self.repo_id);
         let (pending_id, pending) = (self.pending_id.clone(), self.pending.clone());
         let (base, loop_id, policy_id) = (
             self.base_branch.clone(),
@@ -854,7 +980,31 @@ impl NewTaskModal {
         let link =
             (self.offer_linear_link(cx) && self.link_linear).then(|| self.linear_key.clone());
         cx.spawn(async move |this, cx| {
-            let Some(repo) = repo else { return };
+            let Some(mut repo) = repo else { return };
+            let mut there = there;
+            if let Some(key) = missing {
+                let ensured = ensure_project(&services, &key, &repo.id, cx, |step, cx| {
+                    let _ = this.update(cx, |m, cx| {
+                        m.setting_up = Some(step);
+                        cx.notify();
+                    });
+                });
+                let ensured = ensured.await;
+                let ready = std::future::ready(ensured);
+                let ensured = call(cx, ready, "Could not set the project up there").await;
+                let _ = this.update(cx, |m, cx| {
+                    m.setting_up = None;
+                    if ensured.is_none() {
+                        m.claimed = false;
+                        m.starting = false;
+                        m.sync_chat(cx);
+                    }
+                    cx.notify();
+                });
+                let Some(id) = ensured else { return };
+                there = services.at(&key, &id);
+                repo.id = id;
+            }
             let mut display = String::new();
             let mut prompt = prompt;
             if !prompt.is_empty() {
@@ -865,7 +1015,10 @@ impl NewTaskModal {
                         ..Default::default()
                     })
                 } else {
-                    services.bundle.expand_goal(&prompt).await
+                    match &there {
+                        Ok(s) => s.bundle.expand_goal(&prompt).await,
+                        Err(e) => Err(e.clone()),
+                    }
                 };
                 match expanded {
                     Ok(e) => {
@@ -904,6 +1057,55 @@ impl NewTaskModal {
                     }
                 }
             }
+            if let Some((provider, profile)) = sandbox {
+                let ids: Vec<&str> = drafts.iter().map(|a| a.id.as_str()).collect();
+                let text = opening_seed_text(&marked, &prompt, ids);
+                let start = SandboxStart {
+                    provider,
+                    profile,
+                    start: WorkspaceStart {
+                        project_id: repo.id.clone(),
+                        base_branch: base,
+                        mode: mode.key().into(),
+                        model,
+                        flags,
+                        simplify: Some(simplify),
+                        loop_id,
+                        policy_id,
+                        text: opening_wire(&text, &drafts),
+                        display,
+                        attachments: wire_attachments(&drafts),
+                        ..WorkspaceStart::default()
+                    },
+                    ..SandboxStart::default()
+                };
+                let started = call(
+                    cx,
+                    services.manager.start_sandbox(&start),
+                    "Could not start the sandbox",
+                )
+                .await;
+                let _ = this.update(cx, |m, cx| {
+                    m.claimed = started.is_some();
+                    m.starting = false;
+                    if started.is_some() {
+                        m.task.clear();
+                        m.attachments.clear();
+                        m.chat
+                            .update(cx, |c, cx| c.set_draft(String::new(), Vec::new(), cx));
+                    }
+                    m.sync_chat(cx);
+                    cx.notify();
+                });
+                let Some(id) = started else { return };
+                state.update(cx, |s, cx| {
+                    s.close_new_task(cx);
+                    if s.view == recur_view_core::ViewName::Welcome {
+                        s.open_workspace(&id, false, cx);
+                    }
+                });
+                return;
+            }
             let mut ws: Option<Workspace> = None;
             if mode != ChatMode::Loop {
                 let rows = state.read_with(cx, |s, _| s.workspaces.clone());
@@ -939,40 +1141,35 @@ impl NewTaskModal {
             }
             if ws.is_none() {
                 let auto = autonomy_from_policy_id(&policy_id);
-                ws = if mode == ChatMode::Loop {
-                    call(
-                        cx,
-                        services.workspaces.create_workspace_with(
-                            &repo.id,
+                let attachments = wire_attachments(&drafts);
+                let (mode_key, project) = (mode.key(), &repo.id);
+                let (create, failed) = if mode == ChatMode::Loop {
+                    let create = async {
+                        let w = there?.workspaces;
+                        w.create_workspace_with(
+                            project,
                             &display,
                             &base,
-                            mode.key(),
+                            mode_key,
                             &prompt,
                             auto,
                             &loop_id,
                             &policy_id,
                             Some(simplify),
-                            &wire_attachments(&drafts),
-                        ),
-                        "Could not start the workflow",
-                    )
-                    .await
+                            &attachments,
+                        )
+                        .await
+                    };
+                    (create.boxed(), "Could not start the workflow")
                 } else {
-                    call(
-                        cx,
-                        services.workspaces.create_workspace(
-                            &repo.id,
-                            "",
-                            &base,
-                            mode.key(),
-                            &prompt,
-                            auto,
-                            None,
-                        ),
-                        "Could not create the workspace",
-                    )
-                    .await
+                    let create = async {
+                        let w = there?.workspaces;
+                        w.create_workspace(project, "", &base, mode_key, &prompt, auto, None)
+                            .await
+                    };
+                    (create.boxed(), "Could not create the workspace")
                 };
+                ws = call(cx, create, failed).await;
             }
             let Some(ws) = ws else {
                 let _ = this.update(cx, |m, cx| {
@@ -1056,9 +1253,11 @@ impl NewTaskModal {
         let project_id = repo.id.clone();
         let services = self.vcx.services.clone();
         let state = self.vcx.state.clone();
+        let on = self.place(cx);
+        let there = services.at(&self.runs_on(cx), &project_id);
         cx.spawn(async move |this, cx| {
             let epoch = state.read_with(cx, |s, _| s.bundles_epoch);
-            let load = cx.update(|cx| PromptCatalog::load(&services, epoch, cx));
+            let load = cx.update(|cx| PromptCatalog::load(&on, &services, epoch, cx));
             let list = load.await;
             let res: Result<(), String> = async {
                 if abort.aborted() {
@@ -1079,8 +1278,7 @@ impl NewTaskModal {
                     return Ok(());
                 };
                 let disabled = state.read_with(cx, |s, _| {
-                    s.settings
-                        .as_ref()
+                    s.settings_on(&project_id)
                         .is_some_and(|set| !prompt_enabled(set, &info.id))
                 });
                 if disabled {
@@ -1104,7 +1302,9 @@ impl NewTaskModal {
                 let still = |cx: &mut gpui_kit::AsyncApp| {
                     let open = state.read_with(cx, |s, _| s.overlays.new_task);
                     let same = this
-                        .read_with(cx, |m, cx| m.repo(cx).is_some_and(|r| r.id == project_id))
+                        .read_with(cx, |m, cx| {
+                            m.repo(cx).is_some_and(|r| r.id == project_id) && m.place(cx) == on
+                        })
                         .unwrap_or(false);
                     !abort.aborted() && open && same
                 };
@@ -1155,11 +1355,19 @@ impl NewTaskModal {
                     .as_ref()
                     .map(|w| w.id.clone())
                     .unwrap_or_else(|| pending_id.clone());
+                let there = there.map_err(|e| e.message)?;
                 let worktree = ws
                     .as_ref()
                     .map(|w| w.worktree_path.trim().to_string())
-                    .filter(|p| !p.is_empty())
-                    .unwrap_or_else(|| repo.repo_path.clone());
+                    .filter(|p| !p.is_empty());
+                let worktree = match worktree {
+                    Some(path) => path,
+                    None if on.is_empty() => repo.repo_path.clone(),
+                    None => {
+                        let there = there.projects.get_project(&project_id).await;
+                        there.map_err(|e| e.message)?.repo_path
+                    }
+                };
                 let ctx = build_prompt_context(
                     &PromptWorkspace {
                         id: invoked.clone(),
@@ -1172,7 +1380,7 @@ impl NewTaskModal {
                     &args,
                     params_from_args(Some(&found), &args),
                 );
-                let run = cx.update(|cx| run_prompt_action(&info, ctx, "", &services, cx));
+                let run = cx.update(|cx| run_prompt_action(&info, ctx, "", &there, cx));
                 let mut signal = abort.signal();
                 let result = futures::select_biased! {
                     _ = signal => return Err("prompt cancelled".to_string()),
@@ -1239,6 +1447,12 @@ impl NewTaskModal {
             if !self.loading_branches && !self.branches.is_empty() {
                 v.push(self.branch_sel.focus_handle(cx));
             }
+            if !places(&self.repo_id, self.vcx.state.read(cx)).is_empty() {
+                v.push(self.runs_on_sel.focus_handle(cx));
+            }
+            if self.sandbox(cx).is_some() {
+                v.push(self.profile_sel.focus_handle(cx));
+            }
             if self.offer_linear_link(cx) {
                 v.push(self.link_focus.clone());
             }
@@ -1287,9 +1501,14 @@ impl NewTaskModal {
     }
 
     fn any_select_open(&self, cx: &App) -> bool {
-        [&self.repo_sel, &self.branch_sel, &self.mode_sel]
-            .iter()
-            .any(|s| s.read(cx).is_open())
+        let selects = [
+            &self.repo_sel,
+            &self.branch_sel,
+            &self.runs_on_sel,
+            &self.profile_sel,
+            &self.mode_sel,
+        ];
+        selects.iter().any(|s| s.read(cx).is_open())
             || self.loops.read(cx).is_open(cx)
             || self.models.read(cx).is_open(cx)
     }
@@ -1347,12 +1566,7 @@ impl NewTaskModal {
         let vw = f32::from(window.viewport_size().width);
         let git = self.git_projects(cx);
         let repo = self.repo(cx);
-        let repo_opts: Vec<SelectOption> = git
-            .iter()
-            .map(|p| {
-                SelectOption::new(p.id.clone(), p.name.clone()).pic(p.pic.clone(), p.color.clone())
-            })
-            .collect();
+        let repo_opts = project_options(&git);
         let repo_val = self.repo_id.clone();
         let slot: recur_ui::widgets::select::IconSlot = match repo {
             Some(r) => std::rc::Rc::new(move |_, _| {
@@ -1388,9 +1602,14 @@ impl NewTaskModal {
             }
             s.set_disabled(disabled.then_some(t.pane), cx);
             if s.trigger() != &trig {
-                s.set_trigger_style(trig, cx);
+                s.set_trigger_style(trig.clone(), cx);
             }
         });
+        let places = places(&self.repo_id, self.vcx.state.read(cx));
+        let pick = self.runs_on_pick(cx);
+        sync_runs_on(&self.runs_on_sel, &places, &pick, &trig, cx);
+        let choices = self.vcx.state.read(cx).sandboxes.choices.clone();
+        sync_profile(&self.profile_sel, &pick, &trig, &choices, cx);
         let mode_opts: Vec<SelectOption> = ChatMode::options(false, false)
             .iter()
             .map(|m| {
@@ -1408,7 +1627,7 @@ impl NewTaskModal {
             }
         });
         if self.mode == ChatMode::Loop {
-            let settings = self.vcx.state.read(cx).settings.clone();
+            let settings = self.settings(cx).cloned();
             let loops = enabled_loops(&self.catalog_loops, settings.as_ref());
             let policies = enabled_policies(&self.catalog_policies, settings.as_ref());
             let (l, p) = (self.loop_id.clone(), self.policy_id.clone());
@@ -1550,6 +1769,12 @@ impl NewTaskModal {
                 .flex_1()
                 .child(div().flex_none().child(self.repo_sel.clone()))
                 .child(div().flex_none().child(self.branch_sel.clone()));
+            if !places(&self.repo_id, self.vcx.state.read(cx)).is_empty() {
+                pickers = pickers.child(div().flex_none().child(self.runs_on_sel.clone()));
+            }
+            if self.sandbox(cx).is_some() {
+                pickers = pickers.child(div().flex_none().child(self.profile_sel.clone()));
+            }
             if self.offer_linear_link(cx)
                 && let Some(repo) = self.repo(cx)
             {
@@ -1675,6 +1900,30 @@ impl NewTaskModal {
             .debug_selector(|| "nt-modal".into())
             .child(head)
             .child(body)
+            .when_some(self.setup_line(cx), |d, (line, cancel)| {
+                let sel = format!("nt-setup:{line}");
+                d.child(
+                    div()
+                        .debug_selector(move || sel.clone())
+                        .px(px(14.))
+                        .pt(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(text(line).size(12.).color(t.muted))
+                        .children(cancel),
+                )
+            })
+            .when_some(self.offline(cx), |d, why| {
+                let sel = format!("nt-offline:{why}");
+                d.child(
+                    div()
+                        .debug_selector(move || sel.clone())
+                        .px(px(14.))
+                        .pt(px(8.))
+                        .child(text(why).size(12.).color(t.muted)),
+                )
+            })
             .child(foot);
         let width = 640f32.min(f32::from(window.viewport_size().width) - 32.);
         let panel = with_shadow(panel, &MODAL_SHADOW, 16.)
@@ -1727,4 +1976,12 @@ pub fn build(vcx: &ViewContext, window: &mut Window, cx: &mut App) -> Entity<New
     let e = cx.new(|cx| NewTaskModal::new(vcx, window, cx));
     cx.set_global(CurrentNewTask(e.downgrade()));
     e
+}
+
+/// Projects as a menu's options.
+pub(crate) fn project_options(projects: &[recur_domain::Project]) -> Vec<SelectOption> {
+    let option = |p: &recur_domain::Project| {
+        SelectOption::new(p.id.clone(), p.name.clone()).pic(p.pic.clone(), p.color.clone())
+    };
+    projects.iter().map(option).collect()
 }

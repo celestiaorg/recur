@@ -352,6 +352,8 @@ fn insights_report() {
         .unwrap();
         st.update_workspace(id, |w| w.state = WorkspaceState::Merged);
     }
+    // The report ends now, exclusive: a merge of this very millisecond is not in it yet.
+    std::thread::sleep(std::time::Duration::from_millis(2));
     let now = chrono::Utc::now().timestamp_millis();
     let r = st
         .insights(now - 180 * M, now - 60 * M, now + 60 * M)

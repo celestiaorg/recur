@@ -10,13 +10,14 @@ use recur_agent::display::PLAN_MAX_PERSIST_CHARS;
 use recur_agent_tools::{HostError, PlanStepMeta, PlanSubmission, TodoUpdate};
 use recur_domain::path;
 use recur_domain::{
-    FEED_CARD_PLAN, FeedItem, Plan, PlanAttachment, PlanStep, STEP_DOING, STEP_DONE, STEP_PENDING,
-    STEP_SKIPPED,
+    CHAT_MODE_AGENT, FEED_CARD_PLAN, FeedItem, Plan, PlanAttachment, PlanStep, STEP_DOING,
+    STEP_DONE, STEP_PENDING, STEP_SKIPPED, normalize_chat_mode, run_active,
 };
 use serde::Serialize;
 
 use crate::Engine;
 use crate::artifacts::list_artifacts;
+use crate::bus::{ChatModeChanged, EngineEvent};
 use crate::codes::{is_pair_chat_code, normalize_pair_chat_code};
 use crate::publish::run_progress;
 use crate::text::{html_escape, truncate};
@@ -625,8 +626,67 @@ impl Engine {
         self.touch_workspace_activity(workspace_id, "Approved the plan", self.now());
         let u = updated.unwrap_or_default();
         self.publish_loop_updated(&u.id, u.state.clone(), &u.phase, u.iteration);
+        let code = plan.chat_code.trim();
+        // A live or queued workflow owns the worktree, and a pull request's
+        // checkout refuses Agent: Approve only approves there.
+        if is_pair_chat_code(code)
+            && !u.is_pr_chat_host()
+            && !run_active(&u.state)
+            && self.running_loops_on(workspace_id).is_empty()
+            && self.store.agent(workspace_id, code).is_some()
+        {
+            let (eng, ws, code) = (self.arc(), workspace_id.to_owned(), code.to_owned());
+            let text = plan_go_prompt(&u.plan.unwrap_or_default());
+            tokio::spawn(async move { eng.implement_approved_plan(&ws, &code, &text).await });
+        }
         "Plan approved.".into()
     }
+
+    /// Approve is the go: the tab that filed the plan moves to Agent and
+    /// starts implementing it. A still-running Plan turn would take the go
+    /// as a steer with its read-only tools, so it finishes first.
+    async fn implement_approved_plan(&self, workspace_id: &str, code: &str, text: &str) {
+        if let Some(ended) = self.chat_turn_ended(workspace_id, code) {
+            ended.cancelled().await;
+        }
+        let (model, flags, from) = self.workspace_chat_selection(workspace_id, code);
+        if normalize_chat_mode(&from) != CHAT_MODE_AGENT {
+            self.remember_workspace_chat_selection(
+                workspace_id,
+                code,
+                &model,
+                Some(&flags),
+                CHAT_MODE_AGENT,
+                None,
+            )
+            .await;
+            self.bus
+                .publish(EngineEvent::ChatModeChanged(ChatModeChanged {
+                    agent_code: code.to_owned(),
+                    from,
+                    mode: CHAT_MODE_AGENT.to_owned(),
+                    workspace_id: workspace_id.to_owned(),
+                }));
+        }
+        self.send_workspace_message(
+            workspace_id,
+            code,
+            text,
+            &model,
+            Some(&flags),
+            &[],
+            CHAT_MODE_AGENT,
+            "Approved the plan. Go.",
+        )
+        .await;
+    }
+}
+
+fn plan_go_prompt(plan: &Plan) -> String {
+    format!(
+        "The human approved the plan in the Plan panel. This chat is now in AGENT mode (read+edit): implement it. Mark steps doing/done with mcp__recur__update_todos as you go.\n\nThe approved plan (it may include the human's edits):\n\n{}",
+        plan.text()
+    )
 }
 
 #[cfg(test)]

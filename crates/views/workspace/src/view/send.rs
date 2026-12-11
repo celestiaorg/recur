@@ -256,6 +256,7 @@ impl WorkspaceView {
         let busy = self.chat_key_busy(&key, cx) || self.prompt_busy_for(&key);
         let held = self.pending_by_key.get(&key).cloned().unwrap_or_default();
         let setup_hold = self.setup_hold(cx);
+        let moving = self.state.read(cx).held_for_move(&id);
 
         // After Stop, Enter with an empty composer releases the held follow-ups.
         if plain.is_empty() && drafts.is_empty() {
@@ -341,8 +342,9 @@ impl WorkspaceView {
         self.write_draft(&key, String::new(), Vec::new(), cx);
         self.rejected_steers_by_key.remove(&key);
         let bubble = pending_send_bubble_body(&opening, &marked);
-        if busy || setup_hold || !held.is_empty() {
+        if busy || setup_hold || moving || !held.is_empty() {
             if !setup_hold
+                && !moving
                 && self.chat_key_busy(&key, cx)
                 && self.steer_by_default(cx) != alt
                 && chat_steer_follow_up(true, pending.mode.key(), !pending.drafts.is_empty(), &code)
@@ -446,20 +448,17 @@ impl WorkspaceView {
     /// The dock's model and flags for the active tab (`model` / `flags` derivations).
     pub(crate) fn dock_model(&self, cx: &App) -> (String, FlagMap) {
         let p = self.pickers_by_key.get(&self.active_key());
-        let s = self.state.read(cx);
+        let settings = self.settings(cx);
         let raw = p
             .map(|p| p.model.clone())
             .filter(|m| !m.is_empty())
             .or_else(|| {
-                s.settings
-                    .as_ref()
+                settings
                     .map(|s| s.model_agent.clone())
                     .filter(|m| !m.is_empty())
             })
             .unwrap_or_else(|| "claude-code/claude-sonnet-5-5".into());
-        let disabled = s
-            .settings
-            .as_ref()
+        let disabled = settings
             .map(|s| s.disabled_providers.clone())
             .unwrap_or_default();
         if recur_view_core::models::provider_enabled(
@@ -470,7 +469,7 @@ impl WorkspaceView {
         }
         let d = recur_view_core::modes::resolved_default_for_mode(
             self.chat_mode(cx).key(),
-            s.settings.as_ref(),
+            settings,
             &self.catalog_models,
         );
         (d.model, d.flags)
@@ -561,6 +560,8 @@ impl WorkspaceView {
 
     pub(crate) fn flush_pending_now(&mut self, key: &str, cx: &mut Context<Self>) {
         if !self.queue_owner
+            || self.state.read(cx).offline(&self.ws_id)
+            || self.state.read(cx).held_for_move(&self.ws_id)
             || self.create_failed(cx)
             || self.setup_hold(cx)
             || self.chat_key_busy(key, cx)
@@ -653,9 +654,13 @@ impl WorkspaceView {
                         }
                         v.finish_turn(&key, &text);
                     }
-                    Err(_) => {
+                    Err(e) => {
                         v.drop_rejected_steer(&key, job, &display, cx);
-                        toast(ToastKind::Error, "Could not steer the agent: try again", cx);
+                        let why = match v.services.machines.place(&v.ws_id) {
+                            Some(_) => e.message,
+                            None => "Could not steer the agent: try again".into(),
+                        };
+                        toast(ToastKind::Error, why, cx);
                     }
                 }
                 v.touch(cx);
@@ -869,6 +874,18 @@ impl WorkspaceView {
                         };
                         self.finish_turn(key, &fallback);
                     }
+                }
+            }
+            // Another machine's says whether it ran, and one that is moved did not run; the text
+            // goes back into the composer.
+            Err(e)
+                if self.services.machines.place(id).is_some()
+                    || recur_domain::Refusal::is(&e.message) =>
+            {
+                let display = pending_send_bubble_body(&pending.display_text, &pending.marked);
+                toast(ToastKind::Error, e.message, cx);
+                if pending.display_text != CHAT_RETRY_DISPLAY {
+                    self.drop_rejected_steer(key, pending.clone(), &display, cx);
                 }
             }
             Err(_) => {

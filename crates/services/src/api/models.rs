@@ -181,6 +181,27 @@ pub struct CommandPromptDto {
     pub choices: Vec<String>,
 }
 
+/// A folder on the machine that answers, for picking one there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DirListing {
+    pub path: String,
+    /// Empty at the root.
+    pub parent: String,
+    pub dirs: Vec<DirEntry>,
+    /// There are more than are listed.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DirEntry {
+    pub name: String,
+    pub path: String,
+    /// Has a `.git`.
+    pub repo: bool,
+}
+
 /// ConductorImport is what an Import from Conductor run did. Skipped rows
 /// read "<title>: <reason>".
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -679,6 +700,21 @@ pub struct SymbolInfo {
     pub show: bool,
     pub bundle_name: String,
     pub source_root: String,
+}
+
+/// A port of a workspace on its machine's loopback.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkspacePort {
+    pub port: u16,
+    /// It is `$RECUR_PORT`.
+    pub own: bool,
+    /// Something answers there.
+    pub listening: bool,
+    /// The program of the workspace's terminals that listens, when it is one.
+    pub process: String,
+    /// The project's app URL with this port in it.
+    pub url: String,
 }
 
 /// TerminalDockChrome is the Observatory dock layout for one workspace.

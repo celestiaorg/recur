@@ -39,7 +39,7 @@ Read before inventing architecture:
 - Everything builds into `target/`: `target/debug/recur` (desktop) and `target/debug/recur-cli` (CLI). Packages go to `target/package/`.
 - macOS package: `mise run macos:package` (`Recur.app`, DMG and updater zip; `UNIVERSAL=true`, signing and notarization env in `build/darwin/package.sh`). `mise run macos:smoke` installs and launches the DMG in a sandbox. `mise run macos:ademark` runs the ADEMark benchmark on the branch in the bench VM (`.agents/skills/ademark-bench`).
 - Linux: `mise run linux:test`, `linux:build`, `linux:package` (tarball, `.deb`, `.rpm` to `/opt/recur`) and `linux:smoke`, all in `build/linux/Dockerfile` on a Mac (Docker or OrbStack) for the host arch (`ARCH=amd64|arm64` overrides). `mise run linux:run` opens the Linux app on a throwaway desktop at `http://127.0.0.1:6081` (noVNC). `linux:test:wpe` runs the WPE WebKit spike's checks.
-- UI view state that should survive view switches or restarts (filters, sort, layout, expanded rows) is persisted on disk as a JSON file in the data dir, through the shell service in `crates/services/src/app/shell.rs` (see `shell.json`, `schedule-view.json`, `issues-view.json`).
+- UI view state that should survive view switches or restarts (filters, sort, layout, expanded rows) is persisted on disk as a JSON file in the data dir, through the shell service in `crates/services/src/app/shell.rs` (see `shell.json`, `schedule-view.json`, `issues-view.json`, `runs-on.json`).
 - TypeScript bundle code runs on JavaScriptCore (`crates/bundles/src/js.rs`), not node: the system framework on macOS, WebKitGTK's library on Linux.
 - Versions: the workspace `version` in `Cargo.toml` is the last release and the only place to set it. `mise run version:set X.Y.Z` updates it plus `Cargo.lock` and the `package.json` files (`lint` fails if they drift), then tag `vX.Y.Z`; the release build fails if the tag disagrees. Untagged builds report `X.Y.Z+commit.<sha>`. To cut a release, follow `.agents/skills/cut-release/SKILL.md`.
 - Multi-agent coordination (optional): gitignored `TODO.md`: claim work there so sessions do not collide.
@@ -58,6 +58,7 @@ CI: `.github/workflows/ci.yml` runs `sanity` first (fmt and the layering check, 
 | `mise run check:cursor-sdk-pin` | Network: fail if PyPI `cursor-sdk` is ahead of `PINNED_SDK_VERSION` |
 | `mise run linux:test` | fmt, clippy and tests on Linux (Docker on a Mac) |
 | `mise run test:splash` | Builds the website and browser-checks it |
+| `mise run test:phone` | Browser-checks the phone page (`crates/remote/web`) against fake services |
 
 ### Cursor SDK pin
 

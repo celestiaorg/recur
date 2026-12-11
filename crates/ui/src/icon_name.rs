@@ -162,6 +162,10 @@ pub enum IconName {
     UserPlus,
     Gauge,
     Monitor,
+    Server,
+    Moon,
+    ServerOff,
+    ArrowRightLeft,
     Code,
     Blocks,
     Trash,
@@ -180,7 +184,7 @@ pub enum IconName {
 }
 
 impl IconName {
-    pub const ALL: [IconName; 174] = [
+    pub const ALL: [IconName; 178] = [
         IconName::Plus,
         IconName::Box,
         IconName::Github,
@@ -340,6 +344,10 @@ impl IconName {
         IconName::UserPlus,
         IconName::Gauge,
         IconName::Monitor,
+        IconName::Server,
+        IconName::Moon,
+        IconName::ServerOff,
+        IconName::ArrowRightLeft,
         IconName::Code,
         IconName::Blocks,
         IconName::Trash,
@@ -519,6 +527,10 @@ impl IconName {
             IconName::UserPlus => "user-plus",
             IconName::Gauge => "gauge",
             IconName::Monitor => "monitor",
+            IconName::Server => "server",
+            IconName::Moon => "moon",
+            IconName::ServerOff => "server-off",
+            IconName::ArrowRightLeft => "arrow-right-left",
             IconName::Code => "code",
             IconName::Blocks => "blocks",
             IconName::Trash => "trash",

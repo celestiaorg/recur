@@ -1,8 +1,11 @@
 //! The Insights report: how agents spent their time over a range.
 
+use serde::{Deserialize, Serialize};
+
 /// Every duration is milliseconds of agent time: five agents busy for an hour is 5h.
 /// `None` means the data is not recorded for that metric, so the view shows a dash.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct InsightsReport {
     /// Progress (0 to 1) of indexing older history; while `Some`, the rest is empty.
     pub preparing: Option<f32>,
@@ -34,7 +37,8 @@ pub struct InsightsReport {
     pub changes: ChangeStats,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct TaskStats {
     pub total: i64,
     pub finished: i64,
@@ -49,7 +53,8 @@ pub struct TaskStats {
     pub projects: i64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct AskStats {
     /// Questions agents asked the human. Permission prompts are not recorded.
     pub count: i64,
@@ -57,7 +62,8 @@ pub struct AskStats {
     pub longest_wait_ms: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct MergeStats {
     /// Workspaces whose work landed on their base, by PR or directly.
     pub total: i64,
@@ -66,21 +72,24 @@ pub struct MergeStats {
     pub open_prs: i64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct DayHours {
     /// Local date, `YYYY-MM-DD`.
     pub date: String,
     pub agent_ms: i64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct TimeSplit {
     pub commands_ms: i64,
     pub model_ms: i64,
     pub waiting_ms: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum LostKind {
     BuildLock,
     RepeatedFailure,
@@ -101,14 +110,16 @@ impl LostKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TimeLost {
     pub kind: LostKind,
     pub ms: i64,
     pub count: i64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ModelStats {
     /// Display name, e.g. "opus 5.5".
     pub model: String,
@@ -125,7 +136,8 @@ pub struct ModelStats {
     pub tokens_in: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct CommandStats {
     /// Program or tool group, e.g. "cargo test", "Read / Edit files".
     pub name: String,
@@ -138,7 +150,8 @@ pub struct CommandStats {
     pub no_match: i64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct HandoffStats {
     pub to_reviewer: i64,
     pub to_child: i64,
@@ -147,21 +160,24 @@ pub struct HandoffStats {
     pub unfinished: i64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ContextStats {
     pub compactions: i64,
     pub turns_over_90: i64,
     pub largest: i64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct TokenStats {
     pub input: i64,
     pub cached: i64,
     pub output: i64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ChangeStats {
     pub added: i64,
     pub removed: i64,

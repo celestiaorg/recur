@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use gpui_kit::Context;
-use recur_domain::Project;
+use recur_domain::{Project, readable_workspace_id};
 
 use crate::chat_route::{parse_chat_route_target, parse_workspace_route_target};
 use crate::nav::{Crumb, CrumbStyle, ViewName, seg};
@@ -23,16 +23,17 @@ impl AppState {
                 let l = self.selected_workspace();
                 let name = l
                     .map(|l| {
-                        [&l.short, &l.branch, &l.id]
+                        [l.short.as_str(), &l.branch, readable_workspace_id(&l.id)]
                             .into_iter()
                             .find(|s| !s.is_empty())
-                            .cloned()
                             .unwrap_or_default()
+                            .to_string()
                     })
                     .unwrap_or_default();
                 let mut c = vec![
                     seg(
-                        l.map(|l| l.project_id.clone()).unwrap_or_default(),
+                        l.map(|l| recur_domain::bare_id(&l.project_id).to_string())
+                            .unwrap_or_default(),
                         CrumbStyle::Bold,
                     ),
                     seg(" / ", CrumbStyle::Plain),
@@ -46,6 +47,11 @@ impl AppState {
             }
             ViewName::Schedules => vec![seg("Schedules", CrumbStyle::BoldOn)],
             ViewName::Insights => vec![seg("Insights", CrumbStyle::BoldOn)],
+            // Another machine's shells are its workspaces' terminals.
+            ViewName::Terminals if !self.machines.is_empty() => vec![
+                seg("Terminals", CrumbStyle::BoldOn),
+                seg(" on this machine", CrumbStyle::Plain),
+            ],
             ViewName::Terminals => vec![seg("Terminals", CrumbStyle::BoldOn)],
             ViewName::Issues => vec![seg("Issues", CrumbStyle::BoldOn)],
             ViewName::Pr => vec![seg("Pull requests", CrumbStyle::BoldOn)],
@@ -58,7 +64,8 @@ impl AppState {
                     seg(
                         format!(
                             "#{}",
-                            n.map(|n| n.to_string()).unwrap_or_else(|| id.clone())
+                            n.map(|n| n.to_string())
+                                .unwrap_or_else(|| recur_domain::bare_id(id).to_string())
                         ),
                         CrumbStyle::On,
                     ),
@@ -132,6 +139,7 @@ impl AppState {
             self.pending_chat_focus = None;
         }
         self.selected_workspace_id = id.to_string();
+        self.refresh_save(id, cx);
         if self
             .workspace(id)
             .is_some_and(|l| l.state.as_str() == "escalated")
@@ -345,10 +353,11 @@ impl AppState {
             .iter()
             .filter(|p| show_hidden || !p.hidden)
             .collect();
+        let workspaces = self.listed_workspaces();
         let ids = if self.sidebar_by_status() {
-            status_workspace_ids(&self.workspaces, &projects, &self.project_groups, &self.prs)
+            status_workspace_ids(&workspaces, &projects, &self.project_groups, &self.prs)
         } else {
-            sidebar_workspace_ids(&self.workspaces, &projects, &self.project_groups)
+            sidebar_workspace_ids(&workspaces, &projects, &self.project_groups)
         };
         let current = if self.scan_cursor.is_empty() {
             self.selected_workspace_id.clone()

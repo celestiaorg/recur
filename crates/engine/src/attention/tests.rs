@@ -7,6 +7,7 @@ use std::sync::Arc;
 use recur_domain::{Agent, InboxItem, Pr, PrSource, Session, Workspace, WorkspaceState};
 
 use super::chat_inbox::{chat_inbox_id, chat_inbox_target, parse_chat_inbox_id};
+use crate::clients::ClientId;
 use crate::codes::{MAESTRO_AGENT_CODE, PAIR_AGENT_CODE};
 use crate::loop_handle::{LoopHandle, LoopState};
 use crate::testing::TestEngine;
@@ -134,7 +135,8 @@ async fn unseen_chat_attention() {
     assert_eq!(c.by_project.as_ref().and_then(|m| m.get(PROJ)), Some(&1));
 
     // Focus clears unseen.
-    t.engine.set_workspace_chat_focus(ws, "PA2");
+    t.engine
+        .set_workspace_chat_focus(ClientId::IN_PROCESS, ws, "PA2");
     assert!(!unseen(&t, ws, "PA2"));
     assert_eq!(t.store.unseen_chat_count(), 0);
     assert!(inbox(&t, &chat_inbox_id(ws, "PA2")).is_none());
@@ -167,7 +169,8 @@ async fn unseen_chat_attention() {
         time: "now".into(),
         ..InboxItem::default()
     });
-    t.engine.set_workspace_chat_focus(ws, "PA2");
+    t.engine
+        .set_workspace_chat_focus(ClientId::IN_PROCESS, ws, "PA2");
     finish(&t, ws, PAIR_AGENT_CODE);
     let c = t.engine.attention_counts();
     assert_eq!((c.inbox_unread, c.unseen, c.dock), (2, 1, 2), "{c:?}");
@@ -178,7 +181,8 @@ async fn unseen_chat_attention() {
 
     let before = t.store.inbox().unwrap_or_default().len();
     t.engine.update_agent_status(ws, "PA2", "working");
-    t.engine.set_workspace_chat_focus("", "");
+    t.engine
+        .set_workspace_chat_focus(ClientId::IN_PROCESS, "", "");
     t.engine.update_agent_status(ws, "PA2", "idle");
     assert_eq!(
         t.store.inbox().unwrap_or_default().len(),
@@ -193,9 +197,10 @@ async fn unseen_chat_attention_surface() {
     let ws = "proj.surface";
     workspace(&t, ws);
     pair(&t, ws, PAIR_AGENT_CODE);
-    t.engine.set_workspace_chat_focus(ws, PAIR_AGENT_CODE);
+    t.engine
+        .set_workspace_chat_focus(ClientId::IN_PROCESS, ws, PAIR_AGENT_CODE);
 
-    t.engine.set_app_focused(false);
+    t.engine.set_app_focused(ClientId::IN_PROCESS, false);
     finish(&t, ws, PAIR_AGENT_CODE);
     assert!(
         unseen(&t, ws, PAIR_AGENT_CODE),
@@ -203,7 +208,7 @@ async fn unseen_chat_attention_surface() {
     );
     assert_eq!(t.engine.attention_counts().dock, 1);
 
-    t.engine.set_app_focused(true);
+    t.engine.set_app_focused(ClientId::IN_PROCESS, true);
     assert!(
         !unseen(&t, ws, PAIR_AGENT_CODE),
         "refocus marks the selected tab seen"
@@ -211,23 +216,24 @@ async fn unseen_chat_attention_surface() {
     assert_eq!(t.engine.attention_counts().dock, 0);
     assert!(t.events.has("app.focused"));
 
-    t.engine.set_chat_ui_occluded(true);
+    t.engine.set_chat_ui_occluded(ClientId::IN_PROCESS, true);
     finish(&t, ws, PAIR_AGENT_CODE);
     assert!(unseen(&t, ws, PAIR_AGENT_CODE), "occluded chat goes unseen");
-    t.engine.set_chat_ui_occluded(false);
+    t.engine.set_chat_ui_occluded(ClientId::IN_PROCESS, false);
     assert!(
         !unseen(&t, ws, PAIR_AGENT_CODE),
         "clearing occlusion marks seen"
     );
 
-    t.engine.set_chat_ui_occluded(true);
+    t.engine.set_chat_ui_occluded(ClientId::IN_PROCESS, true);
     finish(&t, ws, PAIR_AGENT_CODE);
-    t.engine.set_workspace_chat_focus(ws, PAIR_AGENT_CODE);
+    t.engine
+        .set_workspace_chat_focus(ClientId::IN_PROCESS, ws, PAIR_AGENT_CODE);
     assert!(
         unseen(&t, ws, PAIR_AGENT_CODE),
         "focus while occluded must not clear"
     );
-    t.engine.set_chat_ui_occluded(false);
+    t.engine.set_chat_ui_occluded(ClientId::IN_PROCESS, false);
 }
 
 #[tokio::test]
@@ -255,7 +261,8 @@ async fn loop_finished_raises_unseen() {
     assert_eq!(c.unseen, 1);
     assert!(t.events.has("attention.updated") && t.events.has("inbox.updated"));
 
-    t.engine.set_workspace_chat_focus(ws, PAIR_AGENT_CODE);
+    t.engine
+        .set_workspace_chat_focus(ClientId::IN_PROCESS, ws, PAIR_AGENT_CODE);
     assert!(!unseen(&t, ws, PAIR_AGENT_CODE));
     assert!(inbox(&t, &chat_inbox_id(ws, PAIR_AGENT_CODE)).is_none());
 }
@@ -302,7 +309,8 @@ async fn loop_finished_skips_stop_and_idle_cancel() {
         "Stop after settle must not raise unseen"
     );
 
-    t.engine.set_workspace_chat_focus(ws, PAIR_AGENT_CODE);
+    t.engine
+        .set_workspace_chat_focus(ClientId::IN_PROCESS, ws, PAIR_AGENT_CODE);
     t.engine
         .maybe_flag_loop_finished(&walk(
             ws,
@@ -342,12 +350,14 @@ async fn loop_finished_uses_walk_exit_not_workspace() {
     let it = inbox(&t, &chat_inbox_id(ws, PAIR_AGENT_CODE)).unwrap();
     assert!(it.title.contains("Workflow") && !it.title.contains("reply"));
 
-    t.engine.set_workspace_chat_focus(ws, PAIR_AGENT_CODE);
+    t.engine
+        .set_workspace_chat_focus(ClientId::IN_PROCESS, ws, PAIR_AGENT_CODE);
     t.store.update_workspace(ws, |w| {
         w.state = WorkspaceState::Paused;
         w.phase = "idle".into();
     });
-    t.engine.set_workspace_chat_focus("", "");
+    t.engine
+        .set_workspace_chat_focus(ClientId::IN_PROCESS, "", "");
     t.engine
         .maybe_flag_loop_finished(&walk(
             ws,
@@ -416,9 +426,11 @@ async fn loop_finished_legacy_empty_does_not_follow_pa_owner() {
     );
     assert!(inbox(&t, &chat_inbox_id(ws, PAIR_AGENT_CODE)).is_none());
 
-    t.engine.set_workspace_chat_focus(ws, MAESTRO_AGENT_CODE);
+    t.engine
+        .set_workspace_chat_focus(ClientId::IN_PROCESS, ws, MAESTRO_AGENT_CODE);
     t.store.delete_agent(ws, MAESTRO_AGENT_CODE);
-    t.engine.set_workspace_chat_focus("", "");
+    t.engine
+        .set_workspace_chat_focus(ClientId::IN_PROCESS, "", "");
     t.engine
         .maybe_flag_loop_finished(&walk(ws, "", WorkspaceState::Paused, "idle"))
         .await;
@@ -440,7 +452,8 @@ async fn ordinary_reply_on_settled_loop_is_not_loop_finished() {
         w.phase = "idle".into();
         w.loop_chat_code = PAIR_AGENT_CODE.into();
     });
-    t.engine.set_workspace_chat_focus("", "");
+    t.engine
+        .set_workspace_chat_focus(ClientId::IN_PROCESS, "", "");
     finish(&t, ws, PAIR_AGENT_CODE);
     let it = inbox(&t, &chat_inbox_id(ws, PAIR_AGENT_CODE)).expect("ordinary reply row");
     assert!(it.title.contains("finished a reply"), "{}", it.title);
@@ -551,7 +564,8 @@ async fn chat_inbox_title_and_sub() {
         t.engine.chat_tab_title(ws, PAIR_AGENT_CODE),
         "Fix the <login> bug please …"
     );
-    t.engine.set_workspace_chat_focus("", "");
+    t.engine
+        .set_workspace_chat_focus(ClientId::IN_PROCESS, "", "");
     finish(&t, ws, PAIR_AGENT_CODE);
     let it = inbox(&t, &chat_inbox_id(ws, PAIR_AGENT_CODE)).unwrap();
     assert_eq!(
@@ -741,7 +755,8 @@ async fn update_agent_status_last_event_matches_store() {
     workspace(&t, ws);
     pair(&t, ws, PAIR_AGENT_CODE);
     for i in 0..50 {
-        t.engine.set_workspace_chat_focus("", "");
+        t.engine
+            .set_workspace_chat_focus(ClientId::IN_PROCESS, "", "");
         t.store.update_agent(ws, PAIR_AGENT_CODE, |a| {
             a.unseen = false;
             a.status = "working".into();
@@ -775,14 +790,17 @@ async fn update_agent_status_focus_last_event_matches_store() {
     workspace(&t, ws);
     pair(&t, ws, PAIR_AGENT_CODE);
     for i in 0..50 {
-        t.engine.set_workspace_chat_focus("", "");
+        t.engine
+            .set_workspace_chat_focus(ClientId::IN_PROCESS, "", "");
         t.store.update_agent(ws, PAIR_AGENT_CODE, |a| {
             a.unseen = false;
             a.status = "working".into();
         });
         let (e1, e2) = (Arc::clone(&t.engine), Arc::clone(&t.engine));
         let a = tokio::spawn(async move { e1.update_agent_status(ws, PAIR_AGENT_CODE, "idle") });
-        let b = tokio::spawn(async move { e2.set_workspace_chat_focus(ws, PAIR_AGENT_CODE) });
+        let b = tokio::spawn(async move {
+            e2.set_workspace_chat_focus(ClientId::IN_PROCESS, ws, PAIR_AGENT_CODE)
+        });
         let _ = tokio::join!(a, b);
         assert!(
             !unseen(&t, ws, PAIR_AGENT_CODE),
@@ -817,7 +835,8 @@ async fn mark_all_chats_seen_last_event_matches_store() {
     workspace(&t, ws);
     pair(&t, ws, PAIR_AGENT_CODE);
     for i in 0..50 {
-        t.engine.set_workspace_chat_focus("", "");
+        t.engine
+            .set_workspace_chat_focus(ClientId::IN_PROCESS, "", "");
         t.store
             .update_agent(ws, PAIR_AGENT_CODE, |a| a.unseen = true);
         let (e1, e2) = (Arc::clone(&t.engine), Arc::clone(&t.engine));
@@ -886,6 +905,52 @@ async fn sync_chat_inbox_skips_pending_ask_without_spurious_publish() {
 }
 
 #[tokio::test]
+async fn two_clients_see_different_chats_and_a_dropped_one_sees_nothing() {
+    let t = TestEngine::new(None);
+    let ws = "LOOP-2231";
+    workspace(&t, ws);
+    pair(&t, ws, "PA");
+    pair(&t, ws, "PA2");
+    let phone = t.engine.connect_client();
+    t.engine
+        .set_workspace_chat_focus(ClientId::IN_PROCESS, ws, "PA");
+    t.engine.set_workspace_chat_focus(phone, ws, "PA2");
+
+    finish(&t, ws, "PA2");
+    assert!(unseen(&t, ws, "PA2"), "a client starts unfocused");
+    t.engine.set_app_focused(phone, true);
+    assert!(
+        !unseen(&t, ws, "PA2"),
+        "focusing the client marks its chat seen"
+    );
+
+    finish(&t, ws, "PA");
+    finish(&t, ws, "PA2");
+    assert!(!unseen(&t, ws, "PA") && !unseen(&t, ws, "PA2"));
+
+    t.engine.set_chat_ui_occluded(phone, true);
+    finish(&t, ws, "PA");
+    finish(&t, ws, "PA2");
+    assert!(
+        !unseen(&t, ws, "PA") && unseen(&t, ws, "PA2"),
+        "occlusion is per client too"
+    );
+    t.engine.set_chat_ui_occluded(phone, false);
+    assert!(!unseen(&t, ws, "PA2"));
+
+    t.engine.drop_client(phone);
+    t.engine.set_app_focused(phone, true);
+    t.engine.set_workspace_chat_focus(phone, ws, "PA2");
+    finish(&t, ws, "PA");
+    finish(&t, ws, "PA2");
+    assert!(
+        !unseen(&t, ws, "PA") && unseen(&t, ws, "PA2"),
+        "a late call cannot revive a dropped client"
+    );
+    t.close().await;
+}
+
+#[tokio::test]
 async fn a_child_reply_does_not_raise_unseen() {
     let t = TestEngine::new(None);
     workspace(&t, "parent");
@@ -906,6 +971,20 @@ async fn a_child_reply_does_not_raise_unseen() {
     t.store.update_workspace("parent", |w| w.archived = true);
     finish();
     assert!(unseen(&t, "child", PAIR_AGENT_CODE));
+    t.close().await;
+}
+
+#[tokio::test]
+async fn nothing_is_seen_without_a_client() {
+    let t = TestEngine::new(None);
+    t.engine.drop_client(ClientId::IN_PROCESS);
+    let ws = "LOOP-2231";
+    workspace(&t, ws);
+    pair(&t, ws, "PA");
+    t.engine
+        .set_workspace_chat_focus(ClientId::IN_PROCESS, ws, "PA");
+    finish(&t, ws, "PA");
+    assert!(unseen(&t, ws, "PA"));
     t.close().await;
 }
 

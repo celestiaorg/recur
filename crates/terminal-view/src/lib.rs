@@ -14,7 +14,7 @@ mod park;
 mod theme;
 mod view;
 
-pub use backend::TerminalBackend;
+pub use backend::{BackendCall, TerminalBackend};
 pub use element::{PaintWork, gpui_color, take_paint_work};
 pub use find_bar::{FindBarEvent, TerminalFindBar};
 pub use font::*;

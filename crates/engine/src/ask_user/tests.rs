@@ -5,7 +5,8 @@ use recur_domain::{UserQuestion, UserQuestionAnswer, Workspace};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::testing::{TestEngine, add_project, init_repo};
+use crate::testing::{TestEngine, add_project, init_repo, wait_for};
+use crate::turn::test_support::Capture;
 
 fn add_solo(te: &TestEngine, id: &str) {
     te.store
@@ -249,4 +250,61 @@ async fn parked_question_is_not_working() {
         .unwrap();
     assert!(te.engine.workspace_working(&ws.id));
     te.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_question_waits_through_a_restart_and_its_answer_is_told_once() {
+    let te = TestEngine::new(None);
+    let repo = init_repo();
+    let proj = add_project(&te.store, &repo.path);
+    let made = te.engine.create_workspace(&proj, "waits", "").await;
+    let ws = made.unwrap();
+    let req = AskUserRequest {
+        question: "Which color?".into(),
+        ..Default::default()
+    };
+    te.engine.ask_user(&ws.id, "PA", req);
+    let id = te.engine.pending_ask_users()[0].id.clone();
+    te.engine.shutdown().await;
+
+    // The next process asks the same, in the inbox too.
+    let after = te.reopen(None);
+    after.recover();
+    assert_eq!(after.pending_ask_users()[0].id, id);
+    let row = format!("ib-ask-{id}");
+    assert!(te.store.inbox().unwrap().iter().any(|i| i.id == row));
+    // It is answered, and the process ends before the agent hears it.
+    assert!(after.activity().needs_you);
+    te.store
+        .answer_parked(
+            &id,
+            &UserQuestionAnswer {
+                choice: "Blue".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    after.shutdown().await;
+
+    let told = Capture::empty();
+    let last = te.reopen(Some(told.clone()));
+    last.recover();
+    assert!(last.pending_ask_users().is_empty());
+    last.auto_resume().await;
+    wait_for(Duration::from_secs(10), "the answer", || {
+        !told.requests().is_empty()
+    })
+    .await;
+    assert!(told.requests()[0].prompt.contains("Answer: Blue"));
+    wait_for(Duration::from_secs(10), "no question left", || {
+        te.store.parked_questions().unwrap().is_empty()
+    })
+    .await;
+    last.shutdown().await;
+    let again = te.reopen(Some(told.clone()));
+    again.recover();
+    again.auto_resume().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(told.requests().len(), 1);
+    again.shutdown().await;
 }

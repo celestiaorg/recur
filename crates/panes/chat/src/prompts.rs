@@ -100,7 +100,8 @@ impl PermissionPrompts {
             .find(|w| w.id == req.workspace_id)
             .map(|w| w.short.clone())
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| req.workspace_id.clone());
+            .unwrap_or_else(|| recur_domain::readable_workspace_id(&req.workspace_id).to_string());
+        let where_label = s.on_machine_label(&req.workspace_id, &where_label);
         match &self.card {
             Some(card) => card.update(cx, |c, cx| {
                 c.set_request(req, cx);
@@ -186,8 +187,12 @@ pub fn ask_payload(q: &UserQuestion, state: &AppState) -> ToastAsk {
                 .map(|p| p.name.clone())
         })
         .filter(|n| !n.is_empty())
-        .or_else(|| ws.map(|w| w.project_id.clone()).filter(|p| !p.is_empty()))
+        .or_else(|| {
+            ws.map(|w| recur_domain::bare_id(&w.project_id).to_string())
+                .filter(|p| !p.is_empty())
+        })
         .unwrap_or_else(|| "Project".into());
+    let project = state.on_machine_label(&q.workspace_id, &project);
     let workspace = ws
         .map(|w| {
             if w.short.is_empty() {
@@ -197,7 +202,7 @@ pub fn ask_payload(q: &UserQuestion, state: &AppState) -> ToastAsk {
             }
         })
         .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| q.workspace_id.clone());
+        .unwrap_or_else(|| recur_domain::readable_workspace_id(&q.workspace_id).to_string());
     ToastAsk {
         project,
         workspace,

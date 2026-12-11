@@ -864,6 +864,7 @@ impl ProjectView {
                     .blurb("Bash script, once per worktree create. Gets $RECUR_PORT, $RECUR_WORKSPACE_ID, $RECUR_WORKTREE, $RECUR_ROOT, $RECUR_PROJECT_ID, $RECUR_BRANCH, and project env.")
                     .child(rows(IN_GROUP, vec![Row::stack().child(setup)], window, cx)),
             )
+            .children(self.start_ready_group(window, cx))
             .child(
                 settings_group("grp-teardown", "Teardown script")
                     .blurb("Bash script when the worktree is removed (best-effort). Same env as setup.")

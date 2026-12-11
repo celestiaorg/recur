@@ -22,6 +22,7 @@ use crate::Engine;
 use crate::attention::chat_inbox::first_user_chat_title;
 use crate::bus::{AgentUpdated, AppChatTab, EngineEvent};
 use crate::chat::children::describe_child_state;
+use crate::clients::ClientId;
 use crate::codes::{is_app_chat_code, is_chat_attention_code};
 use crate::session_config::AgentConfig;
 use crate::turn::AgentSpec;
@@ -533,11 +534,14 @@ impl Engine {
         self.cancel_chat("", &app_code(code)).await;
     }
 
-    /// Records which app tab is visible (`visible` false: the panel hid).
-    pub fn set_app_chat_focus(&self, visible: bool, code: &str) {
+    /// Records which app tab a client shows (`visible` false: the panel hid).
+    pub fn set_app_chat_focus(&self, client: ClientId, visible: bool, code: &str) {
         let code = app_code(code);
         let attentive = {
-            let mut f = self.chat_focus.lock();
+            let mut clients = self.chat_focus.lock();
+            let Some(f) = clients.get_mut(&client) else {
+                return;
+            };
             if visible {
                 f.workspace_id.clear();
                 f.code = code.clone();
@@ -553,8 +557,7 @@ impl Engine {
     }
 
     fn is_app_chat_focused(&self, code: &str) -> bool {
-        let f = self.chat_focus.lock();
-        f.attentive() && f.code == app_code(code) && f.workspace_id.is_empty()
+        self.is_chat_focused("", &app_code(code))
     }
 
     /// Clears one app tab's unseen flag.

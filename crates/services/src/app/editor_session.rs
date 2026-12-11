@@ -10,7 +10,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use parking_lot::Mutex;
 
-use super::rt::{blocking, rt};
+use super::rt::{blocking, own, rt};
 use super::{AppServices, err};
 use crate::api::{EditorSession, EditorSessionPatch, EditorSessionService};
 use crate::{Error, Result};
@@ -271,7 +271,7 @@ impl AppServices {
 #[async_trait]
 impl EditorSessionService for AppServices {
     async fn clear_editor_session(&self, workspace_id: &str) -> Result<()> {
-        rt!(self, workspace_id => |s| {
+        own!(self[workspace_id], workspace_id => |s| {
             blocking(move || s.clear_editor_session_sync(&workspace_id)).await
         })
     }
@@ -287,7 +287,7 @@ impl EditorSessionService for AppServices {
         workspace_id: &str,
         patch: &EditorSessionPatch,
     ) -> Result<()> {
-        rt!(self, workspace_id, patch => |s| {
+        own!(self[workspace_id], workspace_id, patch => |s| {
             blocking(move || s.update_editor_session_sync(&workspace_id, &patch)).await
         })
     }

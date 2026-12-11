@@ -265,6 +265,11 @@ pub fn brief_row(
             .overflow_hidden()
             .child(title_row(brief, false, extra, &t)),
     );
+    let machine = AppState::try_global(cx).and_then(|s| {
+        let m = s.read(cx).machine(&brief.workspace_id)?;
+        Some((m.name.clone(), !m.connected()))
+    });
+    let offline = machine.as_ref().is_some_and(|(_, off)| *off);
     if unread > 0 {
         let tip = if note_titles.is_empty() {
             format!(
@@ -319,12 +324,31 @@ pub fn brief_row(
     } else {
         &brief.now
     };
+    // On the second line, so it never squeezes the title.
+    let machine = machine.map(|(m, _)| {
+        let sel = format!("wbrief-machine:{}={m}", brief.title);
+        div()
+            .debug_selector(move || sel)
+            .flex_none()
+            .max_w(px(140.))
+            .overflow_hidden()
+            .mr(px(8.))
+            .child(text(m).mono().size(10.5).color(t.faint).truncate())
+    });
     let main = div().min_w_0().child(title).child(
         div()
             .mt(px(1.))
             .min_w_0()
-            .overflow_hidden()
-            .child(text(now.clone()).size(12.).color(t.muted).truncate()),
+            .flex()
+            .items_center()
+            .children(machine)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(text(now.clone()).size(12.).color(t.muted).truncate()),
+            ),
     );
     let fact = |s: String| {
         div()
@@ -363,6 +387,7 @@ pub fn brief_row(
         )))
         .on_hover(h.listener())
         .relative()
+        .when(offline, |d| d.opacity(0.62))
         .when(selected, |d| {
             d.child(
                 div()
@@ -385,7 +410,7 @@ pub fn brief_row(
             div()
                 .flex_none()
                 .w(px(28.))
-                .child(tile(brief, true, epoch, window, cx)),
+                .child(tile(brief, !offline, epoch, window, cx)),
         )
         .child(div().flex_1().min_w_0().child(main))
         .when(!compact, |d| {

@@ -346,7 +346,10 @@ impl BriefingView {
         let t = Theme::of(cx).tokens;
         let ov = self.overviews.get(&brief.workspace_id).cloned();
         let head = self.overview_head(brief, ov.as_ref(), narrow, cx);
+        let offline =
+            recur_view_widgets::offline::offline_strip(&self.vcx.state, &brief.workspace_id, cx);
         let content: Vec<AnyElement> = match &ov {
+            None if offline.is_some() => Vec::new(),
             None => vec![text("Loading…").size(12.).color(t.faint).into_any_element()],
             Some(o) => self.overview_blocks(brief, o, window, cx),
         };
@@ -358,6 +361,7 @@ impl BriefingView {
             .min_w_0()
             .bg(hsla(t.bg))
             .child(head)
+            .children(offline)
             .child(
                 div()
                     .relative()

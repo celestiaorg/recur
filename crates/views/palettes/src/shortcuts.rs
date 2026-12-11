@@ -70,6 +70,12 @@ pub const SHORTCUTS: &[(&str, &str, &str, &[&str])] = &[
         "⌘O",
         &["external editor", "finder", "terminal"],
     ),
+    (
+        "General",
+        "Move workspace to…",
+        "⇧⌘M",
+        &["machine", "sandbox", "continue on", "remote"],
+    ),
     ("General", "Toggle sidebar", "⌘B", &[]),
     ("General", "Settings", "⌘,", &[]),
     ("General", "Back", "esc", &["escape"]),

@@ -1,6 +1,7 @@
 //! One `claude -p` turn.
 //!
-//! The CLI runs in the worktree as the leader of its own session. A single
+//! The CLI runs in the worktree, with its own tools, as the leader of its own
+//! session, in a sandbox as anywhere (`docs/places.md`). A single
 //! reaper task owns `wait()`; on cancel the whole session gets SIGTERM, then
 //! SIGKILL after [`crate::proc::KILL_GRACE`], including tool processes that
 //! detached into their own groups.
@@ -43,9 +44,10 @@ const MAX_LINE: usize = 8 * 1024 * 1024;
 
 pub(crate) async fn run(
     cfg: &ClaudeConfig,
-    req: TurnRequest,
+    mut req: TurnRequest,
     cx: TurnContext,
 ) -> Result<TurnResult, ProviderError> {
+    req.prompt = args::prompt_text(&req);
     let bin = if cfg.bin.is_empty() {
         "claude"
     } else {
@@ -58,8 +60,12 @@ pub(crate) async fn run(
         mut ready,
         ..
     } = cx;
+    if !req.resume_session.is_empty() {
+        crate::move_transcript(&cfg.projects_dir, &req.worktree, &req.resume_session);
+    }
     let use_stream = args::stream_input(&req, steer.is_some());
-    let (argv, _spilled) = args::spill_append_prompt(args::build(&req, use_stream))
+    let argv = args::build(&req, use_stream);
+    let (argv, _spilled) = args::spill_append_prompt(argv, args::MAX_INLINE_APPEND_PROMPT)
         .map_err(|e| ProviderError::failed(format!("claude system prompt file: {}", e)))?;
 
     let path = if bin.contains('/') {

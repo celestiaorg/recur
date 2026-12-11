@@ -77,6 +77,10 @@ name = "dev"
 cmd = "mise run dev"
 
 [[run]]
+name = "dev phone"
+cmd = "mise run dev:phone"
+
+[[run]]
 name = "web"
 cmd = "mise run dev:web"
 

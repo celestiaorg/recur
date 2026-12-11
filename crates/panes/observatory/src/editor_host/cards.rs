@@ -365,6 +365,10 @@ impl Observatory {
 
     /// ⌘S in a card: its text through the save transforms to disk.
     pub(crate) fn save_card(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = self.props.workspace_id.clone();
+        if self.state.update(cx, |s, cx| s.refuse_offline(&ws, cx)) {
+            return;
+        }
         let Some(ed) = self.card_editor_for(path).cloned() else {
             return;
         };

@@ -138,9 +138,6 @@ pub struct Settings {
     /// The launcher path last written by Install (display/history only).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub cursor_bridge_path: String,
-    /// Suppresses ambient Cursor configuration for agent runs.
-    #[serde(skip_serializing_if = "is_false")]
-    pub cursor_strict_config: bool,
     /// Lets Cursor agents add the "Made with Cursor" commit trailer.
     #[serde(skip_serializing_if = "is_false")]
     pub cursor_attribute_commits: bool,
@@ -193,6 +190,10 @@ pub struct Settings {
     /// [`effective_agent_turn_timeout_minutes`].
     #[serde(skip_serializing_if = "is_zero")]
     pub agent_turn_timeout_minutes: i64,
+    /// Minutes a permission request waits for an answer before it is denied.
+    /// Zero waits for as long as it takes.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub permission_timeout_minutes: i64,
     /// Live workspaces kept per schedule (older settled runs are removed).
     /// Zero keeps all.
     #[serde(skip_serializing_if = "is_zero")]
@@ -270,7 +271,26 @@ pub struct Settings {
     /// User-defined OpenAI-compatible endpoints.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub compatible_providers: Vec<CompatibleProvider>,
+
+    /// Paired devices may connect to the running app (`docs/remote.md`).
+    #[serde(skip_serializing_if = "is_false")]
+    pub remote_control: bool,
+    /// `ip:port` to listen on. Empty → the default loopback port.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub remote_listen: String,
+    /// The relay that phones on Recur's website reach this host through: empty → n0's public
+    /// relays, an `iroh-relay` address, or `off`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub remote_relay: String,
+    /// The login of a `remoteRelay` address that needs one, such as a paid relay.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub remote_relay_token: String,
 }
+
+/// Stands for a stored credential in settings read from another machine; saving it back keeps
+/// the stored value.
+pub const REDACTED: &str =
+    "\u{2022}\u{2022}\u{2022}\u{2022}recur-stored\u{2022}\u{2022}\u{2022}\u{2022}";
 
 /// The credential values [`Settings`] keeps out of recur.db: the provider
 /// keys, every bundle `[[setting]]` value, and the free-form header and env
@@ -284,6 +304,8 @@ pub struct Secrets {
     pub codex_api_key: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub linear_api_key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub remote_relay_token: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub bundle_values: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -307,6 +329,7 @@ impl Secrets {
             (&mut self.cursor_api_key, newer.cursor_api_key),
             (&mut self.codex_api_key, newer.codex_api_key),
             (&mut self.linear_api_key, newer.linear_api_key),
+            (&mut self.remote_relay_token, newer.remote_relay_token),
         ] {
             if !new.is_empty() {
                 *old = new;
@@ -335,6 +358,7 @@ impl Settings {
             cursor_api_key: std::mem::take(&mut self.cursor_api_key),
             codex_api_key: std::mem::take(&mut self.codex_api_key),
             linear_api_key: std::mem::take(&mut self.linear_api_key),
+            remote_relay_token: std::mem::take(&mut self.remote_relay_token),
             bundle_values: std::mem::take(&mut self.bundle_values),
             ..Secrets::default()
         };
@@ -355,6 +379,7 @@ impl Settings {
         self.cursor_api_key = s.cursor_api_key;
         self.codex_api_key = s.codex_api_key;
         self.linear_api_key = s.linear_api_key;
+        self.remote_relay_token = s.remote_relay_token;
         self.bundle_values = s.bundle_values;
         for p in &mut self.compatible_providers {
             p.api_key = s.compatible_api_keys.remove(&p.id).unwrap_or_default();
@@ -547,6 +572,14 @@ impl Settings {
     pub fn agent_turn_timeout(&self) -> Duration {
         let minutes = effective_agent_turn_timeout_minutes(self.agent_turn_timeout_minutes);
         Duration::from_secs(minutes as u64 * 60)
+    }
+
+    /// How long a permission request waits before it is denied; `None` waits.
+    pub fn permission_timeout(&self) -> Option<Duration> {
+        u64::try_from(self.permission_timeout_minutes)
+            .ok()
+            .filter(|m| *m > 0)
+            .map(|m| Duration::from_secs(m.saturating_mul(60)))
     }
 
     /// Whether name is not in disabled_skills.

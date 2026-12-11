@@ -5,17 +5,19 @@
 use recur_ui::guard::Guarded;
 use recur_view_core::{ObserveState as _, Topics};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, ScrollHandle, Styled, Subscription, Task, Window, div,
 };
 use recur_domain::Settings;
-use recur_services::AppEvent;
 use recur_services::api::{
     AcpStatus, BundleSettingInfo, BundleSkipInfo, ClaudeStatus, CodexStatus, CursorStatus,
-    GrammarInfo, PromptActionInfo, ThemeInfo,
+    GrammarInfo, PromptActionInfo, Snapshot, ThemeInfo,
 };
+use recur_services::machines::Known;
+use recur_services::{AppEvent, Services};
 use recur_ui::widgets::{Select, SelectEvent, ToastKind};
 use recur_view_chat::pickers::{LoopPolicyEvent, LoopPolicyPickers, ModelPickers, PickerEvent};
 use recur_view_core::commands::RegisteredCommand;
@@ -30,6 +32,8 @@ use crate::nav::{Section, filtered_nav, section_after_filter};
 use crate::rules::{
     PROVIDER_CHATGPT, PROVIDER_CLAUDE, PROVIDER_CODEX, PROVIDER_CURSOR, compatible_configured,
 };
+use crate::sections::machines::MachinesPane;
+use crate::sections::sandboxes::SandboxesPane;
 use crate::style::{hsla, tokens};
 
 /// A list loaded for a pane: rows, the loading flag and the error text.
@@ -84,6 +88,8 @@ pub(crate) struct Effects {
     pub bundle_drafts: Option<(BTreeMap<String, String>, String, Vec<String>)>,
     pub loops_settings: Option<Option<Settings>>,
     pub editor_theme: Option<(String, usize)>,
+    /// Whether a machine's own page shows.
+    pub scope_shown: Option<bool>,
     pub gens: HashMap<&'static str, u64>,
 }
 
@@ -106,6 +112,18 @@ pub struct McpForm {
     pub kind: String,
     pub edit_id: String,
     pub err: String,
+}
+
+/// Another machine's settings. `vcx.services` are its services.
+pub(crate) struct MachineScope {
+    pub key: String,
+    pub settings: Option<Settings>,
+    /// Where `settings` came from, unless they were saved since.
+    seen: Option<Arc<Known>>,
+    pub usage: Option<Snapshot>,
+    pub github: Option<Result<String, String>>,
+    /// The section shown; `None` is its connection, which these settings do not show.
+    pub section: Option<Section>,
 }
 
 pub struct SettingsView {
@@ -138,6 +156,11 @@ pub struct SettingsView {
     pub(crate) compat_test: HashMap<String, TestMsg>,
     pub(crate) compat_testing: HashMap<String, bool>,
     pub(crate) compat_modal: Option<Entity<CompatibleProviderModal>>,
+    /// The Machines and Sandboxes form open in the modal.
+    pub(crate) form_modal: Option<(
+        crate::sections::modal::Form,
+        Entity<crate::sections::modal::FormModal>,
+    )>,
     pub(crate) chatgpt: crate::sections::openai::ChatGPTCard,
     pub(crate) chatgpt_method: Entity<Select>,
     pub(crate) chatgpt_account: Entity<Select>,
@@ -197,6 +220,12 @@ pub struct SettingsView {
     pub(crate) clearing: bool,
     pub(crate) confirming_clear: bool,
 
+    // Machines
+    pub(crate) machines: MachinesPane,
+    pub(crate) sandboxes: SandboxesPane,
+    /// The other machine these settings are of, shown on its page; `None` is this machine.
+    pub(crate) scope: Option<MachineScope>,
+
     // Licenses
     pub(crate) licenses: Option<Entity<recur_content::view::MarkdownView>>,
 
@@ -225,6 +254,39 @@ impl Focusable for SettingsView {
 
 impl SettingsView {
     pub fn new(vcx: &ViewContext, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(vcx, None, window, cx)
+    }
+
+    /// The settings of the machine `key`, over its `services`.
+    pub(crate) fn of_machine(
+        vcx: &ViewContext,
+        key: &str,
+        services: Services,
+        section: Option<Section>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let vcx = ViewContext {
+            state: vcx.state.clone(),
+            services,
+        };
+        let scope = MachineScope {
+            key: key.to_string(),
+            settings: None,
+            seen: None,
+            usage: None,
+            github: None,
+            section,
+        };
+        Self::build(&vcx, Some(scope), window, cx)
+    }
+
+    fn build(
+        vcx: &ViewContext,
+        scope: Option<MachineScope>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let state = vcx.state.clone();
         let mut model_pickers = Vec::new();
         for slot in MODEL_SLOTS {
@@ -340,17 +402,21 @@ impl SettingsView {
         let mut events = vcx.services.subscribe();
         let events_task = cx.spawn(async move |this, cx| {
             while let Some(ev) = events.recv().await {
-                let AppEvent::CursorInstall(d) = ev else {
-                    continue;
-                };
-                if this
-                    .update(cx, |v, cx| {
+                let done = match ev {
+                    AppEvent::CursorInstall(d) => this.update(cx, |v, cx| {
                         v.install_msg = d.message.clone();
                         v.install_pct = d.percent;
                         cx.notify();
-                    })
-                    .is_err()
-                {
+                    }),
+                    AppEvent::ProviderUsage(u) => this.update(cx, |v, cx| {
+                        if let Some(m) = &mut v.scope {
+                            m.usage = Some(u);
+                            cx.notify();
+                        }
+                    }),
+                    _ => continue,
+                };
+                if done.is_err() {
                     break;
                 }
             }
@@ -388,8 +454,15 @@ impl SettingsView {
             compat_test: HashMap::new(),
             compat_testing: HashMap::new(),
             compat_modal: None,
+            form_modal: None,
             chatgpt: crate::sections::openai::ChatGPTCard {
-                method: "browser".into(),
+                // A browser callback reaches this machine, not the other one.
+                method: if scope.is_some() {
+                    "headless"
+                } else {
+                    "browser"
+                }
+                .into(),
                 ..Default::default()
             },
             chatgpt_method,
@@ -429,23 +502,144 @@ impl SettingsView {
             logs_path: String::new(),
             clearing: false,
             confirming_clear: false,
+            machines: MachinesPane::default(),
+            sandboxes: SandboxesPane::default(),
+            scope,
             licenses: None,
             _subs: subs,
             _events: events_task,
         };
-        let me = cx.entity().downgrade();
-        cx.set_global(CurrentSettings(me));
+        if v.scope.is_none() {
+            let me = cx.entity().downgrade();
+            cx.set_global(CurrentSettings(me));
+        }
         v.sync(window, cx);
         v
     }
 
-    pub(crate) fn settings<'a>(&self, cx: &'a App) -> Option<&'a Settings> {
-        self.vcx.state.read(cx).settings.as_ref()
+    pub(crate) fn settings<'a>(&'a self, cx: &'a App) -> Option<&'a Settings> {
+        match &self.scope {
+            Some(m) => m.settings.as_ref(),
+            None => self.vcx.state.read(cx).settings.as_ref(),
+        }
     }
 
-    /// `$settingsSection` (an unknown id renders no pane).
+    /// Shows saved settings; `catalog` when models may have changed with them.
+    pub(crate) fn saved(&mut self, set: Settings, catalog: bool, cx: &mut Context<Self>) {
+        match &mut self.scope {
+            Some(m) => {
+                m.settings = Some(set);
+                let key = m.key.clone();
+                let machines = self.vcx.state.read(cx).services().machines.clone();
+                machines.refresh_known(&key);
+                cx.notify();
+            }
+            None => self.vcx.state.update(cx, |s, cx| {
+                s.set_settings(set, cx);
+                if catalog {
+                    s.invalidate_model_catalog(cx);
+                }
+            }),
+        }
+    }
+
+    pub(crate) fn usage<'a>(&'a self, cx: &'a App) -> Option<&'a Snapshot> {
+        match &self.scope {
+            Some(m) => m.usage.as_ref(),
+            None => self.vcx.state.read(cx).provider_usage.as_ref(),
+        }
+    }
+
+    /// The providers' usage, collected anew when `force`.
+    pub(crate) fn load_usage(&mut self, force: bool, cx: &mut Context<Self>) -> Task<()> {
+        if self.scope.is_none() {
+            return self.vcx.state.update(cx, |s, cx| match force {
+                true => s.refresh_provider_usage(cx),
+                false => s.prefetch_provider_usage(cx),
+            });
+        }
+        let services = self.vcx.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = match force {
+                true => services.settings.refresh_provider_usage().await,
+                false => services.settings.get_provider_usage().await,
+            };
+            if let Ok(u) = res {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(m) = &mut this.scope {
+                        m.usage = Some(u);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+    }
+
+    /// Whether these settings can be read: this machine's always, another's while connected.
+    fn reachable(&self, cx: &App) -> bool {
+        self.scope.as_ref().is_none_or(|m| {
+            let machines = &self.vcx.state.read(cx).machines;
+            machines.iter().any(|x| x.key == m.key && x.connected())
+        })
+    }
+
+    /// Takes over the machine's settings when it says they changed.
+    fn sync_scope(&mut self, shown: bool, cx: &mut Context<Self>) {
+        let Some(m) = &mut self.scope else { return };
+        let place = format!("{}~", m.key);
+        let known = self.vcx.state.read(cx).known(&place).map(|k| &k.known);
+        if let Some(known) = known
+            && m.seen.as_ref().is_none_or(|s| !Arc::ptr_eq(s, known))
+        {
+            m.settings = Some(known.settings.clone());
+            m.seen = Some(known.clone());
+        }
+        if self.fx.scope_shown == Some(shown) {
+            return;
+        }
+        // Back from a lost connection: ask everything again.
+        self.fx = Effects {
+            gens: std::mem::take(&mut self.fx.gens),
+            scope_shown: Some(shown),
+            ..Effects::default()
+        };
+        if !shown {
+            return;
+        }
+        self.load_usage(false, cx).detach();
+        let services = self.vcx.services.clone();
+        cx.spawn(async move |this, cx| {
+            let login = services.settings.github_login().await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(m) = &mut this.scope {
+                    m.github = Some(login.map_err(|e| e.message));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `$settingsSection` (an unknown id renders no pane), or the machine's own.
     pub(crate) fn section(&self, cx: &App) -> Option<Section> {
-        Section::from_id(&self.vcx.state.read(cx).settings_section)
+        match &self.scope {
+            Some(m) => m.section,
+            None => Section::from_id(&self.vcx.state.read(cx).settings_section),
+        }
+    }
+
+    /// Shows another machine's `s`.
+    pub(crate) fn set_scope_section(
+        &mut self,
+        s: Option<Section>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(m) = &mut self.scope {
+            m.section = s;
+            self.sync(window, cx);
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_section(&self, s: Section, cx: &mut App) {
@@ -471,21 +665,15 @@ impl SettingsView {
 
     /// `cursorSignedIn` (= `cursorConfigured`, `cursorReady`): the usage row came from Connect.
     pub(crate) fn cursor_signed_in(&self, cx: &App) -> bool {
-        recur_view_core::provider_usage::can_disconnect_cursor(
-            self.vcx.state.read(cx).provider_usage.as_ref(),
-        )
+        recur_view_core::provider_usage::can_disconnect_cursor(self.usage(cx))
     }
 
     /// `cursorUsage`: the Cursor row of the usage snapshot.
     pub(crate) fn cursor_usage<'a>(
-        &self,
+        &'a self,
         cx: &'a App,
     ) -> Option<&'a recur_services::api::ProviderQuota> {
-        self.vcx
-            .state
-            .read(cx)
-            .provider_usage
-            .as_ref()
+        self.usage(cx)
             .and_then(|s| s.providers.iter().flatten().find(|p| p.id == "cursor"))
     }
 
@@ -524,7 +712,9 @@ impl SettingsView {
     /// Re-run every effect whose inputs changed.
     pub(crate) fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let section = self.section(cx);
-        let agent = section == Some(Section::Agent);
+        let reachable = self.reachable(cx);
+        let agent = reachable && section == Some(Section::Agent);
+        self.sync_scope(reachable, cx);
         let claude_on = self.provider_on(PROVIDER_CLAUDE, cx);
         let cursor_on = self.provider_on(PROVIDER_CURSOR, cx);
         let codex_on = self.provider_on(PROVIDER_CODEX, cx);
@@ -532,7 +722,9 @@ impl SettingsView {
         // `filteredNav`: a query that hides the current pane lands on the first match.
         let query = self.field_value("nav-search", cx);
         let cur_id = self.vcx.state.read(cx).settings_section.clone();
-        if let Some(next) = section_after_filter(&filtered_nav(&query), &cur_id) {
+        if self.scope.is_none()
+            && let Some(next) = section_after_filter(&filtered_nav(&query), &cur_id)
+        {
             self.set_section(next, cx);
             return;
         }
@@ -541,9 +733,7 @@ impl SettingsView {
         if self.fx.prefetch != Some(prefetch) {
             self.fx.prefetch = Some(prefetch);
             if prefetch {
-                self.vcx
-                    .state
-                    .update(cx, |s, cx| s.prefetch_provider_usage(cx).detach());
+                self.load_usage(false, cx).detach();
             }
         }
         let claude = agent && claude_on;
@@ -628,7 +818,8 @@ impl SettingsView {
         if self.fx.codex_key.as_ref() != Some(&codex_key) {
             self.fx.codex_key = Some(codex_key.clone());
             if !codex_key.0 {
-                self.field_rewrite("codex-key", codex_key.1);
+                let shown = crate::compatible::card::readable(&codex_key.1).to_string();
+                self.field_rewrite("codex-key", shown);
             }
         }
         let settings_now = self.settings(cx).cloned();
@@ -690,6 +881,8 @@ impl SettingsView {
             Some(Section::Loops) => self.load_loops(g, cx),
             Some(Section::Integrations) => self.load_bundle_settings(g, cx),
             Some(Section::Data) => self.load_logs_path(cx),
+            Some(Section::Machines) if self.scope.is_none() => self.watch_host(g, cx),
+            Some(Section::Sandboxes) => self.watch_sandboxes(g, cx),
             Some(Section::BundleCommands) => self.load_commands(g, cx),
             Some(Section::BundlePrompts) => self.load_prompts(g, cx),
             Some(Section::BundleGrammars) => self.load_grammars(g, cx),
@@ -713,8 +906,7 @@ impl SettingsView {
         f: impl FnOnce(&mut Settings),
         cx: &mut Context<Self>,
     ) -> Task<Option<Settings>> {
-        let state = self.vcx.state.clone();
-        let Some(cur) = state.read(cx).settings.clone() else {
+        let Some(cur) = self.settings(cx).cloned() else {
             return Task::ready(None);
         };
         let mut next = cur.clone();
@@ -723,7 +915,7 @@ impl SettingsView {
             return Task::ready(Some(cur));
         }
         let services = self.vcx.services.clone();
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             let saved = call(
                 cx,
                 services.settings.set_settings(&next),
@@ -731,13 +923,8 @@ impl SettingsView {
             )
             .await?;
             let s = saved.clone();
-            cx.update(|cx| {
-                state.update(cx, |st, cx| {
-                    st.set_settings(s, cx);
-                    if catalog {
-                        st.invalidate_model_catalog(cx);
-                    }
-                });
+            let _ = this.update(cx, |this, cx| {
+                this.saved(s, catalog, cx);
                 toast(ToastKind::Success, "Settings saved", cx);
             });
             Some(saved)
@@ -847,6 +1034,9 @@ impl SettingsView {
 
     fn nav(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let input = self.field("nav-search", FieldOpts::default(), window, cx);
+        if let Some(groups) = self.machine_nav(cx) {
+            return recur_ui::set::nav_panel(&input, groups, &self.nav_scroll, window, cx);
+        }
         let query = self.field_value("nav-search", cx);
         let current = self.vcx.state.read(cx).settings_section.clone();
         let me = cx.entity().downgrade();
@@ -886,7 +1076,10 @@ impl SettingsView {
         let on = self.vcx.state.read(cx).view == ViewName::Settings;
         let section = self.section(cx);
         let nav = self.nav(window, cx);
-        let title = section.map(Section::title).unwrap_or_default();
+        let title = match self.machine_section_label(cx) {
+            Some(label) => label,
+            None => section.map(Section::title).unwrap_or_default(),
+        };
         let head = recur_ui::set::page_head(title, None, window, cx);
         let body = crate::sections::pane(self, section, window, cx);
         div()
@@ -909,7 +1102,11 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        recur_ui::guard::view(self, window, cx, Self::render_view)
+        if self.scope.is_some() {
+            return recur_ui::guard::view(self, window, cx, Self::machine_settings)
+                .into_any_element();
+        }
+        recur_ui::guard::view(self, window, cx, Self::render_view).into_any_element()
     }
 }
 

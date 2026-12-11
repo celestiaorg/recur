@@ -211,7 +211,7 @@ async fn hub_byte_budget_evicts_lru_not_pinned() {
         tokio::time::sleep(Duration::from_millis(5)).await;
         roots.push(root);
     }
-    hub.set_pinned("ws-pin");
+    hub.set_pinned(&["ws-pin".into()]);
     // A tiny budget forces eviction of the colder unpinned index.
     hub.set_max_bytes(1);
     assert_eq!(hub.len(), 1);

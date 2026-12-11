@@ -276,6 +276,7 @@ impl Observatory {
                     work_dir: root.clone(),
                     clipboard,
                     timeout_ms: 0,
+                    workspace_id: o.props.workspace_id.clone(),
                 };
                 let tab = recur_view_core::editor_env::editor_prefs(cx).tab_size as i64;
                 let run = o

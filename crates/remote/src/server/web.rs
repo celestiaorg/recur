@@ -1,6 +1,8 @@
 //! The phone page's files, embedded. `/` and the service worker are always revalidated;
 //! everything else lives under a path that changes with its content.
 
+use std::borrow::Cow;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use bytes::Bytes;
@@ -25,6 +27,14 @@ struct File {
     name: &'static str,
     kind: &'static str,
     body: &'static [u8],
+    path: &'static str,
+}
+
+impl File {
+    /// Its name under `crates/remote/web`, if it is there.
+    fn web(&self) -> Option<&'static str> {
+        self.path.strip_prefix("../../web/")
+    }
 }
 
 macro_rules! icons {
@@ -71,7 +81,12 @@ fn sprite() -> &'static [u8] {
 
 macro_rules! files {
     ($($name:literal, $kind:expr, $path:literal;)*) => {
-        &[$(File { name: $name, kind: $kind, body: include_bytes!($path) }),*]
+        &[$(File {
+            name: $name,
+            kind: $kind,
+            body: include_bytes!($path),
+            path: $path,
+        }),*]
     };
 }
 
@@ -129,13 +144,61 @@ const ROOT: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// `RECUR_PHONE_WEB=<crates/remote/web>` in a debug build serves the page's own files from
+/// there, read on every request, so an edit shows on reload (`mise run dev:phone`).
+fn dev_dir() -> Option<&'static Path> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    DEV.get_or_init(|| std::env::var_os("RECUR_PHONE_WEB").map(Into::into))
+        .as_deref()
+}
+
+static DEV: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+
+/// `name` under the dev dir, else what was embedded.
+fn read(web: Option<&str>, embedded: &'static [u8]) -> Cow<'static, [u8]> {
+    match dev_dir()
+        .zip(web)
+        .and_then(|(d, n)| std::fs::read(d.join(n)).ok())
+    {
+        Some(b) => Cow::Owned(b),
+        None => Cow::Borrowed(embedded),
+    }
+}
+
+/// `/` is `index.html`, the others are named by their route.
+fn root_file(route: &'static str) -> &'static str {
+    if route == "/" {
+        "index.html"
+    } else {
+        &route[1..]
+    }
+}
+
 /// Every file under `/a/<version>/`.
 fn files() -> impl Iterator<Item = (&'static str, &'static str, &'static [u8])> {
     let sprite = std::iter::once(("icons.svg", "image/svg+xml", sprite()));
     FILES.iter().map(|f| (f.name, f.kind, f.body)).chain(sprite)
 }
 
-fn version() -> &'static str {
+fn version() -> Cow<'static, str> {
+    if let Some(dir) = dev_dir() {
+        // The dev dir's modification times, cheap enough to take on every request, and the
+        // embedded files, so a rebuild that changes the sprite or fonts moves it too.
+        let mut h = Sha256::new();
+        h.update(embedded());
+        let web = FILES.iter().filter_map(File::web);
+        for name in web.chain(ROOT.iter().map(|r| root_file(r.0))) {
+            let at = std::fs::metadata(dir.join(name)).and_then(|m| m.modified());
+            h.update(format!("{name}{at:?}"));
+        }
+        return Cow::Owned(recur_base::hex(h.finalize())[..16].to_owned());
+    }
+    Cow::Borrowed(embedded())
+}
+
+fn embedded() -> &'static str {
     static V: OnceLock<String> = OnceLock::new();
     V.get_or_init(|| {
         let mut h = Sha256::new();
@@ -153,12 +216,21 @@ fn version() -> &'static str {
 
 /// The file at `path`, if the page has it.
 pub(super) fn get(path: &str) -> Option<Reply> {
-    if let Some((_, kind, text)) = ROOT.iter().find(|(p, _, _)| *p == path) {
-        let body = Bytes::from(text.replace("{{v}}", version()));
-        return Some(file(kind, "no-cache", body));
+    if let Some((route, kind, text)) = ROOT.iter().find(|(p, _, _)| *p == path) {
+        let text = read(Some(root_file(route)), text.as_bytes());
+        let body = String::from_utf8_lossy(&text).replace("{{v}}", &version());
+        return Some(file(kind, "no-cache", Bytes::from(body)));
     }
     let (v, name) = path.strip_prefix("/a/")?.split_once('/')?;
-    let (_, kind, body) = files().find(|f| v == version() && f.0 == name)?;
+    // A dev dir answers any version: a save between the page and its files must not 404.
+    if dev_dir().is_none() && v != version() {
+        return None;
+    }
+    if let Some(f) = FILES.iter().find(|f| f.name == name && dev_dir().is_some()) {
+        let body = Bytes::from(read(f.web(), f.body).into_owned());
+        return Some(file(f.kind, "no-cache", body));
+    }
+    let (_, kind, body) = files().find(|f| f.0 == name)?;
     let cache = "public, max-age=31536000, immutable";
     Some(file(kind, cache, Bytes::from_static(body)))
 }
@@ -188,5 +260,37 @@ pub(super) fn secure(h: &mut HeaderMap) {
         ),
     ] {
         h.insert(name, HeaderValue::from_static(value));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use http_body_util::BodyExt as _;
+
+    use super::*;
+
+    async fn text(path: &str) -> String {
+        let body = get(path).expect(path).into_body().collect().await.unwrap();
+        String::from_utf8(body.to_bytes().to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_dev_dir_serves_edits_under_a_new_version() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("index.html"), "<p>{{v}}</p>").unwrap();
+        std::fs::write(dir.path().join("app.js"), "one").unwrap();
+        DEV.set(Some(dir.path().into())).unwrap();
+
+        let before = text("/").await;
+        assert_eq!(text("/a/any/app.js").await, "one");
+        assert!(
+            text("/a/any/themes.css").await.contains("--"),
+            "embedded fallback"
+        );
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.path().join("app.js"), "two").unwrap();
+        assert_eq!(text("/a/any/app.js").await, "two");
+        assert_ne!(text("/").await, before);
     }
 }

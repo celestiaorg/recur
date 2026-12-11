@@ -540,6 +540,24 @@ async fn reengage_keeps_prompt_action_goal_display() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scoped_identity_keeps_a_quoted_goal_decoded() {
+    let t = TestEngine::new(Some(CaptureScript::new(|_| Vec::new()).provider()));
+    t.install_fixture_pack();
+    let (ws, _repo) = settled_owner(&t).await;
+    let slots = take_slots(&t);
+    t.engine.ensure_pair_agent(&ws, "PA2", "");
+    let wire = crate::view::composer::Segment::Quote("first".into()).wire();
+    send(&t, &ws, "PA2", &wire, "").await;
+    let rec = t.store.workspace(&ws).unwrap();
+    let scoped = t.engine.chat_scoped_workspace(rec, "PA2");
+    assert_eq!(scoped.goal, wire);
+    t.engine.persist_scoped_identity(&scoped, true);
+    assert_eq!(t.store.workspace(&ws).unwrap().goal, "> first");
+    release_slots(&t, slots);
+    t.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn loop_engage_passes_the_full_transcript_quote_to_the_planner() {
     let runner = CaptureScript::new(|_| maestro_fixture("plan-quote", "OK."));
     let t = TestEngine::new(Some(runner.provider()));

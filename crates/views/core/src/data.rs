@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{AppContext, AsyncApp, Context, Task, WeakEntity};
 use recur_domain::{
-    AttentionCounts, Group, OpenPathResult, Pr, Project, Workspace, WorkspaceState,
+    AttentionCounts, BriefingSnapshot, Group, OpenPathResult, Pr, Project, Workspace,
+    WorkspaceState,
 };
 use recur_services::AppEvent;
 use recur_services::api::{SandboxAction, SandboxState};
@@ -16,7 +17,7 @@ use recur_ui::widgets::ToastKind;
 
 use crate::pr::{PrLifecycle, keep_merged_pr, pr_lifecycle};
 use crate::pr_commits::keep_commit_files;
-use crate::state::{AppState, ShellEvent, call, toast};
+use crate::state::{AppState, INBOX_DISMISSED_KEY, InboxDismissal, ShellEvent, call, toast};
 use crate::topics::Topics;
 use crate::workspace_nav::unique_by_id;
 
@@ -866,14 +867,64 @@ impl AppState {
             // Detached: dropping the handle would cancel this task before the fetch answers.
             let _ = this.update(cx, |s, _| s.briefing_refresh.take().map(Task::detach));
             if let Ok(b) = services.briefing.get_briefing().await {
-                let _ = this.update(cx, |s, cx| {
-                    if s.briefing != b {
-                        s.briefing = b;
-                        s.changed(Topics::BRIEFING, cx);
-                    }
-                });
+                let _ = this.update(cx, |s, cx| s.set_briefing(b, cx));
             }
         }));
+    }
+
+    fn set_briefing(&mut self, briefing: BriefingSnapshot, cx: &mut Context<Self>) {
+        if self.briefing == briefing {
+            return;
+        }
+        let before = self.inbox_dismissals.len();
+        self.inbox_dismissals.retain(|id, dismissal| {
+            briefing
+                .workspaces
+                .iter()
+                .flatten()
+                .any(|brief| &brief.workspace_id == id && *dismissal == InboxDismissal::from(brief))
+        });
+        if self.inbox_dismissals.len() != before {
+            self.save_inbox_dismissals();
+        }
+        self.briefing = briefing;
+        self.changed(Topics::BRIEFING, cx);
+    }
+
+    pub fn inbox_dismissed(&self, id: &str) -> bool {
+        self.inbox_dismissals.contains_key(id)
+    }
+
+    pub fn has_inbox_dismissals(&self) -> bool {
+        !self.inbox_dismissals.is_empty()
+    }
+
+    pub fn toggle_inbox_dismissal(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.inbox_dismissals.remove(id).is_none() {
+            let Some(brief) = self
+                .briefing
+                .workspaces
+                .iter()
+                .flatten()
+                .find(|brief| brief.workspace_id == id)
+            else {
+                return;
+            };
+            self.inbox_dismissals.insert(id.to_owned(), brief.into());
+        }
+        self.save_inbox_dismissals();
+        self.changed(Topics::BRIEFING, cx);
+    }
+
+    fn save_inbox_dismissals(&mut self) {
+        if self.inbox_dismissals.is_empty() {
+            self.storage.remove(INBOX_DISMISSED_KEY);
+        } else {
+            self.storage.set(
+                INBOX_DISMISSED_KEY,
+                serde_json::to_string(&self.inbox_dismissals).expect("serialize Inbox dismissals"),
+            );
+        }
     }
 
     fn reload_inbox(&mut self, cx: &mut Context<Self>) {
@@ -1100,12 +1151,7 @@ impl AppState {
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
             if let Ok(b) = services.briefing.get_briefing().await {
-                let _ = this.update(cx, |s, cx| {
-                    if s.briefing != b {
-                        s.briefing = b;
-                        s.changed(Topics::BRIEFING, cx);
-                    }
-                });
+                let _ = this.update(cx, |s, cx| s.set_briefing(b, cx));
             }
         })
         .detach();

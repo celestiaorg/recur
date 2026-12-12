@@ -119,6 +119,8 @@ pub struct ChatOutcome<'a> {
     pub user_msg_id: &'a str,
 }
 
+pub(crate) const CHAT_TURN_FINISHED_SUMMARY: &str = "Chat turn finished";
+
 impl Engine {
     /// The reply shown after a chat turn. A failure always synthesizes and
     /// persists a provider-aware note (even after partial text); a user
@@ -187,7 +189,7 @@ impl Engine {
             out = o.empty_fallback.to_owned();
         }
         if !o.workspace_id.is_empty() {
-            self.touch_workspace_activity(o.workspace_id, "Chat turn finished", self.now());
+            self.touch_workspace_activity(o.workspace_id, CHAT_TURN_FINISHED_SUMMARY, self.now());
         }
         out
     }

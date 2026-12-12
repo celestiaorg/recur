@@ -504,6 +504,28 @@ fn a_focus_jump_picks_from_the_list(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn dismissed_inbox_cards_can_be_restored_and_return_when_their_status_changes(
+    cx: &mut TestAppContext,
+) {
+    let (mut s, refresh) = refreshing(cx, &[("ws-c", "pickup")], &[("ws-c", "needs")]);
+    let card = row("ws-c");
+    s.click("ov-dismiss:Dismiss from Inbox");
+    assert!(!s.has(&card));
+    s.reload();
+    assert!(!s.has(&card));
+    s.click(&seg("Dismissed", false));
+    s.click(&card);
+    s.click("ov-dismiss:Restore to Inbox");
+    assert!(s.has(&card));
+    s.click(&card);
+    s.click("ov-dismiss:Dismiss from Inbox");
+    assert!(!s.has(&card));
+    refresh(&mut s);
+    assert!(s.has(&card));
+    assert!(!s.has(&seg("Dismissed", false)));
+}
+
+#[gpui::test]
 fn a_refresh_does_not_read_the_first_card_of_an_empty_filter(cx: &mut TestAppContext) {
     let (mut s, refresh) = refreshing(
         cx,

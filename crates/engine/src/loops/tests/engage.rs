@@ -540,6 +540,44 @@ async fn reengage_keeps_prompt_action_goal_display() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_typed_workflow_action_engages_its_goal_and_workflow() {
+    let t = TestEngine::new(Some(CaptureScript::new(|_| Vec::new()).provider()));
+    t.install_fixture_pack();
+    t.install_test_pack(
+        "Canned",
+        r#"
+[bundle]
+name = "Canned"
+id = "test.canned"
+version = "1.0.0"
+
+[[prompt]]
+id = "test.canned.verify"
+name = "Verify it"
+slash = "verify-it"
+mode = "autopilot"
+workflow = "test.loops.verify"
+interpreter = "shebang"
+body = '''
+#!/bin/sh
+printf '%s\n' '{"prompt":"Verify the worktree."}'
+'''
+"#,
+    );
+    let (ws, _repo) = settled_owner(&t).await;
+    let slots = take_slots(&t);
+    t.engine.ensure_pair_agent(&ws, "PA2", "");
+    let reply = send(&t, &ws, "PA2", "/verify-it", "").await;
+    assert_eq!(reply, "");
+    let rec = t.store.workspace(&ws).unwrap();
+    assert_eq!(rec.goal, "Verify the worktree.");
+    assert_eq!(rec.goal_display, "Verify it");
+    assert_eq!(t.engine.chat_loop_policy(&ws, "PA2").0, "test.loops.verify");
+    release_slots(&t, slots);
+    t.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn apply_goal_images_sets_planner_spec() {
     let runner = CaptureScript::new(|_| maestro_fixture("plan-img", "OK."));
     let t = TestEngine::new(Some(runner.provider()));

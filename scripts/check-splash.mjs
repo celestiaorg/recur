@@ -33,7 +33,7 @@ try {
   const url = new URL(process.argv[2] ?? "http://127.0.0.1:5183");
   await page.goto(url.href);
 
-  assert.match(await page.locator("h1").innerText(), /until it’s right/);
+  assert.match(await page.locator("h1").innerText(), /Coding agents,\s+in parallel\./);
   assert.equal(
     await page
       .locator(".bn-nav img")
@@ -130,23 +130,41 @@ try {
     "Focus stays in the demo when its control goes away",
   );
 
-  // The screenshot cards crop their captures and open them whole.
-  await expect(page.locator(".bn iframe")).toHaveCount(0);
-  const crops = page.locator(".bn-crop");
-  for (const [index, screen] of ["inbox", "inbox-checkout"].entries()) {
-    const image = crops.nth(index).locator(".capture-trigger img");
-    await image.scrollIntoViewIfNeeded();
-    await expect(image).toHaveAttribute(
-      "src",
-      `/screenshots/${screen}.png`,
+  await expect(page.locator("main iframe")).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [name, screen] of [["Inbox", "inbox"], ["Diff", "changes"]]) {
+    await page.locator(".pills").getByRole("button", { name }).click();
+    await at(screen);
+    const trigger = demo.locator(".capture-trigger");
+    await loaded(trigger.locator("img"));
+    await trigger.click();
+    await expect(viewer).toBeVisible();
+    await loaded(viewer.locator("img"));
+    assert.ok(
+      (await viewer.locator("img").boundingBox()).width > (await trigger.boundingBox()).width,
+      "Opening a screenshot enlarges it",
     );
-    await loaded(image);
-    await crops.nth(index).locator(".capture-trigger").click();
-    await page
-      .getByRole("button", { name: "Close screenshot", exact: true })
-      .click();
+    await viewer.getByRole("button", { name: "Close screenshot" }).click();
     await expect(viewer).toHaveCount(0);
   }
+
+  const brief = page.getByRole("group", { name: "Change brief views" });
+  for (const [label, image] of [
+    ["Proof", "proof-running"],
+    ["Structure", "structure"],
+    ["Risk", "risk-note"],
+    ["Needs you", "default"],
+  ]) {
+    const button = brief.getByRole("button", { name: new RegExp(label) });
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    const src = `/images/brief-${image}.webp`;
+    await expect(page.locator(".brief")).toHaveAttribute("href", src);
+    await expect(page.locator(".brief img")).toHaveAttribute("src", src);
+    await loaded(page.locator(".brief img"));
+  }
+  await page.locator("summary").click();
+  await expect(page.locator("pre")).toContainText("mise run check");
 
   for (const width of [1440, 1024, 768, 390, 320]) {
     await page.setViewportSize({ width, height: 1000 });
@@ -187,49 +205,82 @@ try {
         "aria-current",
         "page",
       );
-    else
-      await steady(
-        ".bn-stage",
-        ".pills",
-        ["Inbox", "Autopilot", "Pull request", "Insights"],
-        "Demo",
-      );
+    await steady(
+      ".bn-stage",
+      ".pills",
+      ["Inbox", "Workspace", "Autopilot", "Diff", "Pull request", "Schedules"],
+      "Demo",
+    );
+    await steady(
+      ".run",
+      ".steps",
+      ["Plan", "Build", "Review", "Fix", "Open PR"],
+      "Workflow",
+    );
+    const tree = page.locator(".tree");
+    const offset = await tree.evaluate((el) => {
+      const wire = el.querySelector("path.signal").getBoundingClientRect();
+      const card = el.querySelector(".branch").getBoundingClientRect();
+      return Math.abs(wire.top - (card.top + card.height / 2));
+    });
+    assert.ok(offset < 2, `Branch wire is off by ${offset}px at ${width}px`);
   }
 
-  await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.getByRole("tab", { name: "Fan out", exact: true }).click();
-  assert.match(await page.locator(".lf-cap").textContent(), /Every ready step/);
-  assert.equal(
-    await page
-      .locator(".lfg .cyc")
-      .first()
-      .evaluate((el) => getComputedStyle(el).animationName),
-    "none",
-  );
+  const workflow = page.getByRole("group", { name: "Example workflow" });
+  const stage = (name) => workflow.getByRole("button", { name, exact: true });
+  await expect(workflow.locator(".play")).toHaveCount(0);
+  await stage("Review").click();
+  await expect(workflow.getByText("1 finding")).toBeVisible();
+  await expect(workflow.getByText(/sixth request/)).toBeVisible();
+  await stage("Fix").click();
+  await expect(workflow.getByText("Merged")).toHaveCount(2);
+  await expect(workflow.getByText("Fixing")).toBeVisible();
+  await expect(workflow.locator(".flowing").first()).toHaveCSS("animation-name", "none");
 
+  const remote = page.locator("#remote");
+  for (const path of ["machines", "sandboxes", "phone"]) {
+    await expect(remote.locator(`a[href="/docs/concepts/${path}"]`)).toBeVisible();
+  }
+  const cranes = remote.locator(".flight");
+  const crane = cranes.first();
+  await expect(crane).toHaveCSS("animation-name", "none");
+  const messages = remote.locator(".message");
+  await expect(cranes).toHaveCount(3);
+  await expect(messages).toHaveCount(3);
+  await expect(crane).toHaveCSS("offset-distance", "100%");
+  await expect(messages.last()).toHaveCSS("opacity", "1");
+  await expect(remote.getByRole("button")).toBeHidden();
+
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.reload();
-  await page.locator(".bn-play").scrollIntoViewIfNeeded();
-  await page.getByRole("tab", { name: "Plan", exact: true }).click();
-  await page.waitForFunction(
-    () => document.querySelector(".lf-cap b").textContent === "Fan out.",
-    null,
-    { timeout: 7000 },
-  );
-  await page.locator(".bn-play").click();
-  const paused = await page.locator(".lf-cap b").textContent();
+  await stage("Pause").scrollIntoViewIfNeeded();
+  await expect(stage("Build")).toHaveAttribute("aria-pressed", "true", { timeout: 7000 });
+  await stage("Pause").click();
   await page.waitForTimeout(4200);
-  assert.equal(await page.locator(".lf-cap b").textContent(), paused);
-  await page.locator(".bn-play").click();
-  await page.waitForFunction(
-    (text) => document.querySelector(".lf-cap b").textContent !== text,
-    paused,
-    { timeout: 7000 },
-  );
+  await expect(stage("Build")).toHaveAttribute("aria-pressed", "true");
+  await stage("Review").click();
+  await stage("Play").click();
+  await expect(stage("Fix")).toHaveAttribute("aria-pressed", "true", { timeout: 7000 });
+  await remote.getByRole("button", { name: "Pause crane animation" }).click();
+  await expect(crane).toHaveCSS("animation-play-state", "paused");
+  await remote.getByRole("button", { name: "Play crane animation" }).click();
+  await expect(crane).toHaveCSS("animation-play-state", "running");
+  await remote.getByRole("button", { name: "Replay crane animation" }).waitFor({ timeout: 7500 });
+  for (const bird of await cranes.all()) {
+    await expect(bird).toHaveCSS("offset-distance", "100%");
+    await expect(bird).toHaveCSS("opacity", "1");
+  }
+  for (const row of await messages.all()) {
+    await expect(row).toHaveCSS("opacity", "1");
+  }
+  await remote.getByRole("button", { name: "Replay crane animation" }).click();
+  await expect(messages.first()).toHaveCSS("opacity", "0");
+  await expect(crane).not.toHaveCSS("offset-distance", "100%");
   assert.deepEqual(errors, []);
 
   console.log(
-    "Splash checks passed: downloads, captured screenshots, full-size views, responsive layout, workflow animation, and the hero demo.",
+    "Splash checks passed: downloads, captured screenshots, full-size views, responsive layout, workflow and crane animations, and the hero demo.",
   );
 } finally {
   await browser?.close();

@@ -18,7 +18,7 @@ use recur_domain::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::modes::{chat_mode_shape, sandbox_append_prompt};
+use super::modes::chat_mode_shape;
 use super::surface::{ChatSurface, peel_chat_surface};
 use crate::Engine;
 use crate::chatlife::ChatTurn;
@@ -494,7 +494,7 @@ impl Engine {
                     &shape.append_prompt,
                     &self.simplify_chat_append(workspace_id, code, &mode),
                 ),
-                &join_append_prompt(&nudge, sandbox_append_prompt()),
+                &nudge,
             ),
             turn_append_prompt: match parse_model_ref(&model).to_string() {
                 m if !m.is_empty() && shape.tools.iter().any(|t| t == mcp::CREATE_WORKSPACE) => {

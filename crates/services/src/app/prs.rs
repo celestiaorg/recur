@@ -7,7 +7,6 @@ use recur_domain::{
     Workspace,
 };
 
-use super::project_install::{branch_ref, is_oid};
 use super::rt::{own_pr, rt};
 use super::{AppServices, err};
 use crate::api::PrsService;
@@ -186,22 +185,6 @@ impl PrsService for AppServices {
                 .merge_pr(&pr_id, &MergeMethod::from(method))
                 .await
                 .map_err(|note| Error::new(note_text(&note)))
-        })
-    }
-
-    async fn open_branch_pr(
-        &self,
-        project_id: &str,
-        workspace: &Workspace,
-        tip: &str,
-        force: bool,
-    ) -> Result<String> {
-        branch_ref(&workspace.branch)?;
-        if !is_oid(tip) {
-            return Err(Error::new("not a commit"));
-        }
-        rt!(self, project_id, workspace, tip, force => |s| {
-            s.engine.open_branch_pr(&project_id, workspace, &tip, force).await.map_err(err)
         })
     }
 

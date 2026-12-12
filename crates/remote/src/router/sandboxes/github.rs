@@ -1,10 +1,9 @@
-//! A sandbox holds no forge credentials: its workspace's pull request is pushed and opened here,
-//! from the code of the place that has the project, and what it would fetch is fetched there and
-//! carried in (`docs/places.md`, Sandboxes, "Pull requests").
+//! What a sandbox's workspace would fetch from its remote is fetched by the place that has the
+//! project and carried in (`docs/places.md`, Sandboxes, "Pull requests").
 
 use super::*;
 use crate::router::Named;
-use recur_domain::{UpdateWorkspaceResult, WorkspaceLandState, WorkspaceState, run_active};
+use recur_domain::{UpdateWorkspaceResult, WorkspaceLandState, WorkspaceState};
 use recur_engine::workspace::create::normalize_pr_branch;
 
 impl Router {
@@ -13,82 +12,27 @@ impl Router {
         self.place_of(id).filter(|key| self.is_box(key))
     }
 
-    pub(in crate::router) async fn workspaces_open_workspace_pr(
-        &self,
-        id: &str,
-        force: bool,
-    ) -> Result<String> {
-        let Some(key) = self.box_holding(id) else {
-            return match self.route(&[Named::Id(id)])? {
-                Some(m) => m.workspaces.open_workspace_pr(id, force).await,
-                None => self.local.workspaces.open_workspace_pr(id, force).await,
-            };
-        };
-        self.awake_box(&key).await?;
-        let rec = self.boxes.of_machine(&key);
-        let rec = rec.ok_or_else(|| Error::new("sandbox not found"))?;
-        let (home, there) = (self.services_for(&rec.project)?, self.on_machine(&key)?);
-        if !home.projects.get_project(&rec.project).await?.pr_on_github {
-            return there.workspaces.open_workspace_pr(id, force).await;
-        }
-        let w = there.workspaces.get_workspace(id).await?;
-        if w.has_run() && run_active(&w.state) {
-            return Err(Error::new(
-                "a workflow is running: wait until it pauses, then open a PR",
-            ));
-        }
-        let land = there.workspaces.workspace_land_state(id).await?;
-        if land.dirty || land.unmerged {
-            return Err(Error::new(
-                "commit or discard uncommitted changes first: they would not be included in the PR",
-            ));
-        }
-        let tip = there.projects.branch_tip(&w.project_id, &w.branch).await?;
-        self.take_branch(&there, &w, &home, &rec.project, &tip)
-            .await?;
-        home.prs.open_branch_pr(&rec.project, &w, &tip, force).await
-    }
-
-    /// Landing pushes its base, which a sandbox cannot.
+    /// Landing on a base with no remote would land only in the box, which nothing carries back.
     pub(in crate::router) async fn workspaces_merge_workspace(
         &self,
         id: &str,
         method: &str,
     ) -> Result<Workspace> {
-        if self.box_holding(id).is_some() {
+        let Some(key) = self.box_holding(id) else {
+            return match self.route(&[Named::Id(id)])? {
+                Some(m) => m.workspaces.merge_workspace(id, method).await,
+                None => self.local.workspaces.merge_workspace(id, method).await,
+            };
+        };
+        self.awake_box(&key).await?;
+        let there = self.on_machine(&key)?;
+        let land = there.workspaces.workspace_land_state(id).await?;
+        if land.remote.is_empty() {
             return Err(Error::new(
-                "Sandboxes can't push. Open a pull request and merge it instead.",
+                "This project has no remote, so a merge in its sandbox would stay there. Move the workspace out to merge it.",
             ));
         }
-        match self.route(&[Named::Id(id)])? {
-            Some(m) => m.workspaces.merge_workspace(id, method).await,
-            None => self.local.workspaces.merge_workspace(id, method).await,
-        }
-    }
-
-    /// Has the commit of a workspace's branch, from the machine it is on, in `to`'s copy of
-    /// the project, on no branch.
-    async fn take_branch(
-        &self,
-        from: &Services,
-        w: &Workspace,
-        to: &Services,
-        project: &str,
-        tip: &str,
-    ) -> Result<()> {
-        let have = to.projects.put_branch(project, "", tip, &None).await?;
-        if have.is_empty() {
-            return Ok(());
-        }
-        let bundle = from.projects.bundle_branch(&w.project_id, &w.branch, &have);
-        let part = bundle.await?;
-        self.carry_part(from, to, &part, &|_| {}).await?;
-        let part = Some(part);
-        let put = to.projects.put_branch(project, "", tip, &part);
-        match put.await?.is_empty() {
-            true => Ok(()),
-            false => Err(Error::new(format!("couldn't transfer branch {}", w.branch))),
-        }
+        there.workspaces.merge_workspace(id, method).await
     }
 
     pub(in crate::router) async fn workspaces_update_workspace_with_base(

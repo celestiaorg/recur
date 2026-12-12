@@ -225,10 +225,16 @@ button.primary:disabled { background: var(--pane-2); border-color: var(--line); 
 .tiered > div { flex: 1; min-width: 0; align-self: stretch; border-left: 1px solid var(--line-soft); }
 .tiered > nav[hidden] + div { border: 0; }
 .menu button > .icon:last-child:not(:first-child) { color: var(--amber-t); }
-.pick.mode, .pick.effort { flex: none; }
-.pick.simplify { flex: none; }
+.pick .face .icon { flex: none; }
+.pick.choices { min-height: 32px; padding: 0 8px 0 9px; gap: 6px; background: var(--pane-2); color: var(--text); }
+.pick.choices .face { gap: 5px; }
+.pick.choices .effort { flex: none; color: var(--faint-t); }
+.pick.choices .simplify { flex: none; display: flex; color: var(--muted-t); }
+.pick.choices .wait { flex: none; display: flex; gap: 6px; }
+.pick.choices .wait b { width: 64px; height: 9px; border-radius: 4px; background: var(--line-bright); animation: live 1.6s ease-in-out infinite; }
+.pick.choices .wait b + b { width: 28px; opacity: .6; }
+.pick.choices > .icon { color: var(--muted-t); }
 .pick.simplify[aria-pressed="true"] { background: var(--pane-2); color: var(--text); }
-.pick.mode .face { font-size: 0; gap: 0; }
 .picks { display: flex; align-items: center; min-width: 0; flex: 1; }
 .seg { display: flex; overflow-x: auto; scrollbar-width: none; position: sticky; top: 0; z-index: 2; background: var(--rail); border-bottom: 1px solid var(--line); }
 .seg button { position: relative; flex: 1 0 auto; padding: 0 7px; min-height: 44px; display: flex; align-items: center; justify-content: center; gap: 4px; font-size: .8125rem; font-weight: 500; color: var(--muted-t); border-right: 1px solid var(--line-soft); white-space: nowrap; }
@@ -252,6 +258,7 @@ button.primary:disabled { background: var(--pane-2); border-color: var(--line); 
 .scrim { position: absolute; inset: 0; background: rgb(0 0 0 / .5); }
 .sheet { position: relative; width: 100%; max-width: 640px; margin: 0 auto; max-height: 88%; display: flex; flex-direction: column; background: var(--pane); border: 1px solid var(--line-bright); border-bottom: 0; border-radius: 16px 16px 0 0; box-shadow: 0 -10px 40px rgb(0 0 0 / .35); padding-bottom: var(--b); }
 .sheet.full { height: calc(100% - env(safe-area-inset-top) - 12px); max-height: none; }
+body.typing .sheet { padding-bottom: 0; }
 .grip { flex: none; position: relative; display: flex; align-items: center; gap: 8px; padding: 14px 4px 4px var(--pad); touch-action: none; cursor: grab; }
 .grip i { position: absolute; left: 50%; top: 7px; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--line-bright); }
 .grip h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1rem; }
@@ -409,12 +416,24 @@ body.typing .screen .foot { padding-bottom: 8px !important; }
 .foot > div:empty { display: none; }
 .slash { background: var(--pane); border: 1px solid var(--line-bright); border-radius: 12px; overflow: hidden; }
 .slash button { padding-block: 6px; text-align: left; }
-.slash i { color: var(--faint-t); font-style: normal; }
+.slash .slot { display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--pane-2); color: var(--muted-t); font: 600 .625rem/1.125rem var(--sans); font-style: normal; letter-spacing: .02em; vertical-align: 2px; }
 .slash p { margin: 0; padding: 10px var(--pad); color: var(--muted-t); font-size: .8125rem; }
+.slash .k-workflow, .slash .k-skill { color: var(--amber-t); }
+.slash .k-prompt { color: var(--cyan-t); }
+.slash .tag { flex: none; padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--pane-2); color: var(--muted-t); font: 600 .625rem/1.2 var(--sans); font-style: normal; letter-spacing: .02em; }
 .slash small { display: block; color: var(--muted-t); font-size: .8125rem; overflow: hidden; text-overflow: ellipsis; }
 .composer { background: var(--pane); border: 1px solid var(--line-bright); border-radius: 14px; box-shadow: 0 10px 28px -12px rgb(0 0 0 / .55); }
 .composer:has(textarea:focus) { border-color: color-mix(in srgb, var(--amber) 45%, var(--line-bright)); }
-.composer textarea { border: 0; background: none; min-height: 0; padding: 12px 14px 4px; overflow-y: auto; border-radius: 14px; }
+.composer textarea { border: 0; background: none; min-height: 0; overflow-y: auto; border-radius: 14px; }
+.composer :is(textarea, .ink) { padding: 12px 14px 4px; font-size: 1rem; line-height: 1.4; }
+.write { position: relative; flex: 1; min-width: 0; }
+.ink { position: absolute; inset: 0; overflow: hidden; pointer-events: none; white-space: pre-wrap; overflow-wrap: break-word; color: var(--text); }
+.write:not(.inked) .ink { display: none; }
+.write.inked textarea { color: transparent; -webkit-text-fill-color: transparent; caret-color: var(--text); }
+/* A pill that lays out as the bare text does, so the caret stays where the glyphs are. */
+.ink mark { color: inherit; background: var(--pane-2); border-radius: 5px; box-shadow: 0 0 0 2px var(--pane-2), 0 0 0 3px var(--line); }
+.ink .k-prompt { color: var(--cyan-t); }
+.ink :is(.k-workflow, .k-skill) { color: var(--amber-t); }
 .in-row { display: flex; align-items: center; gap: 6px; padding: 2px 6px 6px; min-width: 0; }
 .in-row > .ib { width: 40px; height: 40px; }
 .attached { display: flex; gap: 8px; overflow-x: auto; padding: 10px 12px 0; }
@@ -494,6 +513,7 @@ body.typing .screen .foot { padding-bottom: 8px !important; }
 .picks.top { flex: none; padding: 0 8px; border-bottom: 1px solid var(--line-soft); padding-bottom: 6px; }
 .picks.top .pick { max-width: 55%; }
 .picks.top .branch-pick { flex: none; max-width: 40%; }
+.task .attached { padding: 12px var(--pad) 0; }
 .task textarea { flex: 1; min-height: 8rem; border: 0; background: none; padding: 14px var(--pad); }
 .sheet-foot .in-row { padding: 0; }
 .sheet-foot .primary { flex: none; min-height: 44px; padding: 0 14px; }
@@ -557,7 +577,7 @@ body.typing .screen .foot { padding-bottom: 8px !important; }
   :root { --tabs: 40px; }
   .tab { flex-direction: row; gap: 14px; font-size: .75rem; }
   .composer { display: flex; align-items: flex-end; }
-  .composer textarea { padding-bottom: 12px; }
+  .composer :is(textarea, .ink) { padding-bottom: 12px; }
   .in-row { flex: none; }
   .docked { min-height: 40px; }
   .docked .line { display: none; }

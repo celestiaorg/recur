@@ -21,7 +21,7 @@ A sandboxed workspace works like any other: chats, files, diffs, terminals, find
 
 ## Machine or sandbox?
 
-Use a sandbox to contain an agent. Whatever the agent runs, it can't read your files, use your logins, reach your network or affect other work, and you can throw the sandbox away afterwards. On a machine, an agent runs as your user and can do anything that user can do there.
+Use a sandbox to contain an agent. Whatever the agent runs, it can't read your files, read your logins, reach your network or affect other work, and you can throw the sandbox away afterwards. On a machine, an agent runs as your user and can do anything that user can do there.
 
 Both run workspaces outside this window, and **Move to…** moves a workspace from one to the other.
 
@@ -29,16 +29,16 @@ Both run workspaces outside this window, and **Move to…** moves a workspace fr
 |---|---|---|
 | **What it is** | A computer of yours that runs Recur: a Mac mini, a Linux server, a second laptop | An isolated box for one workspace, created by one of the providers above |
 | **Workspaces** | Any number, side by side, as your user, with your files | One |
-| **Logins and keys** | Its own: agents, git and `gh` sign in there | None. Model requests go through the managing machine |
+| **Logins and keys** | Its own: agents, git and `gh` sign in there | None. Model requests go through the managing machine, and so do GitHub requests when the network allows GitHub: that machine signs them with your `gh` login |
 | **Network** | Whatever that computer can reach | Only what its profile allows |
 | **Command approval** | Set in that machine's settings | Off by default. The network rule is what protects you |
-| **Pull requests** | Pushed from that machine | Pushed from the managing machine |
+| **Pull requests** | Opened from that machine | Opened from the sandbox, signed by the managing machine |
 | **All laptops closed** | Agents keep running | Agents keep running only if a Manager stays on |
 | **When the work is done** | Stays on | Sleeps or is deleted, depending on its profile |
 
 Use a machine when you're fine with the agent working as you. Use a sandbox when the agent should run without approval and can't do damage if something goes wrong.
 
-Every sandbox has a managing machine: your [Manager](/concepts/machines#a-manager), or this app if you don't have one. The agent runs in the sandbox, and everything the sandbox must not hold stays on the managing machine. That machine creates and wakes the sandbox, signs the agent's model requests with your logins, backs up its work and pushes its branch.
+Every sandbox has a managing machine: your [Manager](/concepts/machines#a-manager), or this app if you don't have one. The agent runs in the sandbox, and everything the sandbox must not hold stays on the managing machine. That machine creates and wakes the sandbox, signs the agent's model and GitHub requests with your logins, and backs up its work.
 
 A sandbox provider can also run on one of your machines. For example, Docker on the server that is your Manager runs sandboxes next to the workspaces that run there as you.
 
@@ -152,7 +152,7 @@ A profile defines what a new sandbox looks like. Every profile works with every 
 | **Run time with Recur closed** (minutes) | With Recur closed, the sandbox stops after this long at most. With Recur open, it gets more time while an agent is working |
 | **Max run time** (minutes) | The longest it runs at a stretch, no matter what is running |
 | **When finished** | **Sleep** keeps its disk. **Delete after backup** deletes it once its latest state is backed up |
-| **Network** | **Default**: GitHub and the installers and package registries of common languages (Node, Python, Rust, Go, Ruby, Java, PHP, .NET, Elixir and more). Models are reached through the Manager. **Allowlist**: only the domains you list under **Domains**. **Open**: everything. See below for how each provider enforces it |
+| **Network** | **Default**: GitHub and the installers and package registries of common languages (Node, Python, Rust, Go, Ruby, Java, PHP, .NET, Elixir and more). Models are reached through the Manager. **Allowlist**: only the domains you list under **Domains**; list `github.com` or `api.github.com` for the sandbox to use GitHub as you. **Open**: everything. See below for how each provider enforces it |
 | **Require approval for commands** | Off by default: agents in a sandbox run commands without approval. The network rule is what protects you |
 
 How providers enforce the **Network** setting:
@@ -211,7 +211,9 @@ The row shows what it's waiting for: the sandbox, the project, the base branch's
 
 Once the row says **Safe to close**, you can close Recur. Your message is already stored in the sandbox, before any setup runs.
 
-A sandbox holds no GitHub credentials. **Open PR** and **Push** copy the workspace's committed branch out of the sandbox, then push it and open the pull request from this machine, or your Manager, with your own `gh` login. Agents in the sandbox commit, and you push. **Merge** without a pull request isn't available.
+A sandbox holds no GitHub credentials, but works with GitHub like any machine: **Open PR**, **Push**, **Merge**, **Fix checks** and an agent's own `gh` and `git push` all work. Its requests to GitHub go through this machine, or your Manager, which signs them with your `gh` login, so that machine needs `gh auth login`. A repository you cloned over SSH works too: the sandbox reaches it over HTTPS. Other git hosts, such as GitLab, can't be pushed to from a sandbox. A project with no remote can't be merged in a sandbox: move the workspace out first.
+
+Commits in a sandbox use the name and email git has on the managing machine. If you sign commits there, with GPG or SSH, commits in the sandbox are signed too: the managing machine signs them with your key, which never goes into the sandbox. If your key asks for a passphrase or a touch, that happens on the managing machine.
 
 To bring uncommitted changes along, use **Move to…** on a workspace and pick the profile. To leave the workspace where it is, choose **Send a copy and keep this one here** instead.
 

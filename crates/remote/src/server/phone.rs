@@ -1,9 +1,9 @@
 //! What the phone page calls beyond the service methods `methods.txt` gives it: small read models
 //! (a service's own lists carry project environments, whole diffs and transcripts) and writes
 //! that take only what a phone may choose. Of a model's flags that is its effort, from the values
-//! the host's catalog offers. A phone may attach images to a message, and cannot pass display
-//! text or a fresh session, or start Autopilot. On a pull request it may approve, comment in the conversation,
-//! and merge the way the project's settings say. On a workspace it may run the git actions the
+//! the host's catalog offers. A phone may attach images to a message or a new workspace, and
+//! cannot pass display text or a fresh session, or start Autopilot. On a pull request it may
+//! approve, comment in the conversation, and merge the way the project's settings say. On a workspace it may run the git actions the
 //! desktop's titlebar offers it then, the same way.
 
 mod changes;
@@ -16,13 +16,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use recur_agent_tools::display::permission_tools::permission_tool_label;
 use recur_domain::{
-    Agent, CHAT_MODE_AGENT, ChatAttachment, ChatItem, Check, FeedItem, Finding, Flags, Plan, Pr,
-    PrSource, Project, SessionView, Settings, UPDATE_WORKSPACE_AUTOSTASH,
-    UPDATE_WORKSPACE_CONFLICT, UPDATE_WORKSPACE_NOOP, UpdateWorkspaceResult, Workspace,
-    WorkspaceBrief, WorkspaceChatTab, WorkspaceLandState, WorkspaceStart, effective_merge_method,
-    effective_update_base_method, normalize_chat_mode,
+    Agent, ArtifactKind, CHAT_MODE_AGENT, CHAT_MODE_LOOP, ChatAttachment, ChatItem, Check,
+    FeedItem, Finding, Flags, Plan, Pr, PrSource, Project, SessionView, Settings,
+    UPDATE_WORKSPACE_AUTOSTASH, UPDATE_WORKSPACE_CONFLICT, UPDATE_WORKSPACE_NOOP,
+    UpdateWorkspaceResult, Workspace, WorkspaceBrief, WorkspaceChatTab, WorkspaceLandState,
+    WorkspaceStart, effective_merge_method, effective_update_base_method, normalize_chat_mode,
 };
 use recur_engine::view::loop_cockpit::{is_phase_kickoff_fact, specialist_name};
+use recur_engine::view::loops::{default_loop_id, default_policy_id};
 use recur_engine::view::modes::{
     CatalogModel, chat_has_started, resolved_default_for_mode, ws_run_active,
 };
@@ -35,8 +36,9 @@ use recur_forge::view::{
     review_state_label,
 };
 use recur_services::api::{
-    ModelChoice, MoveStep, PromptActionInfo, PromptCompleteRequestDto, Sandbox, SandboxAction,
-    SandboxStart, SandboxState, WorkspaceChatSelection, WorkspaceMove, sandbox_of,
+    LoopInfo, ModelChoice, ModelGroup, MoveStep, PolicyInfo, PromptActionInfo,
+    PromptCompleteRequestDto, Sandbox, SandboxAction, SandboxStart, SandboxState,
+    WorkspaceChatSelection, WorkspaceMove, sandbox_of,
 };
 use recur_services::{AppEvent, ErrorKind, Services};
 use serde_json::{Value, json};
@@ -50,6 +52,7 @@ use crate::push::Subscription;
 
 /// Every `phone.*` method.
 pub const METHODS: &[&str] = &[
+    ARTIFACT,
     "phone.cancel_move",
     "phone.changes",
     "phone.chat",
@@ -83,11 +86,16 @@ pub const METHODS: &[&str] = &[
 pub(super) const MARKDOWN: &str = "phone.markdown";
 /// Not remembered either: images would crowd out the results that must be.
 pub(super) const IMAGE: &str = "phone.image";
+/// Not remembered, for the same reason.
+pub(super) const ARTIFACT: &str = "phone.artifact";
 
 /// The modes a phone may choose.
 const MODES: [&str; 4] = ["agent", "ask", "plan", "review"];
 const MAX_ROWS: usize = 200;
 const MAX_FINDINGS: usize = 50;
+const MAX_ARTIFACTS: usize = 50;
+/// Base64 keeps an image under the 16 MiB frame.
+const MAX_ARTIFACT: usize = 8 << 20;
 const MAX_HITS: usize = 25;
 const MAX_PIC: usize = 32 * 1024;
 const MAX_THINKING: usize = 8 * 1024;
@@ -96,6 +104,8 @@ const EFFORT: &str = "effort";
 const RENDER_TIMEOUT: Duration = Duration::from_secs(2);
 const SETUP_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const SETUP_POLL: Duration = Duration::from_secs(5);
+/// How often a send that went to another chat looks for its turn there.
+const STARTED_POLL: Duration = Duration::from_millis(200);
 /// The engine's markers: a message it injected into a live turn, and one it sends an agent
 /// itself.
 const INJECTED: &str = "\u{2060}inject";
@@ -175,7 +185,8 @@ pub(super) async fn run(hub: &Hub, device: &str, method: &str, mut args: Args) -
         "phone.sandbox" => sandbox(s, &args).await,
         "phone.send" => send(s, &mut args).await,
         IMAGE => image(s, args.str("workspace_id"), args.str("file")).await,
-        "phone.create" => create(s, &args).await,
+        ARTIFACT => artifact(s, args.str("workspace_id"), args.str("id")).await,
+        "phone.create" => create(s, &mut args).await,
         "phone.prs" => prs(s).await,
         "phone.pr" => pr(s, args.str("id")).await,
         "phone.push_key" => Ok(json!(push(hub)?.public_key())),
@@ -510,14 +521,7 @@ async fn move_to(s: &Services, args: &Args) -> Result<Value> {
 
 /// What a machine (empty is the host) offers, and what each mode takes there.
 async fn models(s: &Services, machine: &str) -> Result<Value> {
-    let (settings, models) = match machine {
-        "" => tokio::try_join!(s.settings.get_settings(), s.settings.list_model_catalog())?,
-        key => {
-            let known = s.machines.known(key);
-            let known = known.ok_or_else(|| bad("that machine has not said what it offers yet"))?;
-            (known.settings.clone(), known.models.clone())
-        }
-    };
+    let (settings, models, loops, policies) = offers(s, machine).await?;
     let catalog: Vec<CatalogModel> = models
         .iter()
         .flat_map(|g| {
@@ -538,7 +542,50 @@ async fn models(s: &Services, machine: &str) -> Result<Value> {
             (*mode, json!({ "model": d.model, "effort": effort }))
         })
         .collect();
-    Ok(json!({ "groups": models, "defaults": defaults, "simplify": settings.simplify_enabled() }))
+    let item = |id: &str, name: &str, hint: &str| json!({ "id": id, "name": name, "hint": hint });
+    Ok(json!({
+        "groups": models,
+        "defaults": defaults,
+        "simplify": settings.simplify_enabled(),
+        "workflows": loops.iter().map(|l| item(&l.id, &l.name, &l.hint)).collect::<Vec<_>>(),
+        "policies": policies.iter().map(|p| item(&p.id, &p.name, &p.hint)).collect::<Vec<_>>(),
+        "autopilot": { "workflow": default_loop_id(Some(&settings)), "policy": default_policy_id(Some(&settings)) },
+    }))
+}
+
+/// What a machine (empty is the host) offers: its settings, models, and the workflows and
+/// policies its Settings leave on.
+async fn offers(
+    s: &Services,
+    machine: &str,
+) -> Result<(Settings, Vec<ModelGroup>, Vec<LoopInfo>, Vec<PolicyInfo>)> {
+    let (settings, models, loops, policies) = match machine {
+        "" => tokio::try_join!(
+            s.settings.get_settings(),
+            s.settings.list_model_catalog(),
+            s.bundle.list_loops(),
+            s.bundle.list_policies(),
+        )?,
+        key => {
+            let known = s.machines.known(key);
+            let k = known.ok_or_else(|| bad("that machine has not said what it offers yet"))?;
+            (
+                k.settings.clone(),
+                k.models.clone(),
+                k.loops.clone(),
+                k.policies.clone(),
+            )
+        }
+    };
+    let loops = loops
+        .into_iter()
+        .filter(|l| !l.id.is_empty() && !settings.disabled_bundle_loops.contains(&l.id))
+        .collect();
+    let policies = policies
+        .into_iter()
+        .filter(|p| !p.id.is_empty() && !settings.disabled_bundle_policies.contains(&p.id))
+        .collect();
+    Ok((settings, models, loops, policies))
 }
 
 /// Of a project on several machines, the working copy of its row's own.
@@ -678,12 +725,13 @@ fn online(s: &Services, key: &str) -> bool {
 }
 
 async fn workspace(s: &Services, id: &str) -> Result<Value> {
-    let (w, tabs, agents, prs, findings) = tokio::try_join!(
+    let (w, tabs, agents, prs, findings, artifacts) = tokio::try_join!(
         s.workspaces.get_workspace(id),
         s.workspaces.list_workspace_chats(id),
         s.agents.list_loop_agents(id),
         s.prs.list_prs(),
         s.observatory.list_findings(id),
+        s.artifacts.list_artifacts(id),
     )?;
     let away = match s.machines.place(id).filter(|key| !online(s, key)) {
         // Read from its newest save.
@@ -699,6 +747,11 @@ async fn workspace(s: &Services, id: &str) -> Result<Value> {
             .filter(|f| f.status == "open")
             .take(MAX_FINDINGS)
             .map(finding_json)
+            .collect();
+        out["artifacts"] = artifacts
+            .iter()
+            .take(MAX_ARTIFACTS)
+            .map(|a| json!({ "id": a.id, "title": a.title, "kind": a.kind }))
             .collect();
         out
     })
@@ -975,11 +1028,12 @@ async fn chat(
     from: Option<usize>,
     limit: usize,
 ) -> Result<Value> {
-    let (items, agents, w, chosen) = tokio::try_join!(
+    let (items, agents, w, chosen, tabs) = tokio::try_join!(
         transcript(s, ws, code),
         s.agents.list_loop_agents(ws),
         s.workspaces.get_workspace(ws),
         s.workspaces.workspace_chat_selection(ws, code),
+        s.workspaces.list_workspace_chats(ws),
     )?;
     let total = items.len();
     let end = before.unwrap_or(total).min(total);
@@ -1008,7 +1062,7 @@ async fn chat(
         "total": total,
         "rows": rows,
         "running": busy(&agents, code),
-        "pick": pick_json(&chosen),
+        "pick": pick_json(&chosen, tabs.iter().find(|t| t.code == code), &w),
     }))
 }
 
@@ -1093,8 +1147,24 @@ fn cockpit(
     out
 }
 
-fn pick_json(c: &WorkspaceChatSelection) -> Value {
-    json!({ "mode": c.mode, "model": c.model, "effort": c.flags.get(EFFORT), "simplify": c.simplify })
+/// A chat's own choices; an empty workflow or policy is the machine's default.
+fn pick_json(c: &WorkspaceChatSelection, tab: Option<&WorkspaceChatTab>, w: &Workspace) -> Value {
+    let own = |tab: &str, ws: &str| {
+        if tab.trim().is_empty() {
+            ws.trim()
+        } else {
+            tab.trim()
+        }
+        .to_owned()
+    };
+    let (workflow, policy) = match tab {
+        Some(t) => (own(&t.loop_id, &w.loop_id), own(&t.policy_id, &w.policy_id)),
+        None => (own("", &w.loop_id), own("", &w.policy_id)),
+    };
+    json!({
+        "mode": c.mode, "model": c.model, "effort": c.flags.get(EFFORT), "simplify": c.simplify,
+        "workflow": workflow, "policy": policy,
+    })
 }
 
 /// The findings the last turn of `items` filed.
@@ -1247,8 +1317,18 @@ async fn prompts(s: &Services, ws: &str) -> Result<Vec<PromptActionInfo>> {
         .collect())
 }
 
-fn starts_workflow(p: &PromptActionInfo) -> bool {
-    p.mode == "loop" || !p.r#loop.is_empty()
+/// The arg chips the desktop's `/` menu shows (`prompt_arg_specs`): the args' names, else "args".
+fn slots(p: &PromptActionInfo) -> Vec<&str> {
+    let named: Vec<&str> = p
+        .args
+        .iter()
+        .map(|a| a.name.as_str())
+        .filter(|n| !n.is_empty())
+        .collect();
+    match named.is_empty() && p.takes_args {
+        true => vec!["args"],
+        false => named,
+    }
 }
 
 /// The composer's `/` menu: prompt actions, then the skills a person may invoke.
@@ -1258,21 +1338,20 @@ async fn commands(s: &Services, ws: &str) -> Result<Value> {
         Ok(s.code.list_all_skills(&w.project_id, ws).await?)
     })?;
     Ok(json!({
-        "prompts": prompts.iter().filter(|p| !starts_workflow(p)).map(|p| json!({
+        "prompts": prompts.iter().map(|p| json!({
             "slash": p.slash,
             "name": p.name,
             "description": p.description,
-            "args": p.takes_args || !p.args.is_empty(),
             "complete": p.has_complete,
-            "hint": if p.arg_placeholder.is_empty() {
-                p.args.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(" ")
-            } else {
-                p.arg_placeholder.clone()
-            },
+            "workflow": p.mode == CHAT_MODE_LOOP,
+            // An action with a mode runs in the chat `route` picks, which may be another.
+            "routes": !p.mode.is_empty(),
+            "slots": slots(p),
         })).collect::<Vec<_>>(),
         "skills": skills.iter().filter(|k| k.user_invocable).map(|k| json!({
             "name": k.name,
             "description": k.description,
+            "scope": k.scope,
         })).collect::<Vec<_>>(),
     }))
 }
@@ -1327,12 +1406,6 @@ async fn route(
     else {
         return Ok(None);
     };
-    if starts_workflow(p) {
-        return Err(CallError::new(
-            ErrorCode::Denied,
-            "this starts a workflow; start it on the desktop",
-        ));
-    }
     if p.mode.is_empty() {
         return Ok(None);
     }
@@ -1347,7 +1420,8 @@ async fn route(
         tab_mode: &|t| normalize_chat_mode(&t.mode).to_owned(),
         started: Some(&|t| chat_has_started(Some(&t.title), None)),
         drafted: None,
-        conductor_locked: None,
+        // A chat that ran a workflow talks to its conductor, so it cannot start another.
+        conductor_locked: Some(&|c| tabs.iter().any(|t| t.code == c && t.loop_started)),
     });
     let opened = pick == PromptTabPick::Create;
     let target = match pick {
@@ -1363,14 +1437,15 @@ async fn route(
     Ok(Some((target, p.mode.clone(), opened)))
 }
 
+/// The asset fetch percent-decodes and splits on `?`, so only plain names make a URL.
+fn plain(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('.')
+        && s.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c))
+}
+
 /// An image a user message carries, as a `data:` URL.
 async fn image(s: &Services, ws: &str, file: &str) -> Result<Value> {
-    // The asset fetch percent-decodes and splits on `?`, so only plain names make the URL.
-    let plain = |s: &str| {
-        !s.is_empty()
-            && !s.starts_with('.')
-            && s.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c))
-    };
     if !plain(ws) || !plain(file) {
         return Err(bad("no such image"));
     }
@@ -1389,6 +1464,51 @@ async fn image(s: &Services, ws: &str, file: &str) -> Result<Value> {
     )))
 }
 
+/// An artifact the way a phone can show it: an image, rendered Markdown, or text. Its path is
+/// the host's, never the phone's.
+async fn artifact(s: &Services, ws: &str, id: &str) -> Result<Value> {
+    let list = s.artifacts.list_artifacts(ws).await?;
+    let a = list
+        .iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| bad("no such artifact"))?;
+    // The stored path comes from the owning machine's disk: only this workspace's artifacts.
+    let file = a
+        .path
+        .trim_start_matches('/')
+        .strip_prefix(&format!("workspaces/{ws}/artifacts/"))
+        .filter(|f| plain(ws) && plain(f))
+        .ok_or_else(|| bad("no such artifact"))?;
+    let body = s
+        .assets
+        .fetch_asset(&format!("/workspaces/{ws}/artifacts/{file}"))
+        .await
+        .map_err(|e| CallError::new(ErrorCode::Service, e.message))?
+        .body;
+    if body.len() > MAX_ARTIFACT {
+        return Err(CallError::new(
+            ErrorCode::Service,
+            "this artifact is too large for a phone",
+        ));
+    }
+    // simplify: HTML, Mermaid, CSV and JSON show as their text; the page frames nothing.
+    let mime = match a.kind {
+        ArtifactKind::Png => "image/png",
+        ArtifactKind::Jpeg => "image/jpeg",
+        ArtifactKind::Svg => "image/svg+xml",
+        _ => "",
+    };
+    if !mime.is_empty() {
+        let url = format!("data:{mime};base64,{}", STANDARD.encode(&body));
+        return Ok(json!({ "image": url }));
+    }
+    let text = String::from_utf8_lossy(&body).into_owned();
+    if a.kind == ArtifactKind::Md {
+        return Ok(json!({ "html": render(vec![text]).await.pop() }));
+    }
+    Ok(json!({ "text": text }))
+}
+
 async fn send(s: &Services, args: &mut Args) -> Result<Value> {
     let images: Vec<ChatAttachment> = args.take::<Option<_>>("images")?.unwrap_or_default();
     let (ws, code, text) = (args.str("workspace_id"), args.str("code"), args.str("text"));
@@ -1402,22 +1522,45 @@ async fn send(s: &Services, args: &mut Args) -> Result<Value> {
     }
     let routed = route(s, ws, code, text, &tabs).await?;
     let code = routed.as_ref().map_or(code, |r| r.0.as_str());
+    let here = code == args.str("code");
     let chosen = s.workspaces.workspace_chat_selection(ws, code).await?;
     let walks = code == "MA" || tabs.iter().any(|t| t.code == code && t.loop_started);
     let (mode, model, effort) = match &routed {
         // The phone's choices were for the chat it typed in.
-        Some((_, mode, _)) if code != args.str("code") => (mode.as_str(), "", ""),
+        Some((_, mode, _)) if !here => (mode.as_str(), "", ""),
         Some((_, mode, _)) => (mode.as_str(), args.str("model"), args.str("effort")),
         None => (args.str("mode"), args.str("model"), args.str("effort")),
     };
-    if !mode.is_empty() && (walks || !MODES.contains(&mode)) {
+    let autopilot = mode == CHAT_MODE_LOOP;
+    if !mode.is_empty()
+        && !(routed.is_some() && autopilot)
+        && (walks || !(autopilot || MODES.contains(&mode)))
+    {
         return Err(bad("a phone may not choose this mode here"));
     }
-    if mode.is_empty() && chosen.mode == "loop" && !walks {
-        return Err(CallError::new(
-            ErrorCode::Denied,
-            "this message would start a workflow; start it on the desktop",
-        ));
+    let (workflow, policy) = (args.str("workflow"), args.str("policy"));
+    if here && !walks && (!workflow.is_empty() || !policy.is_empty()) {
+        let place = s.machines.place(ws).unwrap_or_default();
+        let (_, _, loops, policies) = offers(s, &place).await?;
+        if !workflow.is_empty() && !loops.iter().any(|l| l.id == workflow) {
+            return Err(bad("that machine does not offer this workflow"));
+        }
+        if !policy.is_empty() && !policies.iter().any(|p| p.id == policy) {
+            return Err(bad("that machine does not offer this policy"));
+        }
+        let tab = tabs.iter().find(|t| t.code == code);
+        let mine = |chosen: &str, own: Option<&String>| match chosen {
+            "" => own.cloned().unwrap_or_default(),
+            c => c.to_owned(),
+        };
+        s.workspaces
+            .remember_chat_loop_policy(
+                ws,
+                code,
+                &mine(workflow, tab.map(|t| &t.loop_id)),
+                &mine(policy, tab.map(|t| &t.policy_id)),
+            )
+            .await?;
     }
     let mut pick = (chosen.model.clone(), chosen.flags.clone());
     if !model.is_empty() || !effort.is_empty() {
@@ -1453,35 +1596,69 @@ async fn send(s: &Services, args: &mut Args) -> Result<Value> {
         }
         None => {}
     }
-    let reply = s
-        .workspaces
-        .send_workspace_message(ws, code, text, &pick.0, &pick.1, &images, mode, "", false)
-        .await;
-    // The send ends with the turn, so a chat it opened that is still empty ran nothing: the desktop
-    // leaves no chat then, and neither does a phone.
-    let mut moved = routed.is_some();
-    if routed.as_ref().is_some_and(|r| r.2)
-        && (reply.is_err()
-            || s.workspaces
-                .workspace_chat_items(ws, code)
-                .await?
-                .is_empty())
-    {
-        s.workspaces.close_workspace_chat(ws, code).await?;
-        moved = false;
-    }
-    let reply = reply?;
-    let reply = reply.trim();
-    let note = if reply.is_empty() || reply == INJECTED {
-        Value::Null
-    } else {
-        said_elsewhere(s, ws, code, reply).await?
+    let opened = routed.as_ref().is_some_and(|r| r.2);
+    let (s2, ws2, code2, text2, mode2) = (
+        s.clone(),
+        ws.to_owned(),
+        code.to_owned(),
+        text.to_owned(),
+        mode.to_owned(),
+    );
+    // The note, and whether the chat it opened is gone again.
+    let sending = async move {
+        let (s, ws, code) = (&s2, ws2.as_str(), code2.as_str());
+        let reply = s
+            .workspaces
+            .send_workspace_message(
+                ws, code, &text2, &pick.0, &pick.1, &images, &mode2, "", false,
+            )
+            .await;
+        // The send ends with the turn, so a chat it opened that is still empty ran nothing: the
+        // desktop leaves no chat then, and neither does a phone.
+        let gone = opened
+            && (reply.is_err()
+                || s.workspaces
+                    .workspace_chat_items(ws, code)
+                    .await?
+                    .is_empty());
+        if gone {
+            s.workspaces.close_workspace_chat(ws, code).await?;
+        }
+        let reply = reply?;
+        let reply = reply.trim();
+        let note = if reply.is_empty() || reply == INJECTED {
+            Value::Null
+        } else {
+            said_elsewhere(s, ws, code, reply).await?
+        };
+        Ok::<_, CallError>((note, gone))
     };
-    Ok(if moved {
-        json!({ "code": code, "note": note })
-    } else {
-        note
-    })
+    let answer = |(note, gone): (Value, bool)| match routed.is_some() && !gone {
+        true => json!({ "code": code, "note": note }),
+        false => note,
+    };
+    if here {
+        return Ok(answer(sending.await?));
+    }
+    // As the desktop switches to the chat an action runs in, the phone follows it there once its
+    // turn begins; an action that ends sooner (a script that failed or sent nothing) answers whole.
+    let before = s.workspaces.workspace_chat_items(ws, code).await?.len();
+    let mut task = tokio::spawn(sending);
+    let mut tick = tokio::time::interval(STARTED_POLL);
+    loop {
+        tokio::select! {
+            biased;
+            done = &mut task => {
+                let done = done.map_err(|e| CallError::new(ErrorCode::Service, e.to_string()))?;
+                return Ok(answer(done?));
+            }
+            _ = tick.tick() => {
+                if s.workspaces.workspace_chat_items(ws, code).await?.len() > before {
+                    return Ok(json!({ "code": code, "note": Value::Null }));
+                }
+            }
+        }
+    }
 }
 
 /// A reply that is not in the transcript is the engine saying why no turn ran.
@@ -1499,7 +1676,8 @@ async fn said_elsewhere(s: &Services, ws: &str, code: &str, reply: &str) -> Resu
     })
 }
 
-async fn create(s: &Services, args: &Args) -> Result<Value> {
+async fn create(s: &Services, args: &mut Args) -> Result<Value> {
+    let images: Vec<ChatAttachment> = args.take::<Option<_>>("images")?.unwrap_or_default();
     let (mode, model, prompt) = (args.str("mode"), args.str("model"), args.str("prompt"));
     let simplify = args.0.get("simplify").and_then(Value::as_bool);
     if !MODES.contains(&mode) {
@@ -1540,6 +1718,7 @@ async fn create(s: &Services, args: &Args) -> Result<Value> {
                 flags: chosen,
                 simplify,
                 text: prompt.to_owned(),
+                attachments: images,
                 ..WorkspaceStart::default()
             },
             ..SandboxStart::default()
@@ -1587,7 +1766,9 @@ async fn create(s: &Services, args: &Args) -> Result<Value> {
         }
         let sent = s
             .workspaces
-            .send_workspace_message(&id, CODE, &prompt, &model, &chosen, &[], &mode, "", false)
+            .send_workspace_message(
+                &id, CODE, &prompt, &model, &chosen, &images, &mode, "", false,
+            )
             .await;
         if let Err(e) = sent {
             tracing::warn!("remote: the first message to {id}: {e}");

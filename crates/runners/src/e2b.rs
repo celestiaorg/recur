@@ -900,7 +900,7 @@ fn recipe() -> (String, Value) {
     let root = |cmd: String| json!({ "type": "RUN", "args": [cmd, "root"] });
     let steps = json!([
         root("apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-              ca-certificates curl gh git openssh-client procps ripgrep sudo tzdata libjavascriptcoregtk-6.0-1 \
+              ca-certificates curl gh git openssh-client procps python3 ripgrep sudo tzdata libjavascriptcoregtk-6.0-1 \
               build-essential pkg-config libssl-dev \
               && rm -rf /var/lib/apt/lists/*".into()),
         root(format!(

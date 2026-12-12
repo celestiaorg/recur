@@ -6,8 +6,8 @@ use std::borrow::Cow;
 
 use recur_domain::Settings;
 
-/// A request the proxy takes: exactly this method and host, and this path (the query aside), or
-/// any path below it when it ends in `*`.
+/// A request the proxy takes: exactly this method (any for `*`) and host, and this path (the
+/// query aside), or any path below it when it ends in `*`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Route {
     pub method: &'static str,
@@ -23,8 +23,14 @@ pub enum Via {
     Signed,
     /// Forwarded with no credential at all: it is public.
     Open,
+    /// Forwarded signed, stand-in or not: everything in the box may use it. Without a
+    /// credential here it goes as it is.
+    Lent,
     /// Answered by the proxy with this JSON, once the stand-in is checked; never forwarded.
     Answer(&'static str),
+    /// Answered by the login on this machine ([`ModelLogin::serve`]) from the whole body; never
+    /// forwarded.
+    Served,
 }
 
 impl Route {
@@ -45,6 +51,14 @@ impl Route {
         Self::new(method, host, path, Via::Open)
     }
 
+    pub const fn lent(method: &'static str, host: &'static str, path: &'static str) -> Self {
+        Self::new(method, host, path, Via::Lent)
+    }
+
+    pub const fn served(method: &'static str, host: &'static str, path: &'static str) -> Self {
+        Self::new(method, host, path, Via::Served)
+    }
+
     pub const fn answer(
         method: &'static str,
         host: &'static str,
@@ -59,7 +73,7 @@ impl Route {
             Some(prefix) => path.starts_with(prefix),
             None => self.path == path,
         };
-        self.method == method && self.host == host && path_fits
+        (self.method == "*" || self.method == method) && self.host == host && path_fits
     }
 }
 
@@ -103,6 +117,11 @@ pub trait ModelLogin: Send + Sync {
     async fn stand_ins(&self) -> Result<Vec<StandIn>, String>;
     /// Signs a box's settings in with stand-ins of this machine's login.
     fn sign_in(&self, _box_settings: &mut Settings) {}
+    /// The answer to a request of a [`Via::Served`] route with this body; an error is a sentence
+    /// for the box.
+    async fn serve(&self, _route: &Route, _body: &[u8]) -> Result<Vec<u8>, String> {
+        Err("Nothing here answers this.".into())
+    }
 }
 
 /// The regular files below `dir`, symlinks left out.

@@ -432,8 +432,8 @@ impl Remote {
         let streams: Vec<_> = (0..MODEL_STREAMS)
             .map(|_| {
                 let (client, p, done) = (Arc::clone(&client), Arc::clone(&proxy), done.clone());
-                let key = self.key.clone();
-                tokio::spawn(model_streams(client, p, done, key))
+                let (key, router) = (self.key.clone(), self.router.clone());
+                tokio::spawn(model_streams(client, p, done, key, router))
             })
             .collect();
         while self.is_current(&client) && !done.is_cancelled() {
@@ -1067,12 +1067,13 @@ const MODEL_STREAMS: usize = 8;
 const PARKED_FOR: Duration = Duration::from_secs(120);
 
 /// Keeps one stream waiting in the box, and hands each that a CLI there takes to `proxy`, until
-/// `done`.
+/// `done`. Its GitHub requests are signed only while its network reaches GitHub.
 async fn model_streams(
     client: Arc<RemoteClient>,
     proxy: Arc<ModelProxy>,
     done: CancellationToken,
     key: String,
+    router: Weak<Router>,
 ) {
     use tokio::io::AsyncBufReadExt as _;
     let mut said = String::new();
@@ -1105,7 +1106,8 @@ async fn model_streams(
             tracing::debug!("model streams: {key}: one was taken");
             said.clear();
             let p = Arc::clone(&proxy);
-            tokio::spawn(async move { p.serve(mine).await });
+            let lend = router.upgrade().is_some_and(|r| r.boxes.lends_github(&key));
+            tokio::spawn(async move { p.serve(mine, lend).await });
             continue;
         }
         unused.cancel();

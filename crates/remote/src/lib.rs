@@ -8,6 +8,8 @@ mod blocks;
 mod client;
 mod control;
 mod devices;
+mod git_signing;
+mod github_login;
 mod hooks;
 mod ids;
 mod listen;

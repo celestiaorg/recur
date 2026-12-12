@@ -287,10 +287,7 @@ fn collect_brief_reasons(inp: &BriefInputs) -> Vec<BriefReason> {
             });
         }
     }
-    if let Some(p) = &ws.plan
-        && !p.approved
-        && (!p.body.trim().is_empty() || !p.steps.is_empty())
-    {
+    if ws.plan.as_ref().is_some_and(|p| p.awaits_approval()) {
         out.push(BriefReason {
             code: BRIEF_REASON_PLAN_APPROVAL,
             rank: 6,

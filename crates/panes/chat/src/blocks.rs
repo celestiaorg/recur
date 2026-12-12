@@ -66,6 +66,15 @@ pub fn group_blocks(msgs: &[AgentMsg]) -> Vec<Block> {
     out
 }
 
+/// The steps block at the transcript's tail: the last block, or the last one before user
+/// bubbles (a steer sent mid-tool lands below the step still running).
+pub fn tail_steps_block(blocks: &[Block], msgs: &[AgentMsg]) -> Option<usize> {
+    let i = blocks
+        .iter()
+        .rposition(|b| !matches!(b, Block::Msg(i) if msgs[*i].me))?;
+    matches!(blocks[i], Block::Steps { .. }).then_some(i)
+}
+
 /// `blockKey` for every block, made unique.
 pub fn block_keys(reset_key: &str, blocks: &[Block], msgs: &[AgentMsg]) -> Vec<String> {
     let n = blocks.len();
@@ -503,6 +512,17 @@ mod tests {
             group_summary(&msgs, &[0, 1, 2], &[0, 1, 2], ToolCx::default()),
             "2 tool calls"
         );
+        assert_eq!(tail_steps_block(&b, &msgs), Some(0));
+
+        // A steer below a running step leaves that group the live tail.
+        let mut steered = msgs.clone();
+        steered.push(m(|x| {
+            x.me = true;
+            x.body = "also check the docs".into();
+        }));
+        assert_eq!(tail_steps_block(&group_blocks(&steered), &steered), Some(0));
+        steered.push(m(|x| x.body = "On it.".into()));
+        assert_eq!(tail_steps_block(&group_blocks(&steered), &steered), None);
 
         // A final reply stays visible when compaction follows the turn.
         let msgs = vec![

@@ -154,8 +154,7 @@ async fn listen(l: TcpListener, parked: Arc<Parked>, engine: Arc<recur_engine::E
         let Ok((tcp, _)) = l.accept().await else {
             continue;
         };
-        let hosts: Vec<String> = engine
-            .model_logins()
+        let hosts: Vec<String> = crate::github_login::proxy_logins(&engine, true)
             .iter()
             .flat_map(|l| l.routes())
             .map(|r| r.host.into_owned())

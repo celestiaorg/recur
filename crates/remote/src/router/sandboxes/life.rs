@@ -285,6 +285,10 @@ impl Router {
         let Some(rec) = self.boxes.record(id) else {
             return Ok(None);
         };
+        // A person asked for something else meanwhile, such as its deletion: that comes next.
+        if rec.phase != Phase::Up {
+            return Ok(Some(Duration::ZERO));
+        }
         self.judge(&rec, &*d, &a, now).await?;
         Ok(Some(pace.look))
     }

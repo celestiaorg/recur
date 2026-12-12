@@ -221,6 +221,18 @@ fn reason_precedence() {
             BRIEF_BUCKET_PICKUP,
         ),
         (
+            "a started plan never waits on approval",
+            inputs(Workspace {
+                plan: Some(Plan {
+                    approved: false,
+                    ..unfinished()
+                }),
+                ..auth()
+            }),
+            BRIEF_REASON_UNFINISHED_PLAN,
+            BRIEF_BUCKET_PICKUP,
+        ),
+        (
             "dirty idle work",
             inputs(Workspace {
                 diff: DiffStat { add: 4, del: 1 },

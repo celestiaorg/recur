@@ -242,19 +242,30 @@ try {
   await shot("07-workspace-sheet");
   await page.goBack();
 
-  // Mode, model and effort for the next message, from the host's catalog.
-  await choose(at(".pick.mode"), "ask");
-  await peek(at(".pick.model"), async (s) => {
+  // Mode, model and effort for the next message, from the host's catalog, behind one chip.
+  await at(".pick.choices").click();
+  await shot("07a-choices-sheet");
+  // Autopilot picks the workflow and policy it runs instead of a model and effort.
+  await choose(sheet.locator(".pick.mode"), "loop");
+  await expect(chip(sheet, "Workflow")).toBeVisible();
+  await expect(chip(sheet, "Policy")).toBeVisible();
+  await expect(sheet.locator(".pick.effort")).toHaveCount(0);
+  await shot("08a-autopilot-picks");
+  await choose(sheet.locator(".pick.mode"), "ask");
+  await peek(sheet.locator(".pick.model"), async (s) => {
     await shot("08a-model-sheet");
     await s.getByRole("searchbox").fill("haiku");
     await expect(s.locator(".menu button")).toHaveText(["Haiku 4.5"]);
   });
-  await at(".pick.model").click();
+  await sheet.locator(".pick.model").click();
   await sheet.locator(".menu button").nth(1).click();
-  const simplify = at(".composer").getByRole("button", { name: "Simplify" });
+  const simplify = sheet.getByRole("button", { name: "Simplify" });
   await expect(simplify).toHaveAttribute("aria-pressed", "true");
   await simplify.click();
-  await expect(simplify).toHaveAttribute("aria-pressed", "false");
+  await expect(sheet.getByRole("button", { name: "Simplify" })).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Escape");
+  await expect(at(".pick.choices")).toHaveAttribute("aria-label", /^Ask, /);
+  await expect(at(".pick.choices .simplify")).toHaveCount(0);
   // Steering while a turn streams, queueing one for after it, and stopping.
   await cmd("hold", { on: true });
   await message.fill("Is the tree clean?");
@@ -304,29 +315,50 @@ try {
   // The `/` menu: prompt actions lead the message, skills go anywhere; an action runs where the host routes it.
   await message.fill("Use /design");
   await expect(at(".slash button")).toHaveText(["/design-auditAudit UI polish"]);
+  // As in the desktop's composer, the commands in a message show as chips.
+  await message.fill("/fix-checks lint and /design-audit then /nope, /design-audit,");
+  await expect(at(".ink mark")).toHaveText(["/fix-checks", "/design-audit"]);
+  await expect(at(".ink mark.k-prompt")).toHaveCount(1);
+  await shot("08d-composer-chips");
+  await message.fill("/commit now");
+  await expect(at(".ink mark")).toHaveCount(0);
   // An action's args come from its complete script, on the host.
   await message.fill("/fix-c");
+  await expect(at(".slash button").first().locator(".slot")).toHaveText(["check"]);
   await at(".slash button").first().click();
   await expect(message).toHaveValue("/fix-checks ");
   await expect(at(".slash button")).toHaveCount(2);
   await message.pressSequentially("li");
   await expect(at(".slash button")).toHaveText(["lintCheck · fail"]);
   await shot("08c-slash-args");
+  // As on the desktop, picking what fills an action's args runs it.
+  const fixes = (await calls("send_workspace_message")).length;
   await at(".slash button").click();
-  await expect(message).toHaveValue("/fix-checks lint");
-  await expect(at(".slash button")).toHaveCount(0);
+  await expect.poll(async () => (await calls("send_workspace_message")).slice(fixes).map((c) => c.text)).toEqual(["/fix-checks lint"]);
+  await expect(page).toHaveURL(/#\/ws\/LOOP-2231\/PA\d+$/);
+  await page.evaluate(() => location.replace("#/ws/LOOP-2231/PA"));
+  await expect(message).toHaveValue("");
+  // As on the desktop, each command says what it is: a workflow, a prompt or a skill.
+  await message.fill("/re");
+  await expect(at(".slash .k-workflow").first()).toBeVisible();
+  await expect(at(".slash .k-prompt").first()).toBeVisible();
+  await expect(at(".slash button").filter({ hasText: "/review-and-fix" }).locator(".tag")).toHaveText("Workflow");
+  await shot("08b-slash-menu");
   await message.fill("/comm");
   await expect(at(".slash button").first()).toContainText("/commit");
-  await shot("08b-slash-menu");
-  await at(".slash button").first().click();
-  await expect(message).toHaveValue("/commit ");
-  await expect(at(".slash button")).toHaveCount(0);
+  await expect(at(".slash button").first().locator(".tag")).toHaveText("Prompt");
+  // An action that takes no args runs as it is picked. It may run in another chat, so it shows
+  // as running, not as a message here, and the phone follows it there once its turn begins.
+  await cmd("hold", { on: true });
   const sends = (await calls("send_workspace_message")).length;
-  await at(".composer").getByRole("button", { name: "Send" }).click();
+  await at(".slash button").first().click();
+  await expect(at(".user.sending")).toHaveCount(0);
   await expect.poll(async () => (await calls("send_workspace_message")).slice(sends).map((c) => [c.text, c.mode])).toEqual([["/commit", "agent"]]);
   // PA has been used, so the ops action gets a chat of its own.
   await expect(page).toHaveURL(/#\/ws\/LOOP-2231\/PA\d+$/);
   await expect(at(".user").last()).toHaveText("/commit");
+  await expect(at(".composer").getByRole("button", { name: "Stop", exact: true })).toHaveCount(1);
+  await cmd("hold", { on: false });
   await expect(at(".composer").getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
   await page.evaluate(() => location.replace("#/ws/LOOP-2231/PA"));
 
@@ -514,7 +546,9 @@ try {
   await expect(sheet).toHaveCount(0);
   await tab("new");
   await expect(prompt).toHaveValue("Add a retry to the webhook sender");
+  await sheet.locator(".pick.choices").click();
   await choose(chip(sheet, "Mode"), "plan");
+  await page.keyboard.press("Escape");
   await chip(sheet, "Project").click();
   await shot("18a-project");
   // The project's letter stays a square beside its name, not stretched across the row.
@@ -522,10 +556,14 @@ try {
   assert.ok(Math.abs(projectPic.width - 22) < 1, `project picture is ${projectPic.width}px wide`);
   await sheet.getByRole("button", { name: "payments-api" }).click();
   await choose(chip(sheet, "Base branch"), "develop");
-  const newSimplify = sheet.getByRole("button", { name: "Simplify" });
-  await expect(newSimplify).toHaveAttribute("aria-pressed", "true");
-  await newSimplify.click();
-  await expect(newSimplify).toHaveAttribute("aria-pressed", "false");
+  await sheet.locator(".pick.choices").click();
+  const newSimplify = () => sheet.getByRole("button", { name: "Simplify" });
+  await expect(newSimplify()).toHaveAttribute("aria-pressed", "true");
+  await newSimplify().click();
+  await expect(newSimplify()).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Escape");
+  await sheet.locator("input[type=file]").setInputFiles({ name: "dot.png", mimeType: "image/png", buffer: png });
+  await expect(sheet.locator(".attached img")).toHaveCount(1);
   await shot("18-new");
   await sheet.getByRole("button", { name: "Create workspace" }).click();
   await expect(at(".sending")).toContainText("Sends when the worktree is ready");
@@ -536,7 +574,7 @@ try {
   await expect(at(".user").last()).toHaveText("Add a retry to the webhook sender");
   assert.deepEqual(await calls("create_workspace"), [{ project: "payments", name: "", base: "develop", mode: "plan", prompt: "" }]);
   const opening = (await calls("send_workspace_message"))[count0];
-  assert.deepEqual([opening.ws, opening.mode, opening.display], ["WS-NEW", "plan", ""]);
+  assert.deepEqual([opening.ws, opening.mode, opening.display, opening.attachments], ["WS-NEW", "plan", "", 1]);
   await expect(at(".turn")).toHaveCount(1);
   await back();
 
@@ -685,7 +723,8 @@ try {
   await shot("26-place-rows");
   await far.click();
   await expect(at(".bar .place")).toHaveAttribute("aria-label", "On big box");
-  await peek(at(".pick.model"), async (s) => {
+  await at(".pick.choices").click();
+  await peek(sheet.locator(".pick.model"), async (s) => {
     const group = (name) => s.locator(".tiered nav button").filter({ hasText: name }).click();
     await expect(s).toHaveClass(/\bfull\b/);
     const height = (await s.boundingBox()).height;
@@ -696,6 +735,7 @@ try {
     await expect(s.locator(".tiered .menu button")).toHaveText(["GPT big"]);
     await shot("26a-model-groups");
   });
+  await page.keyboard.press("Escape");
   await at(".heading").click();
   await expect(sheet).toContainText("big box");
   await page.keyboard.press("Escape");
@@ -709,7 +749,9 @@ try {
   await expect(sheet.locator(".setup")).toBeHidden();
   await choose(chip(sheet, "Runs on"), box);
   await expect(sheet.locator(".setup")).toHaveText("payments-api is not on big box yet. Recur sets it up there for you.");
+  await sheet.locator(".pick.choices").click();
   await peek(sheet.locator(".pick.model"), (s) => expect(s).toContainText("Big model"));
+  await page.keyboard.press("Escape");
   await sheet.getByLabel("Prompt").fill("Run it over there");
   await shot("27-runs-on");
   const made = (await calls("create_workspace")).length;

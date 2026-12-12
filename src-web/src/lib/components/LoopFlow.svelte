@@ -1,164 +1,287 @@
 <script lang="ts">
-  let { playing = true }: { playing?: boolean } = $props();
-  // Animated branch graph of one Loop run (docs/loops-as-bundles.plan.md §5.1).
-  // Time flows left → right. The trunk along the bottom is the parent loop's
-  // branch; each child loop rises into a lane, codes ⇄ reviews on its own, and
-  // merges back the moment it settles. Steps advance on a timer; the dots let you
-  // scrub. Honors prefers-reduced-motion by showing the end state.
-  const steps = [
-    { t: "Plan", cap: "The Planner writes a structured plan: steps, the files each touches, and what depends on what." },
-    { t: "Fan out", cap: "Every ready step gets its own child workspace on its own branch, running in parallel." },
-    { t: "Code ⇄ review", cap: "In each child, the Coder implements and the Reviewer files findings until the policy's bar is met." },
-    { t: "Merge + replan", cap: "S1 settles and merges straight back. Its handoff says rounding needs its own step, so Maestro replans: S5 joins the board." },
-    { t: "Unblock", cap: "S2 lands. S4 and S5 were waiting on it, so both start at once while S3 is still running. No barrier." },
-    { t: "Land", cap: "S4, S5, and finally S3 land. The parent never coded. It integrated." },
-    { t: "Ship", cap: "The Reviewer checks the aggregate diff, your own checks have to pass, and then the workflow opens the PR." },
-  ] as const;
+  import { MediaQuery } from "svelte/reactivity";
 
-  let step = $state(0);
-  let root = $state<HTMLElement | undefined>();
+  const steps = [
+    ["Plan", "The planner splits the task into three parts. Recur creates a branch and worktree for each."],
+    ["Build", "Three agents work in parallel on the retry logic, the database schema, and the deliveries page."],
+    ["Review", "A reviewer spots an off-by-one error. The worker could send a sixth request."],
+    ["Fix", "The coder fixes the retry limit while the other two branches merge. The reviewer checks the fix."],
+    ["Open PR", "After a final review of all three changes, Recur opens PR #61. You decide whether to merge."],
+  ];
+  const branches = [
+    ["Attempt history", "Planned", "Coding", "Reviewing", "Merged", "Merged"],
+    ["Retry worker", "Planned", "Coding", "1 finding", "Fixing", "Merged"],
+    ["Deliveries page", "Planned", "Coding", "Reviewing", "Merged", "Merged"],
+  ];
+  const duration = 4000;
+  const reduced = new MediaQuery("prefers-reduced-motion: reduce");
+  let step = $state(reduced.current ? steps.length - 1 : 0);
+  let paused = $state(false);
+  let visible = $state(false);
+  let root: HTMLElement;
 
   $effect(() => {
-    if (!root) return;
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      step = steps.length - 1;
-      return;
-    }
-    if (!playing) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const tick = () => {
-      const last = step === steps.length - 1;
-      timer = setTimeout(() => {
-        step = last ? 0 : step + 1;
-        tick();
-      }, last ? 6000 : 3800);
-    };
-    // Only play while on screen.
-    const obs = new IntersectionObserver(([e]) => {
-      clearTimeout(timer);
-      if (e.isIntersecting) tick();
-    }, { threshold: 0.3 });
-    obs.observe(root);
-    return () => {
-      clearTimeout(timer);
-      obs.disconnect();
-    };
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.intersectionRatio >= 0.35;
+    }, { threshold: 0.35 });
+    observer.observe(root);
+    return () => observer.disconnect();
   });
 
-  const on = (n: number) => step >= n;
-  // Geometry: trunk at y=T; lanes above it at y=140 / 90 / 40. Labels for trunk
-  // nodes sit below the trunk (y=T+22).
-  const T = 200;
-  const LBL = T + 22;
+  $effect(() => {
+    if (paused || !visible || reduced.current) return;
+    const next = (step + 1) % steps.length;
+    const timer = setTimeout(() => (step = next), duration);
+    return () => clearTimeout(timer);
+  });
 </script>
 
-<div class="loop-flow" bind:this={root}>
-  <svg class="lfg" viewBox="0 0 990 250" role="img" aria-label={steps[step].cap}>
-    <!-- legend -->
-    <g class="legend" aria-hidden="true">
-      <circle class="node cyan" cx="770" cy="18" r="4" /><text class="lbl dim" x="780" y="22">code</text>
-      <circle class="node indigo" cx="830" cy="18" r="4" /><text class="lbl dim" x="840" y="22">review</text>
-      <circle class="node indigo" cx="900" cy="18" r="5" /><text class="lbl dim" x="910" y="22">merged</text>
-    </g>
-
-    <!-- parent trunk -->
-    <line class="trunk" x1="40" y1={T} x2="950" y2={T} />
-    <text class="lbl trunk-lbl" x="950" y={T - 14} text-anchor="end">parent · billing-fix</text>
-
-    <!-- Plan -->
-    <text class="lbl pop" class:on={on(0)} x="40" y={LBL} text-anchor="middle">Plan</text>
-
-    <!-- fan out: S1 S2 S3 rise into lanes; each parks at its review dot -->
-    {#each [
-      { y: 140, s: "S1", name: "refund-net", mergeAt: 3 },
-      { y: 90, s: "S2", name: "refund-cases", mergeAt: 4 },
-      { y: 40, s: "S3", name: "balance-clamp", mergeAt: 5 },
-    ] as c (c.s)}
-      <path class="br draw" class:on={on(1)} pathLength="1" d="M40,{T} C78,{T} 68,{c.y} 110,{c.y} H150" />
-      <text class="lbl cyan pop" class:on={on(1)} x="110" y={c.y - 9}>{c.s}</text>
-      <text class="lbl dim pop" class:on={on(1)} x="128" y={c.y - 9}>{c.name}</text>
-      <circle class="node cyan pop" class:on={on(1)} cx="150" cy={c.y} r="4" />
-      <!-- code ⇄ review: the gap between the dots is only the dashed cycle until the
-           child converges; the merge path then draws it solid -->
-      <path class="cyc pop" class:on={on(2) && !on(c.mergeAt)} d="M150,{c.y} H190 A20,13 0 0 1 150,{c.y} Z" />
-      <path class="br draw" class:on={on(c.mergeAt)} pathLength="1" d="M150,{c.y} H190" />
-      <circle class="node indigo pop" class:on={on(2)} cx="190" cy={c.y} r="4" />
+{#snippet wires(returning: boolean)}
+  <svg viewBox="0 0 100 300" preserveAspectRatio="none" aria-hidden="true" class:returning>
+    {#each branches as branch, i (branch[0])}
+      {@const y = 50 + i * 100}
+      {@const d = returning
+        ? `M0 ${y} C60 ${y} 40 150 100 150`
+        : `M0 150 C60 150 40 ${y} 100 ${y}`}
+      <path {d} />
+      {#if !returning || branch[step + 1] === "Merged"}
+        <path {d} class="signal" />
+        {#if returning || step < 2 || branch[step + 1] === "Fixing"}
+          <path {d} class="flowing" style:animation-delay="{i * 0.16}s" />
+        {/if}
+      {/if}
     {/each}
-    <!-- painted after the branches so they leave from behind the dot -->
-    <circle class="node amber pop" class:on={on(0)} cx="40" cy={T} r="6" />
-
-    <!-- S1 merges first; its handoff triggers a replan -->
-    <path class="mg draw" class:on={on(3)} pathLength="1" d="M190,140 H200 C230,140 220,{T} 250,{T}" />
-    <circle class="node indigo pop" class:on={on(3)} cx="250" cy={T} r="5" />
-    <text class="lbl indigo pop" class:on={on(3)} x="250" y={LBL} text-anchor="middle">S1 merged</text>
-    <g class="pop late" class:on={on(3)}>
-      <rect class="replan" x="286" y={T - 4} width="8" height="8" transform="rotate(45 290 {T})" />
-      <text class="lbl amber" x="290" y={T - 12} text-anchor="middle">replan</text>
-    </g>
-
-    <!-- S2 merges -->
-    <path class="mg draw" class:on={on(4)} pathLength="1" d="M190,90 H270 C300,90 300,{T} 330,{T}" />
-    <text class="lbl indigo pop" class:on={on(4)} x="330" y={LBL} text-anchor="middle">S2 merged</text>
-
-    <!-- Waiting steps: S4 from the plan, S5 added by the replan. Both depend on S2,
-         so both start the moment it lands, while S3 is still running. -->
-    {#each [
-      { y: 140, s: "S4", name: "changelog", from: 1, why: "after S1, S2" },
-      { y: 90, s: "S5", name: "rounding", from: 3, why: "via replan" },
-    ] as w (w.s)}
-      <circle class="ghost pop late" class:on={on(w.from) && !on(4)} cx="400" cy={w.y} r="5" />
-      <text class="lbl cyan pop" class:on={on(w.from)} x="400" y={w.y - 9}>{w.s}</text>
-      <text class="lbl dim pop" class:on={on(w.from)} x="418" y={w.y - 9}>{w.name} · {on(4) ? w.why : "waiting"}</text>
-      <!-- late/later: S2 has to land before its dependents branch off -->
-      <path class="br draw late" class:on={on(4)} pathLength="1" d="M330,{T} C368,{T} 358,{w.y} 400,{w.y} H440" />
-      <circle class="node cyan pop late" class:on={on(4)} cx="440" cy={w.y} r="4" />
-      <path class="cyc pop later" class:on={on(4) && !on(5)} d="M440,{w.y} H480 A20,13 0 0 1 440,{w.y} Z" />
-      <path class="br draw" class:on={on(5)} pathLength="1" d="M440,{w.y} H480" />
-      <circle class="node indigo pop later" class:on={on(4)} cx="480" cy={w.y} r="4" />
-    {/each}
-    <circle class="node indigo pop" class:on={on(4)} cx="330" cy={T} r="5" />
-
-    <!-- Land: S4, then S5, then the slow S3 -->
-    <path class="mg draw" class:on={on(5)} pathLength="1" d="M480,140 H500 C530,140 520,{T} 550,{T}" />
-    <circle class="node indigo pop" class:on={on(5)} cx="550" cy={T} r="5" />
-    <text class="lbl indigo pop" class:on={on(5)} x="550" y={LBL} text-anchor="middle">S4 merged</text>
-
-    <path class="mg draw mid" class:on={on(5)} pathLength="1" d="M480,90 H560 C590,90 590,{T} 620,{T}" />
-    <circle class="node indigo pop mid" class:on={on(5)} cx="620" cy={T} r="5" />
-    <text class="lbl indigo pop mid" class:on={on(5)} x="620" y={LBL} text-anchor="middle">S5 merged</text>
-
-    <path class="mg draw late" class:on={on(5)} pathLength="1" d="M190,40 H630 C665,40 655,{T} 690,{T}" />
-    <circle class="node indigo pop late" class:on={on(5)} cx="690" cy={T} r="5" />
-    <text class="lbl indigo pop late" class:on={on(5)} x="690" y={LBL} text-anchor="middle">S3 merged</text>
-
-    <!-- parent: aggregate review → PR -->
-    <g class="pop" class:on={on(6)}>
-      <circle class="node indigo" cx="760" cy={T} r="6" />
-      <text class="lbl" x="760" y={LBL} text-anchor="middle">Review</text>
-      <circle class="node amber late" cx="850" cy={T} r="6" />
-      <text class="lbl late" x="850" y={LBL} text-anchor="middle">mise run check</text>
-      <circle class="node emerald later" cx="950" cy={T} r="7" />
-      <text class="lbl later" x="950" y={LBL} text-anchor="middle">Open PR</text>
-    </g>
   </svg>
+{/snippet}
 
-  <div class="lf-foot">
-    <p class="lf-cap" aria-live="polite">
-      <b>{steps[step].t}.</b>
-      {steps[step].cap}
-    </p>
-    <div class="lf-dots" role="tablist" aria-label="Flow steps">
-      {#each steps as s, i (s.t)}
-        <button
-          type="button"
-          role="tab"
-          class:on={i === step}
-          class:past={i < step}
-          aria-selected={i === step}
-          aria-label={s.t}
-          onclick={() => (step = i)}
-        ></button>
+<div class="run dark" bind:this={root} style:--duration="{duration}ms" class:paused={paused || !visible} role="group" aria-label="Example workflow">
+  <div class="prompt">
+    <div><code>/to-a-pr</code> Retry failed webhooks. Stop after five attempts.</div>
+    {#if !reduced.current}
+      <button type="button" class="play" onclick={() => (paused = !paused)}>
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+          <path d={paused ? "M3 1 15 8 3 15Z" : "M3 2h4v12H3zM10 2h4v12h-4z"} />
+        </svg>
+        {paused ? "Play" : "Pause"}
+      </button>
+    {/if}
+  </div>
+
+  <div class="tree" aria-hidden="true">
+    <div class="node">
+      <svg viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
+      <span>Plan</span>
+    </div>
+    {@render wires(false)}
+    <div class="branches">
+      {#each branches as branch (branch[0])}
+        {@const status = branch[step + 1]}
+        <div class="branch" data-status={status}>
+          <svg viewBox="0 0 24 24"><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 3v12m0 0c0-6 12 0 12-6"/></svg>
+          {branch[0]}
+          <small>{status}</small>
+        </div>
       {/each}
     </div>
+    {@render wires(true)}
+    <div class="node end" class:open={step === steps.length - 1}>
+      <svg viewBox="0 0 24 24"><circle cx="5" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M5 8v8m14 0V9q0-4-4-4h-4l3-3m-3 3 3 3"/></svg>
+      <span>{step === steps.length - 1 ? "PR #61" : "PR"}</span>
+    </div>
+  </div>
+
+  <div class="steps" role="group" aria-label="Workflow steps">
+    {#each steps as [label], i (label)}
+      <button
+        type="button"
+        aria-pressed={step === i}
+        class:past={step > i}
+        onclick={() => { step = i; paused = true; }}
+      >{label}</button>
+    {/each}
+  </div>
+  <div class="caption" aria-live={paused || reduced.current ? "polite" : "off"}>
+    {#each steps as [label, caption], i (label)}
+      <span class:current={step === i}>{caption}</span>
+    {/each}
   </div>
 </div>
+
+<style>
+  .run {
+    margin-top: 40px;
+    border-radius: 16px;
+    overflow: hidden;
+    --pad: clamp(14px, 3vw, 40px);
+    --green: #96deb2;
+  }
+  .prompt, .play, .node, .branch {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .prompt {
+    justify-content: space-between;
+    padding: 18px var(--pad);
+    background: var(--pane);
+    border-bottom: 1px solid var(--line);
+  }
+  code { color: var(--amber); margin-right: 6px; }
+  .play {
+    justify-content: center;
+    min-width: 86px;
+    padding: 7px 10px;
+    font-size: 14px;
+    border: 1px solid var(--line-bright);
+    border-radius: 8px;
+  }
+  .play:hover { background: var(--pane-2); }
+  .tree {
+    display: grid;
+    align-items: center;
+    grid-template-columns: auto 1fr min(45%, 350px) 1fr auto;
+    grid-template-rows: 258px;
+    padding: 42px 8%;
+    background: radial-gradient(#ffffff14 .8px, transparent 1px) center / 16px 16px;
+  }
+  .tree > svg {
+    width: 100%;
+    min-width: 0;
+    height: 100%;
+    fill: none;
+    stroke: #464644;
+    stroke-width: 1.6;
+    color: var(--amber);
+  }
+  .tree > svg path { vector-effect: non-scaling-stroke; }
+  .tree > .returning { color: var(--green); }
+  .signal { stroke: currentColor; opacity: .62; }
+  .flowing {
+    stroke: currentColor;
+    stroke-width: 4;
+    stroke-linecap: round;
+    stroke-dasharray: 12 248;
+    animation: travel 1.8s linear infinite;
+  }
+  @keyframes travel { to { stroke-dashoffset: -260; } }
+  .node, .branch {
+    border: 1px solid var(--line-bright);
+    background: var(--pane);
+    border-radius: 12px;
+    font-weight: 600;
+    transition: background-color .3s, border-color .3s, box-shadow .3s, color .3s;
+  }
+  .node {
+    width: 124px;
+    height: 58px;
+    justify-content: center;
+    color: var(--amber);
+    border-color: currentColor;
+  }
+  .end { color: var(--muted); border-color: var(--line-bright); }
+  .open { color: var(--green); border-color: currentColor; box-shadow: 0 0 28px #96deb224; }
+  .node svg, .branch svg {
+    width: 21px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .branches { display: grid; grid-template-rows: repeat(3, 1fr); height: 100%; align-items: center; }
+  .branch {
+    --status: var(--amber);
+    padding: 0 20px;
+    height: 65px;
+    border-color: color-mix(in srgb, var(--status) 48%, transparent);
+  }
+  [data-status="Planned"] { --status: var(--muted); }
+  [data-status="Reviewing"] { --status: var(--cyan); }
+  [data-status="1 finding"] {
+    --status: var(--coral);
+    box-shadow: 0 0 24px #f8717124;
+    background: #311f1e;
+  }
+  [data-status="Merged"] { --status: var(--green); }
+  .branch svg { color: var(--muted); }
+  small {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font: 13px var(--mono);
+    color: var(--status);
+    margin-left: auto;
+  }
+  small::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  :is([data-status="Coding"], [data-status="Reviewing"], [data-status="Fixing"]) small::before {
+    animation: pulse 1.4s infinite;
+  }
+  @keyframes pulse {
+    from { box-shadow: 0 0 0 0 currentColor; }
+    to { box-shadow: 0 0 0 7px transparent; }
+  }
+  .paused .flowing, .paused small::before { animation-play-state: paused; }
+  @media (prefers-reduced-motion: reduce) {
+    .flowing { display: none; }
+  }
+  .steps {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    margin-inline: var(--pad);
+    gap: 4px;
+  }
+  .steps button {
+    position: relative;
+    border-top: 3px solid var(--line);
+    color: var(--muted);
+    font-weight: 600;
+    padding: 14px 0;
+  }
+  .steps button:hover { color: var(--text); }
+  .steps .past { border-color: #ff855e70; }
+  .steps [aria-pressed="true"] { color: var(--amber); border-color: currentColor; }
+  @media (prefers-reduced-motion: no-preference) {
+    .run:not(.paused) .steps [aria-pressed="true"] { border-color: #ff855e44; }
+    .run:not(.paused) .steps [aria-pressed="true"]::before {
+      content: "";
+      position: absolute;
+      inset: -3px 0 auto;
+      height: 3px;
+      background: var(--amber);
+      transform-origin: left;
+      animation: progress var(--duration) linear;
+    }
+  }
+  @keyframes progress { from { transform: scaleX(0); } }
+  .caption {
+    display: grid;
+    padding: 6px var(--pad) 30px;
+    text-align: center;
+    text-wrap: balance;
+    color: var(--muted);
+  }
+  .caption span { grid-area: 1/1; visibility: hidden; }
+  .caption .current { visibility: visible; }
+  @media (max-width: 960px) {
+    .tree { padding: 24px 4%; grid-template-columns: auto 1fr min(58%, 316px) 1fr auto; }
+    .node { width: 90px; }
+    .branch { padding: 0 12px; }
+  }
+  @media (max-width: 640px) {
+    .prompt, .caption { font-size: 14px; }
+    .steps button, .play { font-size: 12px; }
+    .steps { grid-template-columns: repeat(4, 1fr) 1.2fr; }
+    .play { min-width: 72px; gap: 5px; }
+    .tree { padding: 12px; }
+    .node { flex-direction: column; gap: 3px; font: 10px var(--mono); width: 40px; }
+    .branch { flex-direction: column; justify-content: center; gap: 3px; font-size: 14px; padding: 0; }
+    .branch svg { display: none; }
+    small { margin-left: 0; font-size: 12px; }
+  }
+</style>

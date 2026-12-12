@@ -1,14 +1,13 @@
 <script lang="ts">
   import AppDemo from "./lib/components/AppDemo.svelte";
-  import ProductScreenshot from "./lib/components/ProductScreenshot.svelte";
   import LoopFlow from "./lib/components/LoopFlow.svelte";
+  import MachineRoutes from "./lib/components/MachineRoutes.svelte";
   import ProviderIcon from "./lib/components/ProviderIcon.svelte";
   import {
     docs,
     downloadLabel,
     downloads,
     github,
-    icon,
     linuxBuilds,
     linuxFormats,
     loopExample,
@@ -16,16 +15,8 @@
     visitor,
     wordmark,
     x,
-    type Screen,
   } from "./lib/site.svelte";
 
-  let playing = $state(true);
-
-  const green = [
-    ["Conflicts with its base", "Update with base, then /update if git is stuck", "3 tries"],
-    ["A check fails", "/fix-checks", "3 tries"],
-    ["New review comments", "/address-review", "3 runs"],
-  ];
   const agents = [
     ["claude", "Claude Code"],
     ["cursor", "Cursor"],
@@ -33,28 +24,60 @@
     ["antigravity", "Antigravity"],
     ["opencode", "OpenCode"],
   ];
-  const local = [
-    "Workspaces are git worktrees on your disk.",
-    "Model calls go straight to the provider you picked.",
-    "GitHub goes through your own gh login.",
-    "API keys live in the macOS Keychain or your Linux keyring.",
-    "Native Rust on macOS and Linux, not a browser in a window.",
+
+  const briefs = [
+    {
+      label: "Needs you",
+      image: "default",
+      detail: "Answer open questions, flag unfinished work, and send your feedback to the agent in one reply.",
+    },
+    {
+      label: "Proof",
+      image: "proof-running",
+      detail: "Did the tests run on the latest code? Inspect the output, spot stale results, and rerun checks in place.",
+    },
+    {
+      label: "Structure",
+      image: "structure",
+      detail: "Trace changes across files with diagrams of APIs, dependencies, schemas, and tools. Jump from a diagram to the code.",
+    },
+    {
+      label: "Risk",
+      image: "risk-note",
+      detail: "See what could break and why. Ask the reviewer to investigate a specific risk before you sign off.",
+    },
   ];
+  let selected = $state.raw(briefs[0]);
 </script>
+
+{#snippet arrow()}
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+    <path d="M8 2v12m-5-5 5 5 5-5" />
+  </svg>
+{/snippet}
 
 {#snippet cta(id: string)}
   <div class="bn-actions">
-    <a class="bn-button" href={visitor.download}
-      >{downloadLabel} ↓</a
-    ><a class="bn-button bn-ghost" href={docs}>Read the docs</a>
+    <div class="split">
+      <a class="bn-button" href={visitor.download}>
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" />
+        </svg>
+        {downloadLabel}
+      </a>
+      <button type="button" aria-label="Other downloads" popovertarget={id} style:anchor-name="--{id}">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="m3.5 6 4.5 4.5L12.5 6" />
+        </svg>
+      </button>
+    </div>
+    <a class="bn-button github" href={github} aria-label="View on GitHub">
+      <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M12 2a10 10 0 0 0-3.2 19.5c.5.1.7-.2.7-.5v-1.7c-2.8.6-3.4-1.3-3.4-1.3-.5-1.1-1.1-1.4-1.1-1.4-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.3 1.1 2.9.8.1-.6.3-1.1.6-1.3-2.2-.3-4.6-1.1-4.6-4.9 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.7 0 0 .8-.3 2.7 1a9.4 9.4 0 0 1 5 0c1.9-1.3 2.7-1 2.7-1 .5 1.4.2 2.4.1 2.7.6.7 1 1.6 1 2.7 0 3.8-2.3 4.6-4.6 4.9.4.3.7.9.7 1.9v2.8c0 .3.2.6.7.5A10 10 0 0 0 12 2z"/></svg>
+      <span>View on GitHub</span>
+    </a>
   </div>
-  <p class="bn-fine">
-    macOS 12+ and Linux (x64, arm64).
-    <button type="button" popovertarget={id} style:anchor-name="--{id}"
-      >Other downloads ▾</button
-    >
-  </p>
-  <div {id} class="bn-downloads" popover="auto" style:position-anchor="--{id}">
+  <p class="fine">Available for macOS and Linux</p>
+  <div {id} class="bn-downloads dark" popover="auto" style:position-anchor="--{id}">
     <dl>
       <div>
         <dt>macOS</dt>
@@ -80,365 +103,270 @@
   </div>
 {/snippet}
 
-{#snippet head(title: string, copy: string, path: string)}
-  <header class="bn-head">
-    <h3>{title}</h3>
-    <p>{copy} <a href="{docs}{path}" aria-label="Docs: {title}">Docs →</a></p>
-  </header>
+{#snippet brand()}
+  <a href="#top" aria-label="Recur home">
+    <img src={wordmark} alt="Recur" width="720" height="172" />
+  </a>
 {/snippet}
 
-{#snippet group(
-  id: string,
-  title: string,
-  accent: string,
-  copy: string,
-  path?: string,
-)}
-  <header class="bn-group">
-    <h2 {id}>{title} <em>{accent}</em></h2>
-    <p>
-      {copy}
-      {#if path}<a href="{docs}{path}" aria-label="Docs: {title} {accent}"
-          >Docs →</a
-        >{/if}
-    </p>
-  </header>
-{/snippet}
-
-{#snippet shot(screen: Screen, span: 5 | 7)}
-  <div class="bn-card bn-{span} bn-shot">
-    <div class="bn-crop bn-crop-{screen}">
-      <div><ProductScreenshot {screen} /></div>
-    </div>
-  </div>
-{/snippet}
-
-<div class="bn" id="top">
-  <a class="bn-skip" href="#main">Skip to content</a>
-  <header class="bn-nav">
-    <a href="#top" aria-label="Recur home"
-      ><img src={wordmark} alt="Recur" width="720" height="172" /></a
-    >
+<div id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="bn-nav wrap">
+    {@render brand()}
     <nav aria-label="Main navigation">
-      <a href={docs}>Docs</a><a href={github}>GitHub</a><a
-        class="bn-social"
-        href={x}>X</a
-      ><a class="bn-social" href={telegram}>Telegram</a><a
-        class="bn-button bn-small"
-        href={visitor.download}>Download</a
-      >
+      <a class="desktop" href="#product">Product</a>
+      <a class="desktop" href="#workflows">Workflows</a>
+      <a href={docs}>Docs</a>
+      <a class="desktop" href="{docs}changelog">Changelog</a>
+      <a class="bn-button small" href={visitor.download}>Download {@render arrow()}</a>
     </nav>
   </header>
 
   <main id="main">
     <section class="bn-hero">
-      <h1>Agents that don’t stop <em>until it’s right.</em></h1>
-      <p class="bn-lede">
-        Recur runs the coding agents you already use through your process: plan,
-        build, test, review, until the work clears your bar. Then it keeps the
-        pull request green.
-      </p>
-      {@render cta("bn-hero-downloads")}
+      <div class="wrap">
+        <h1>Coding agents,<br /><em>in parallel.</em></h1>
+        <p class="lede">
+          Run Claude Code, Codex, and more in the same repo without mixing
+          their changes. Review and merge from one inbox.
+        </p>
+        {@render cta("bn-hero-downloads")}
+      </div>
+    </section>
 
-      <ul class="bn-logos" aria-label="Runs">
-        {#each agents as [provider, name] (provider)}<li>
-            <ProviderIcon {provider} />{name}
-          </li>{/each}
+    <section class="wrap bn-stage" id="product" aria-label="Explore Recur">
+      <AppDemo />
+      <ul class="bn-logos" aria-label="Supported agents">
+        {#each agents as [provider, name] (provider)}
+          <li><ProviderIcon {provider} />{name}</li>
+        {/each}
         <li>+ OpenAI-compatible endpoints</li>
       </ul>
-
-      <div class="bn-stage"><AppDemo /></div>
     </section>
 
-    <section class="bn-features" aria-labelledby="bn-finished">
-      {@render group(
-        "bn-finished",
-        "Agent work should",
-        "arrive finished.",
-        "Type /to-a-pr in any chat. A planner scopes the work, a coder builds it, and a separate reviewer sends it back until it clears your bar. Add your own checks as a gate, and review with a different model if you like.",
-        "concepts/workflows",
-      )}
-      <div class="bn-card">
-        <button
-          type="button"
-          class="bn-play"
-          aria-pressed={playing}
-          onclick={() => (playing = !playing)}
-          >{playing ? "Ⅱ Pause" : "▶ Play"}</button
-        >
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll this wide graph.) -->
-        <div
-          class="bn-scroll"
-          tabindex="0"
-          role="region"
-          aria-label="Animated workflow graph"
-        >
-          <div class="bn-graph" class:paused={!playing}>
-            <LoopFlow {playing} />
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="bn-features bn-split" aria-labelledby="bn-process">
-      {@render group(
-        "bn-process",
-        "Your process,",
-        "written down.",
-        "A workflow is plain TOML: who takes part, in what order, and what has to pass. Use the shipped ones, copy and change them, or ask an agent to write yours. Recur lints it, and nothing installs until you approve.",
-        "bundles/workflows",
-      )}
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll this code sample.) -->
-      <pre
-        class="bn-toml"
-        tabindex="0"
-        aria-label="Example custom workflow in a user bundle">{#each loopExample as token, i (i)}<span
+    <section class="wrap section" id="workflows">
+      <p class="eyebrow">01 / Autopilot</p>
+      <header class="intro">
+        <h2>One task. <span>A team of agents.</span></h2>
+        <p>
+          Start a workflow in chat or <a class="inline" href="{docs}concepts/schedules">on a schedule</a>.
+          A reviewer checks each branch and sends issues back to the coder
+          for fixes. You decide which issues must be resolved before Recur
+          opens a pull request.
+          <a href="{docs}concepts/workflows">Explore workflows →</a>
+        </p>
+      </header>
+      <LoopFlow />
+      <p class="follow-up">
+        Once the PR is open, Recur can <a class="inline" href="{docs}concepts/pull-requests#automatic-fixes">fix failing checks automatically</a>,
+        resolve conflicts, and respond to review comments.
+      </p>
+      <details>
+        <summary>See a custom workflow in TOML</summary>
+        <p>
+          Set your own rules for opening a PR. This workflow checks for breaking
+          API changes and sends the code back for fixes if <code>mise run check</code> fails.
+          <a href="{docs}bundles/workflows">Write your own →</a>
+        </p>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll this code sample.) -->
+        <pre class="dark" tabindex="0" aria-label="Example custom workflow">{#each loopExample as token, i (i)}<span
             class="t-{token.kind}">{token.text}</span
           >{/each}</pre>
+      </details>
     </section>
 
-    <section class="bn-features" aria-labelledby="bn-going">
-      {@render group(
-        "bn-going",
-        "It keeps going",
-        "without you.",
-        "While Recur is open, it looks after your pull requests and starts work when something happens.",
-      )}
-      <div class="bn-grid">
-        <article class="bn-card bn-7">
-          {@render head(
-            "Your PRs stay green.",
-            "Fixed in the PR’s own workspace while its chat is idle. Each fix is on until you turn it off.",
-            "concepts/pull-requests#automatic-fixes",
-          )}
-          <div class="bn-scroll">
-            <table>
-              <thead>
-                <tr>
-                  {#each ["When", "Recur runs", "Stops after"] as h (h)}<th scope="col">{h}</th>{/each}
-                </tr>
-              </thead>
-              <tbody>
-                {#each green as [when, what, cap] (when)}<tr
-                    ><th scope="row">{when}</th><td>{what}</td><td>{cap}</td
-                    ></tr
-                  >{/each}
-              </tbody>
-            </table>
-          </div>
-        </article>
+    <section class="wrap section review" id="review">
+      <div>
+        <p class="eyebrow">02 / Change briefs · In development</p>
+        <h2>Would you merge this?</h2>
+        <p>
+          Start your review with a change brief. See what the agent built,
+          what it missed, and what it changed without asking. Open the
+          relevant code right in the brief.
+        </p>
+        <div class="choices" role="group" aria-label="Change brief views">
+          {#each briefs as view (view.image)}
+            <button type="button" aria-pressed={selected === view} onclick={() => (selected = view)}>
+              {view.label}
+              <span>{view.detail}</span>
+            </button>
+          {/each}
+        </div>
+        <p class="mobile-detail" aria-live="polite">{selected.detail}</p>
+      </div>
+      <a class="brief" href="/images/brief-{selected.image}.webp" aria-label="Enlarge {selected.label} in the change brief">
+        <img src="/images/brief-{selected.image}.webp" width="1030" height="1454"
+          alt="Webhook retries, {selected.label}. {selected.detail}" loading="lazy" />
+      </a>
+    </section>
 
-        <article class="bn-card bn-5">
-          {@render head(
-            "Start on an event, not just a clock.",
-            "Give a schedule a command. Every line it prints starts a run.",
-            "concepts/schedules#watch",
-          )}
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll this code sample.) -->
-          <pre
-            class="bn-toml bn-watch"
-            tabindex="0"
-            aria-label="Example watch schedule"><span class="t-comment"># command</span>
-tail -F log/development.log \
-  | grep --line-buffered ERROR
-
-<span class="t-comment"># prompt</span>
-<span class="t-string">Find the cause and fix it.</span>
-
-<span class="t-comment"># a line arrives, a workspace starts</span>
-<span class="t-literal">ERROR checkout: nil cart</span></pre>
-        </article>
+    <section class="wrap section inbox">
+      <div class="ask">
+        <img src="/screenshots/inbox.png" loading="lazy" width="2880" height="1600"
+          alt="Ask Recur lists seven workspaces, starts Dark mode, and passes a request to Checkout tests." />
+      </div>
+      <div>
+        <p class="eyebrow">03 / Ask Recur</p>
+        <h2>Seven workspaces. One conversation.</h2>
+        <p>
+          Ask Recur which agents are waiting on you and which PRs are ready
+          to merge. Get one answer across projects without checking every chat.
+        </p>
+        <p>
+          Start a new task or give a running agent more context.
+          Recur reports back in the same conversation when the work is done.
+        </p>
+        <a href="{docs}concepts/inbox#ask-recur">Explore the Inbox →</a>
       </div>
     </section>
 
-    <section class="bn-features" aria-labelledby="bn-charge">
-      {@render group(
-        "bn-charge",
-        "You stay",
-        "in charge.",
-        "Answer, approve, fix, or merge from one Inbox. Or tell Ask Recur, and it starts the work, passes on your answer, and reports back.",
-        "concepts/inbox",
-      )}
-      <div class="bn-grid">
-        {@render shot("inbox", 5)}
-        {@render shot("inbox-checkout", 7)}
+    <section class="wrap section remote" id="remote">
+      <div>
+        <p class="eyebrow">04 / Remote workspaces</p>
+        <h2>Close your laptop. Keep going.</h2>
+        <h3><a href="{docs}concepts/machines">Remote machines →</a></h3>
+        <p>
+          Run long tasks on an always-on Mac or Linux server.
+          Check progress alongside your local work in the same inbox.
+        </p>
+        <h3><a href="{docs}concepts/sandboxes">Sandboxes →</a></h3>
+        <p>
+          Keep your logins out of the workspace and limit the agent’s network access.
+          With an always-on host, agents can keep working while your laptop sleeps.
+        </p>
+        <h3><a href="{docs}concepts/phone">Recur on your phone →</a></h3>
+        <p>
+          Answer a question or approve a plan so an agent can keep working
+          while you’re away. You can review the diff and merge from your phone, too.
+        </p>
       </div>
+      <MachineRoutes />
     </section>
 
     <section class="bn-close" id="download">
-      <div>
-        <h2>Local by<br />design.</h2>
-        <ul>
-          {#each local as fact (fact)}<li>{fact}</li>{/each}
-        </ul>
+      <div class="wrap">
+        <h2>Run <em>Recur.</em></h2>
+        <p class="lede">
+          Each task gets its own Git worktree. Start one without stashing
+          your edits or switching branches.
+        </p>
         {@render cta("bn-close-downloads")}
       </div>
-      <img src={icon} alt="" width="204" height="204" />
     </section>
   </main>
 
-  <footer class="bn-footer">
-    <img src={wordmark} alt="Recur" width="720" height="172" />
+  <footer class="wrap">
+    {@render brand()}
     <nav aria-label="Footer">
-      <a href={docs}>Docs</a><a href={github}>GitHub</a><a href={x}>X</a><a
-        href={telegram}>Telegram</a
-      >
+      <a href={docs}>Docs</a>
+      <a href="{docs}changelog">Changelog</a>
+      <a href={github}>GitHub</a>
+      <a href={x}>X</a>
+      <a href={telegram}>Telegram</a>
     </nav>
   </footer>
 </div>
 
 <style>
-  .bn {
-    --bg: #09090a;
-    --pane: #111112;
-    --pane-2: #1a1a1c;
-    --line: #232326;
-    --line-soft: #1c1c1f;
-    --line-bright: #35353a;
-    --text: #ededeb;
-    --muted: #a3a19c;
-    --faint: #7d7b77;
-    --amber: #e07a5f;
-    --mono: "IBM Plex Mono", ui-monospace, monospace;
-    min-height: 100vh;
-    padding: 0 24px 72px;
-    background:
-      radial-gradient(60% 420px at 50% 0, #e07a5f1f, transparent), var(--bg);
-    color: var(--text);
-    font: 15px/1.55 "Inter", system-ui, sans-serif;
-    color-scheme: dark;
-  }
-  .bn > *,
-  .bn main > * {
-    max-width: 1200px;
+  .wrap {
+    width: min(84%, 1192px);
     margin-inline: auto;
   }
-  .bn :global(:focus-visible) {
-    outline: 2px solid var(--cyan);
-    outline-offset: 3px;
-    border-radius: 4px;
-  }
-  .bn em {
-    font-style: normal;
-    color: var(--amber);
-  }
-  .bn pre {
-    font-family: var(--mono);
-  }
-
-  .bn-skip {
+  .skip {
     position: absolute;
+    top: -100px;
     left: 16px;
-    top: -80px;
-    z-index: 50;
-    padding: 10px;
-    background: var(--text);
-    color: var(--bg);
+    padding: 12px;
+    background: var(--bg);
+    z-index: 1;
   }
-  .bn-skip:focus {
-    top: 10px;
-  }
-  .bn-nav,
-  .bn-footer {
+  .skip:focus { top: 10px; }
+  .bn-nav, footer, nav, .bn-actions, .bn-button, .split {
     display: flex;
     align-items: center;
+  }
+  .bn-nav, footer {
     justify-content: space-between;
-    gap: 16px;
-    height: 72px;
+    height: 94px;
   }
-  .bn-nav img,
-  .bn-footer img {
-    width: 100px;
+  .bn-nav img, footer img {
+    width: 120px;
     height: auto;
+    filter: brightness(.1);
   }
-  .bn nav {
-    display: flex;
-    align-items: center;
-    gap: 22px;
-    font-size: 13px;
-    color: var(--muted);
+  nav {
+    gap: clamp(18px, 2.7vw, 42px);
+    font-size: 15px;
+    font-weight: 550;
   }
-  .bn nav a:hover,
-  .bn-fine button:hover,
-  .bn-group a:hover,
-  .bn-head a:hover {
-    color: var(--text);
-  }
-
+  nav a:not(.bn-button):hover, summary:hover { color: #b53005; }
   .bn-button {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    padding: 12px 20px;
-    border: 1px solid var(--text);
-    border-radius: 999px;
+    gap: 9px;
+    justify-content: center;
+    height: 52px;
+    padding-inline: 20px;
+    font-size: 16px;
+    font-weight: 650;
+    letter-spacing: -.02em;
+    border-radius: 9px;
+  }
+  .small {
+    height: 40px;
+    font-size: 14px;
+    padding-inline: 17px;
     background: var(--text);
     color: var(--bg);
-    font-size: 14px;
-    font-weight: 600;
-    transition:
-      background-color 0.15s,
-      border-color 0.15s;
   }
-  .bn-button:hover {
-    background: #fff;
-    border-color: #fff;
-  }
-  .bn-ghost {
-    background: transparent;
-    border-color: var(--line-bright);
-    color: var(--text);
-  }
-  .bn-ghost:hover {
-    background: var(--pane-2);
-    border-color: var(--faint);
-  }
-  .bn-nav .bn-small {
-    padding: 7px 14px;
-    font-size: 13px;
-    color: var(--bg);
-  }
+  .small:hover { background: #403e38; }
   .bn-actions {
-    display: flex;
+    gap: 14px;
+    margin-top: 32px;
     flex-wrap: wrap;
-    justify-content: center;
-    gap: 10px;
   }
-  .bn-fine {
+  .split {
+    background: #d93708;
+    color: white;
+    border-radius: 9px;
+    box-shadow: inset 0 0 0 1px #99260026, 0 2px 3px #8e2d081c;
+  }
+  .split a { border-radius: 9px 0 0 9px; }
+  .split button {
+    border-left: 1px solid #ffffff59;
+    width: 44px;
+    align-self: stretch;
+    display: grid;
+    place-items: center;
+    border-radius: 0 9px 9px 0;
+  }
+  .split > :hover { background: #0002; }
+  .github {
+    border: 1px solid #201f1b4a;
+    background: var(--bg);
+  }
+  .github:hover { background: #fff; }
+  .fine {
     margin-top: 14px;
-    font-size: 12.5px;
-    color: var(--faint);
-  }
-  .bn-fine button,
-  .bn-group a,
-  .bn-head a {
     color: var(--muted);
-    text-decoration: underline;
-    text-decoration-color: var(--line-bright);
-    text-underline-offset: 3px;
+    font-size: 13px;
   }
-  /* The popover sits in the top layer but still inherits the closing card's
-     inverted palette, so it sets its own. */
   .bn-downloads {
-    --text: #ededeb;
-    --muted: #a3a19c;
-    --line-bright: #35353a;
+    margin: auto;
     width: min(380px, calc(100vw - 32px));
     padding: 16px 18px;
     border: 1px solid var(--line-bright);
     border-radius: 12px;
-    background: #111112;
-    color: var(--text);
     text-align: left;
     box-shadow: 0 12px 32px #0008;
   }
-  @supports (anchor-name: --a) {
-    .bn-downloads {
-      inset: auto;
-      top: anchor(bottom);
-      left: anchor(left);
-      margin: 8px 0;
-      position-try-fallbacks: flip-block, flip-inline;
+  @media (min-width: 820px) {
+    @supports (anchor-name: --a) {
+      .bn-downloads {
+        inset: auto;
+        top: anchor(bottom);
+        left: anchor(left);
+        margin: 8px 0;
+        position-try-fallbacks: flip-block, flip-inline;
+      }
     }
   }
   .bn-downloads dl > div {
@@ -446,7 +374,7 @@ tail -F log/development.log \
     grid-template-columns: 96px 1fr;
     align-items: center;
     padding: 8px 0;
-    border-bottom: 1px solid #232326;
+    border-bottom: 1px solid var(--line);
   }
   .bn-downloads dt {
     font-size: 13px;
@@ -482,395 +410,257 @@ tail -F log/development.log \
     text-decoration: underline;
   }
 
+  .bn-hero, .bn-close {
+    position: relative;
+    isolation: isolate;
+  }
   .bn-hero {
-    text-align: center;
-    padding-top: 56px;
+    padding-block: clamp(42px, 4vw, 66px) clamp(54px, 4.6vw, 76px);
   }
-  .bn h1,
-  .bn h2 {
-    font-weight: 600;
-    letter-spacing: -0.04em;
-    text-wrap: balance;
+  .bn-hero::before, .bn-close::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    right: 0;
+    bottom: -36px;
+    width: min(55%, 840px);
+    height: 100%;
+    background: url("/images/cranes.webp") center / 100% 100%;
+    mask-image: linear-gradient(to right, transparent, black 12%),
+      linear-gradient(transparent, black 8%, black 89%, transparent);
+    mask-composite: intersect;
+    pointer-events: none;
   }
-  .bn h1 em {
-    display: block;
+  h1, h2 {
+    font-size: clamp(52px, 6.25vw, 90px);
+    font-weight: 650;
+    letter-spacing: -.065em;
+    line-height: 1;
   }
-  .bn h1 {
-    margin: 22px auto 18px;
-    font-size: clamp(40px, 6.4vw, 76px);
-    line-height: 1.02;
+  em {
+    font-family: "Newsreader", Georgia, serif;
+    font-weight: 450;
+    letter-spacing: -.008em;
+    font-size: 1.1em;
+    color: var(--accent);
   }
-  .bn h2 {
-    font-size: clamp(30px, 4vw, 46px);
-    line-height: 1.08;
+  h1 em {
+    display: inline-block;
+    margin-top: .16em;
   }
-  .bn-lede {
-    max-width: 640px;
-    margin: 0 auto 28px;
-    font-size: clamp(16px, 1.5vw, 18px);
-    color: var(--muted);
-    text-wrap: balance;
-  }
-
-  .bn-logos {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 10px 28px;
-    margin-top: 36px;
-    list-style: none;
-  }
-  .bn-logos li {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    font-size: 14px;
-    color: var(--muted);
-  }
-  .bn-logos :global(svg) {
-    width: 18px;
-    height: 18px;
+  .lede {
+    margin-top: 8px;
+    max-width: min(44%, 510px);
+    font-size: clamp(17px, 1.48vw, 21px);
+    letter-spacing: -.02em;
+    line-height: 1.5;
+    color: #45433e;
   }
   .bn-stage {
     position: relative;
-    margin-top: 40px;
+    scroll-margin-top: 32px;
   }
-  .bn-stage::before {
-    content: "";
-    position: absolute;
-    inset: 40px 12% 45%;
-    z-index: 0;
-    background: #e07a5f;
-    opacity: 0.22;
-    filter: blur(110px);
-  }
-  .bn-stage > :global(*) {
-    position: relative;
-  }
-  /* Screenshots open full size on click; say so on hover, and always on touch. */
-  .bn-shot::after {
-    content: "View full size";
-    position: absolute;
-    right: 14px;
-    bottom: 14px;
-    z-index: 1;
-    padding: 7px 13px 7px 33px;
-    border: 1px solid var(--line-bright);
-    border-radius: 999px;
-    background: #09090ae6
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ededeb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='8'/%3E%3Cpath d='m21 21-4.3-4.3M11 8v6M8 11h6'/%3E%3C/svg%3E")
-      12px 50% / 14px no-repeat;
-    font-size: 12.5px;
-    font-weight: 500;
-    pointer-events: none;
-    opacity: 0;
-    transition: opacity 0.15s;
-  }
-  .bn-shot:has(.bn-crop:hover)::after,
-  .bn-shot:has(:global(.capture-trigger:focus-visible))::after {
-    opacity: 1;
-  }
-  @media (hover: none) {
-    .bn-shot::after {
-      opacity: 1;
-    }
-  }
-  .bn-crop,
-  .bn-crop :global(.capture-trigger) {
-    cursor: pointer;
-  }
-  .bn-features {
-    padding-top: 120px;
-  }
-  .bn-group {
-    margin-bottom: 36px;
-    text-align: center;
-  }
-  .bn-group p {
-    max-width: 640px;
-    margin: 14px auto 0;
-    font-size: 16px;
-    color: var(--muted);
-    text-wrap: pretty;
-  }
-  .bn-grid {
-    display: grid;
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-    gap: 16px;
-  }
-  .bn-card {
-    grid-column: span 12;
+  .bn-logos, .bn-logos li {
     display: flex;
-    flex-direction: column;
-    gap: 22px;
-    min-width: 0;
-    padding: 26px;
-    overflow: hidden;
-    border: 1px solid var(--line);
-    border-radius: 16px;
-    background: linear-gradient(#141416, var(--pane) 120px);
-    transition:
-      border-color 0.2s,
-      transform 0.2s;
-  }
-  .bn-card:hover {
-    border-color: var(--line-bright);
-    transform: translateY(-2px);
-  }
-  .bn-head h3 {
-    margin-bottom: 6px;
-    font-size: 19px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-  }
-  .bn-head p {
-    max-width: 560px;
-    font-size: 14px;
-    color: var(--muted);
-  }
-  .bn-head a,
-  .bn-group a {
-    white-space: nowrap;
-    font-size: 13px;
-  }
-  .bn-play {
-    z-index: 1;
-    align-self: flex-start;
-    margin-bottom: -50px;
-    padding: 5px 10px;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    font: 11px var(--mono);
-    color: var(--muted);
-  }
-  .bn-scroll {
-    flex: 1;
-    overflow-x: auto;
-    container-type: inline-size;
-  }
-  /* The graph scrolls sideways on small screens; its caption stays in view. */
-  .bn-graph :global(.lf-foot) {
-    position: sticky;
-    left: 0;
-    width: 100cqw;
-  }
-  .bn-graph {
-    min-width: 820px;
-  }
-  .bn-graph.paused :global(*) {
-    animation-play-state: paused !important;
-  }
-  .bn-graph :global(.loop-flow) {
-    padding: 0;
-    border: 0;
-    background: none;
-  }
-
-  .bn-close ul {
-    list-style: none;
-  }
-
-  .bn table {
-    width: 100%;
-    height: 100%;
-    border-collapse: collapse;
-    font-size: 13px;
-    white-space: nowrap;
-  }
-  .bn th,
-  .bn td {
-    padding: 11px 16px 11px 0;
-    border-top: 1px solid var(--line-soft);
-    text-align: left;
-    font-weight: 400;
-    color: var(--muted);
-  }
-  .bn thead th {
-    padding-block: 0 9px;
-    border: 0;
-    font: 10.5px var(--mono);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--faint);
-  }
-  .bn tbody th {
-    font-weight: 500;
-    color: var(--text);
-  }
-
-  .bn-toml {
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--bg);
-  }
-
-  .bn-shot {
-    position: relative;
-    padding: 0;
-  }
-  .bn-crop {
-    position: relative;
-    height: 520px;
-    overflow: hidden;
-    mask-image: linear-gradient(#000 82%, transparent);
-  }
-  .bn-crop > div {
-    position: absolute;
-  }
-  /* Each shows one column of its capture, in percent of the capture. */
-  .bn-crop-inbox > div {
-    width: 424%;
-    transform: translate(-19.6%, -32.4%);
-  }
-  .bn-crop-inbox-checkout > div {
-    width: 279%;
-    transform: translate(-64.3%, -4.8%);
-  }
-
-  .bn-toml {
-    padding: 18px 20px;
-    overflow: auto;
-    font-size: 12.5px;
-    line-height: 1.7;
-  }
-  .t-comment {
-    color: var(--faint);
-  }
-  .t-table,
-  .t-literal {
-    color: var(--amber);
-  }
-  .t-key {
-    color: #c4a0f5;
-  }
-  .t-string {
-    color: #9fe3b5;
-  }
-
-  .bn-close {
-    --text: #191716;
-    --bg: #f8f5f2;
-    --muted: #2b1d18;
-    --faint: #382a25;
-    --line-bright: #19171666;
-    --pane-2: #19171618;
-    --cyan: #191716;
-    display: flex;
-    justify-content: space-between;
     align-items: center;
-    gap: 36px;
-    margin-top: 16px;
-    padding: 52px;
-    border-radius: 16px;
-    background: var(--amber);
-    color: var(--text);
+    justify-content: center;
   }
-  .bn-close h2 {
-    margin-bottom: 22px;
+  .bn-logos {
+    list-style: none;
+    flex-wrap: wrap;
+    gap: 18px 3vw;
+    margin-top: 56px;
+    border-block: 1px solid var(--line);
+    padding: 36px 0;
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -.03em;
   }
-  .bn-close ul {
+  .bn-logos li { gap: 10px; }
+  .bn-logos li:last-child {
+    color: var(--muted);
+    font-size: 15px;
+    font-weight: 500;
+  }
+  .bn-logos :global(svg) { width: 24px; height: 24px; }
+  .section {
+    padding-block: clamp(64px, 7vw, 108px);
+    border-bottom: 1px solid var(--line);
+  }
+  .eyebrow {
+    color: #ad340e;
+    text-transform: uppercase;
+    font: 13px var(--mono);
+    letter-spacing: .08em;
+    margin-bottom: 26px;
+  }
+  h2 { font-size: clamp(42px, 4.6vw, 66px); }
+  .section h2 {
+    font-size: clamp(34px, 4vw, 56px);
+    line-height: 1.06;
+    letter-spacing: -.055em;
+    text-wrap: balance;
+  }
+  .intro h2 span { display: inline-block; }
+  .intro, .review, .inbox, .remote {
     display: grid;
-    gap: 12px;
-    margin-bottom: 28px;
-    font-size: 14px;
+    grid-template-columns: 1fr 1.25fr;
+    gap: 6%;
+    align-items: center;
+  }
+  .section p:not(.eyebrow) {
+    font-size: 18px;
+    line-height: 1.6;
+    letter-spacing: -.015em;
     color: var(--muted);
   }
-  .bn-close li {
-    position: relative;
-    padding-left: 18px;
+  .section p a:not(.inline), .inbox a {
+    display: block;
+    width: fit-content;
+    font-size: 16px;
+    color: var(--text);
+    font-weight: 600;
+    margin-top: 14px;
   }
-  .bn-close li::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 0.72em;
-    width: 7px;
-    height: 2px;
-    background: var(--text);
+  .section a:hover, .inline { text-decoration: underline; text-underline-offset: 4px; }
+  .inline { color: var(--text); text-decoration-color: var(--accent); }
+  .inline:hover { color: #b53005; }
+  .follow-up { margin-top: 24px; }
+  details { margin-top: 24px; }
+  summary { cursor: pointer; font-weight: 600; }
+  details p { margin: 16px 0; max-width: 620px; }
+  pre {
+    padding: 24px;
+    border-radius: 12px;
+    overflow: auto;
+    max-height: 400px;
+    font: 14px/1.6 var(--mono);
   }
-  .bn-close .bn-actions {
-    justify-content: flex-start;
+  .t-comment { color: var(--faint); }
+  .t-table, .t-literal { color: var(--amber); }
+  .t-key { color: #c4a0f5; }
+  .t-string { color: #9fe3b5; }
+  .review p:not(.eyebrow), .inbox p:not(.eyebrow) { margin-top: 20px; }
+  .choices { margin-top: 32px; }
+  .choices button {
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding: 14px 0 14px 22px;
+    border-left: 3px solid var(--line);
+    font-size: 20px;
+    font-weight: 650;
+    letter-spacing: -.03em;
   }
-  .bn-close .bn-button:not(.bn-ghost):hover {
-    background: #3a302c;
-    border-color: #3a302c;
+  .choices button:hover, .choices [aria-pressed="true"] { color: #b53005; }
+  .choices [aria-pressed="true"] { border-color: var(--accent); }
+  .choices span {
+    display: block;
+    margin-top: 4px;
+    color: var(--muted);
+    font: 16px/1.55 var(--ui);
+    letter-spacing: -.01em;
   }
-  .bn-close > img {
-    width: 182px;
-    height: 182px;
-    margin-right: 40px;
-    border-radius: 42px;
-    box-shadow: 0 20px 35px #43221644;
-    rotate: 7deg;
+  .mobile-detail { display: none; }
+  .brief, .ask {
+    display: block;
+    overflow: hidden;
+    width: 100%;
+    margin-inline: auto;
+    border-radius: 14px;
+    box-shadow: 0 16px 40px -12px #30241747;
   }
-  .bn-footer {
-    margin-top: 8px;
+  .brief { max-width: 515px; cursor: zoom-in; }
+  .brief img { height: auto; }
+  .inbox { grid-template-columns: 1fr 1.4fr; }
+  .ask {
+    max-width: 360px;
+    aspect-ratio: 678/1260;
+    background: #141414;
   }
-  .bn-footer img {
-    width: 80px;
-    opacity: 0.7;
+  .ask img {
+    max-width: none;
+    width: calc(2880 / 678 * 100%);
+    height: auto;
+    transform: translate(-19.5%, -4.8%);
   }
-
-  @media (min-width: 900px) {
-    .bn-5 {
-      grid-column: span 5;
-    }
-    .bn-7 {
-      grid-column: span 7;
-    }
-    .bn-split {
-      display: grid;
-      grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
-      gap: 64px;
-      align-items: center;
-    }
-    .bn-split .bn-group {
-      margin: 0;
-      text-align: left;
-    }
-    .bn-split p {
-      margin-inline: 0;
-    }
+  .remote { grid-template-columns: 1fr 1.12fr; }
+  .remote h3 {
+    margin: 26px 0 4px;
+    font-size: 20px;
+    font-weight: 650;
+    letter-spacing: -.03em;
   }
-  @media (max-width: 600px) {
-    .bn {
-      padding-inline: 16px;
-    }
-    .bn-social {
-      display: none;
-    }
-    .bn-hero {
-      padding-top: 32px;
-    }
-    .bn-stage {
-      margin-top: 40px;
-    }
-    .bn-features {
-      padding-top: 80px;
-    }
-    .bn-card:not(.bn-shot) {
-      padding: 20px;
-    }
-    .bn-crop {
-      height: 400px;
-    }
-    .bn-crop-inbox-checkout {
-      height: 340px;
-    }
-    .bn-graph :global(.lf-foot) {
-      grid-template-columns: 1fr;
-    }
-    .bn-close {
-      padding: 30px 22px;
-    }
-    .bn-close > img {
-      display: none;
+  .bn-close {
+    overflow: hidden;
+    padding-block: 100px;
+  }
+  .bn-close::before {
+    bottom: 0;
+    height: 100%;
+    background: url("/images/return.webp") right 75% / cover;
+    mask-image: linear-gradient(to right, transparent, black 32%);
+  }
+  footer { border-top: 1px solid var(--line); }
+  footer img { width: 90px; }
+  @media (min-width: 1690px) {
+    .bn-hero::before, .bn-close::before {
+      right: calc(50% - 845px);
+      mask-image: linear-gradient(to right, transparent, black 12% 82%, transparent),
+        linear-gradient(transparent, black 8%, black 89%, transparent);
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .bn :global(*) {
-      animation: none !important;
-      transition: none !important;
+  @media (max-width: 1120px) {
+    .wrap { width: 89%; }
+    .bn-hero::before { bottom: -24px; height: min(91%, 38vw); }
+    .bn-button:not(.small) { font-size: 14px; padding-inline: 14px; height: 46px; }
+    .bn-actions { gap: 10px; }
+  }
+  @media (max-width: 899px) {
+    .desktop { display: none; }
+    .bn-hero, .bn-close {
+      padding: 40px 0 calc(55vw + 24px);
+      text-align: center;
     }
+    .bn-hero::before, .bn-close::before {
+      width: 100%;
+      height: auto;
+      aspect-ratio: 1.5;
+      bottom: -6vw;
+      mask-image: linear-gradient(transparent, black 9% 90%, transparent);
+    }
+    .lede { max-width: 490px; margin: 10px auto 0; }
+    .bn-actions { justify-content: center; margin-top: 24px; }
+    .intro, .review, .inbox, .remote { grid-template-columns: 1fr; gap: 28px; }
+    .choices { display: flex; gap: 4px; }
+    .choices button {
+      text-align: center;
+      border-left: 0;
+      border-bottom: 3px solid var(--line);
+      font-size: clamp(13px, 3.6vw, 16px);
+      padding: 10px 0;
+      white-space: nowrap;
+    }
+    .choices span { display: none; }
+    .mobile-detail { display: block; min-height: 4.8em; }
+    .ask { order: 1; }
+    .bn-logos { margin-top: 32px; gap: 14px 24px; font-size: 15px; }
+    .bn-logos :global(svg) { width: 20px; height: 20px; }
+    .section p:not(.eyebrow) { font-size: 16px; }
+    .bn-close::before { bottom: 0; mask-image: linear-gradient(transparent 9%, black 28%); }
+    footer { flex-direction: column; height: auto; gap: 24px; padding-block: 32px; }
+    footer nav { flex-wrap: wrap; justify-content: center; }
+  }
+  @media (min-width: 900px) and (max-width: 1050px), (max-width: 560px) {
+    .github span { display: none; }
+    .bn-button.github { width: 46px; padding: 0; }
+  }
+  @media (max-width: 560px) {
+    .bn-nav { height: 72px; }
+    .bn-nav img { width: 92px; }
+    nav { font-size: 14px; gap: 16px; }
+    .small { font-size: 13px; gap: 5px; padding-inline: 12px; height: 36px; }
+    h1 { font-size: min(12.6vw, 64px); }
+    .lede { font-size: 16px; }
   }
 </style>

@@ -6,12 +6,15 @@
 use recur_agent::UserImage;
 use recur_agent::attach::strip_markers;
 use recur_domain::{AgentRole, CHAT_MODE_LOOP, ChatAttachment, Workspace, WorkspaceState};
+use tokio_util::sync::CancellationToken;
 
 use crate::Engine;
 use crate::codes::{MAESTRO_AGENT_CODE, is_pair_chat_code, loop_owner_code};
+use crate::composer::ExpandOpts;
 use crate::loop_registry::LOOP_MAP_SEP;
 use crate::session_config::AgentConfig;
 use crate::turn::mirror::SessionMirror;
+use crate::view::prompts::{parse_committed_prompt_line, prompt_takes_args};
 
 impl Engine {
     /// One Loop-mode send on tab `code`: engages this tab's walk on the first
@@ -36,6 +39,36 @@ impl Engine {
                 .send_maestro_message_to(&ws.id, code, text, attachments, display_text)
                 .await;
         }
+        // A typed workflow action (the desktop sends it expanded) engages with its canned goal.
+        let (mut text, mut display_text) = (text.to_owned(), display_text.to_owned());
+        if let Some((slash, args)) = parse_committed_prompt_line(&text)
+            && let Some(p) = self.lookup_prompt_action(&slash, false, None)
+            && (args.is_empty() || prompt_takes_args(Some(&p)))
+        {
+            let opts = ExpandOpts {
+                worktree: ws.worktree_path.clone(),
+                workspace_id: ws.id.clone(),
+                ..ExpandOpts::default()
+            };
+            let out = match self
+                .run_prompt_action(&CancellationToken::new(), &p, &opts, &args)
+                .await
+            {
+                Ok(out) if out.prompt.trim().is_empty() => return String::new(),
+                Ok(out) => out,
+                Err(e) => return format!("I couldn't run that prompt action: {e}"),
+            };
+            text = out.prompt;
+            display_text = if out.display.trim().is_empty() {
+                p.name.clone()
+            } else {
+                out.display
+            };
+            if !p.loop_id.trim().is_empty() {
+                loop_id = p.loop_id.trim().to_owned();
+            }
+        }
+        let (text, display_text) = (text.as_str(), display_text.as_str());
         let (mut life, held) = self.lock_chat_life(&ws.id, code).await;
         if !held {
             return "I can't find that workspace anymore: it may have been removed.".into();

@@ -224,7 +224,6 @@ prs.get_pr_files desktop custom
 prs.list_pr_findings desktop
 prs.list_prs desktop custom
 prs.merge_pr phone
-prs.open_branch_pr desktop
 prs.ready_pr phone
 prs.reply_pr_comment desktop
 prs.search_pr_mentionable_users desktop
@@ -355,7 +354,7 @@ workspaces.open_main_workspace desktop
 workspaces.open_path desktop local
 workspaces.open_ssh_in none local
 workspaces.open_workspace_in desktop here
-workspaces.open_workspace_pr desktop custom
+workspaces.open_workspace_pr desktop
 workspaces.pause_loop phone
 workspaces.pull_workspace_pr desktop custom
 workspaces.push_working_copy desktop

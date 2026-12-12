@@ -126,7 +126,7 @@ async fn setup() -> Setup {
     setup_with(Vec::new()).await
 }
 
-/// A proxy with the fake login and `more` after it.
+/// A proxy with the fake login and, for a box it lends to, `more` after it.
 async fn setup_with(more: Vec<Arc<dyn ModelLogin>>) -> Setup {
     let up = upstream().await;
     let dir = tempfile::tempdir().unwrap();
@@ -134,9 +134,11 @@ async fn setup_with(more: Vec<Arc<dyn ModelLogin>>) -> Setup {
     login.routes = ROUTES.to_vec();
     let login = Arc::new(login);
     let l = Arc::clone(&login);
-    let logins: Logins = Arc::new(move || {
+    let logins: Logins = Arc::new(move |lend| {
         let mut all = vec![Arc::clone(&l) as Arc<dyn ModelLogin>];
-        all.extend(more.iter().cloned());
+        if lend {
+            all.extend(more.iter().cloned());
+        }
         all
     });
     let proxy = ModelProxy::open(dir.path(), logins).unwrap();
@@ -153,9 +155,13 @@ type Sender = hyper::client::conn::http1::SendRequest<Full<Bytes>>;
 
 /// A box's CLI connected through the tunnel, trusting the Manager's CA, to `sni`.
 async fn connect(proxy: &Arc<ModelProxy>, sni: &str) -> std::io::Result<Sender> {
+    connect_lent(proxy, sni, true).await
+}
+
+async fn connect_lent(proxy: &Arc<ModelProxy>, sni: &str, lend: bool) -> std::io::Result<Sender> {
     let (near, far) = tokio::io::duplex(1 << 16);
     let p = Arc::clone(proxy);
-    tokio::spawn(async move { p.serve(far).await });
+    tokio::spawn(async move { p.serve(far, lend).await });
     let mut roots = rustls::RootCertStore::empty();
     roots
         .add(CertificateDer::from_pem_slice(proxy.ca_pem().as_bytes()).unwrap())
@@ -448,4 +454,53 @@ fn the_ca_is_made_once_and_its_key_is_private() {
         a.leaf(HOST, &rustls::crypto::aws_lc_rs::default_provider())
             .is_some()
     );
+}
+
+#[tokio::test]
+async fn a_lent_route_is_signed_whatever_the_box_sends() {
+    const GIT: &str = "git.example.test";
+    let mut lent = FakeLogin::new("git");
+    lent.routes = vec![Route::lent("*", GIT, "/*")];
+    let lent = Arc::new(lent);
+    let s = setup_with(vec![Arc::clone(&lent) as Arc<dyn ModelLogin>]).await;
+    let send = |method: &str, auth: Option<&str>| {
+        let mut b = Request::builder()
+            .method(method)
+            .uri("/o/r.git/git-receive-pack")
+            .header("host", GIT);
+        if let Some(a) = auth {
+            b = b.header("authorization", a);
+        }
+        b.body(Full::new(Bytes::new())).unwrap()
+    };
+    let status = async |req| {
+        let mut c = connect(&s.proxy, GIT).await.unwrap();
+        c.send_request(req).await.unwrap().status().as_u16()
+    };
+    assert_eq!(status(send("POST", None)).await, 200);
+    assert_eq!(status(send("PATCH", Some("token gho_mine"))).await, 200);
+    lent.missing.store(true, Ordering::Relaxed);
+    assert_eq!(status(send("GET", None)).await, 200, "goes as it is");
+    let seen = s.up.seen.lock().clone();
+    let auth: Vec<_> = seen
+        .iter()
+        .map(|(m, _, h)| (m.as_str(), h.get("authorization").cloned()))
+        .collect();
+    assert_eq!(
+        auth,
+        [
+            (
+                "POST",
+                Some(HeaderValue::from_static("Bearer real-token-1"))
+            ),
+            (
+                "PATCH",
+                Some(HeaderValue::from_static("Bearer real-token-1"))
+            ),
+            ("GET", None),
+        ]
+    );
+    // A box whose network leaves the host out is lent nothing there.
+    assert!(connect_lent(&s.proxy, GIT, false).await.is_err());
+    assert_eq!(s.up.seen.lock().len(), 3);
 }

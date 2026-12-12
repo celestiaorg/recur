@@ -2431,10 +2431,6 @@ fake_services! {
             Ok(Pr { state: "Merged".into(), group: "merged".into(), ..pr })
         }
 
-        async fn open_branch_pr(&self, project_id: &str, workspace: &Workspace, tip: &str, force: bool) -> Result<String> {
-            Ok(workspace.id.clone())
-        }
-
         async fn ready_pr(&self, pr_id: &str) -> Result<Pr> {
             PrsService::set_pr_draft(self, pr_id, false).await
         }

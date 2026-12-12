@@ -441,6 +441,68 @@ async fn a_phone_sees_a_messages_images_and_nothing_else() {
 }
 
 #[tokio::test]
+async fn a_phone_opens_a_workspaces_artifacts() {
+    use recur_domain::{Artifact, ArtifactKind};
+    use recur_services::api::{Asset, AssetError};
+    let art = |id: &str, kind, file: &str| Artifact {
+        id: id.into(),
+        workspace_id: "LOOP-2231".into(),
+        title: format!("{id} title"),
+        kind,
+        path: format!("workspaces/LOOP-2231/artifacts/{file}"),
+        ..Default::default()
+    };
+    let overrides = Overrides::default()
+        .list_artifacts(move |_, _| {
+            Ok(vec![
+                art("a1", ArtifactKind::Png, "a1.png"),
+                art("a2", ArtifactKind::Md, "a2.md"),
+                art("a3", ArtifactKind::Html, "a3.html"),
+                Artifact {
+                    path: "external-file?path=/etc/hosts".into(),
+                    ..art("a4", ArtifactKind::Json, "")
+                },
+                art("a5", ArtifactKind::Json, "../../LOOP-1/artifacts/x.txt"),
+            ])
+        })
+        .fetch_asset(|_, url| {
+            let body = match url.as_str() {
+                "/workspaces/LOOP-2231/artifacts/a1.png" => vec![1, 2, 3],
+                "/workspaces/LOOP-2231/artifacts/a2.md" => b"# Hi".to_vec(),
+                "/workspaces/LOOP-2231/artifacts/a3.html" => b"<script>x</script>".to_vec(),
+                _ => return Err(AssetError::not_found()),
+            };
+            Ok(Asset {
+                body,
+                ..Default::default()
+            })
+        });
+    let host = Host::start(Fake::fresh(overrides).services()).await;
+    let mut raw = phone(&host).await;
+    let f = raw
+        .call(1, "phone.workspace", json!({ "workspace_id": "LOOP-2231" }))
+        .await;
+    assert_eq!(
+        f["ok"]["artifacts"][1],
+        json!({ "id": "a2", "title": "a2 title", "kind": "md" })
+    );
+    let open = |id: &str| json!({ "workspace_id": "LOOP-2231", "id": id });
+    let f = raw.call(2, "phone.artifact", open("a1")).await;
+    assert_eq!(f["ok"]["image"], "data:image/png;base64,AQID");
+    let f = raw.call(3, "phone.artifact", open("a2")).await;
+    assert!(
+        f["ok"]["html"].as_str().unwrap().contains("<h1>Hi</h1>"),
+        "{f}"
+    );
+    let f = raw.call(4, "phone.artifact", open("a3")).await;
+    assert_eq!(f["ok"]["text"], "<script>x</script>");
+    for (n, id) in [(5, "../a1"), (6, "a4"), (7, "a5")] {
+        let f = raw.call(n, "phone.artifact", open(id)).await;
+        assert!(f["ok"].is_null(), "{f}");
+    }
+}
+
+#[tokio::test]
 async fn a_prompt_action_goes_where_the_desktop_sends_it() {
     let sent = Sent::default();
     let host = Host::start(Fake::fresh(recording(&sent)).services()).await;

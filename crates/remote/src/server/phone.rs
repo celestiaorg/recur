@@ -16,11 +16,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use recur_agent_tools::display::permission_tools::permission_tool_label;
 use recur_domain::{
-    Agent, CHAT_MODE_AGENT, CHAT_MODE_LOOP, ChatAttachment, ChatItem, Check, FeedItem, Finding,
-    Flags, Plan, Pr, PrSource, Project, SessionView, Settings, UPDATE_WORKSPACE_AUTOSTASH,
-    UPDATE_WORKSPACE_CONFLICT, UPDATE_WORKSPACE_NOOP, UpdateWorkspaceResult, Workspace,
-    WorkspaceBrief, WorkspaceChatTab, WorkspaceLandState, WorkspaceStart, effective_merge_method,
-    effective_update_base_method, normalize_chat_mode,
+    Agent, ArtifactKind, CHAT_MODE_AGENT, CHAT_MODE_LOOP, ChatAttachment, ChatItem, Check,
+    FeedItem, Finding, Flags, Plan, Pr, PrSource, Project, SessionView, Settings,
+    UPDATE_WORKSPACE_AUTOSTASH, UPDATE_WORKSPACE_CONFLICT, UPDATE_WORKSPACE_NOOP,
+    UpdateWorkspaceResult, Workspace, WorkspaceBrief, WorkspaceChatTab, WorkspaceLandState,
+    WorkspaceStart, effective_merge_method, effective_update_base_method, normalize_chat_mode,
 };
 use recur_engine::view::loop_cockpit::{is_phase_kickoff_fact, specialist_name};
 use recur_engine::view::loops::{default_loop_id, default_policy_id};
@@ -52,6 +52,7 @@ use crate::push::Subscription;
 
 /// Every `phone.*` method.
 pub const METHODS: &[&str] = &[
+    ARTIFACT,
     "phone.cancel_move",
     "phone.changes",
     "phone.chat",
@@ -85,11 +86,16 @@ pub const METHODS: &[&str] = &[
 pub(super) const MARKDOWN: &str = "phone.markdown";
 /// Not remembered either: images would crowd out the results that must be.
 pub(super) const IMAGE: &str = "phone.image";
+/// Not remembered, for the same reason.
+pub(super) const ARTIFACT: &str = "phone.artifact";
 
 /// The modes a phone may choose.
 const MODES: [&str; 4] = ["agent", "ask", "plan", "review"];
 const MAX_ROWS: usize = 200;
 const MAX_FINDINGS: usize = 50;
+const MAX_ARTIFACTS: usize = 50;
+/// Base64 keeps an image under the 16 MiB frame.
+const MAX_ARTIFACT: usize = 8 << 20;
 const MAX_HITS: usize = 25;
 const MAX_PIC: usize = 32 * 1024;
 const MAX_THINKING: usize = 8 * 1024;
@@ -179,6 +185,7 @@ pub(super) async fn run(hub: &Hub, device: &str, method: &str, mut args: Args) -
         "phone.sandbox" => sandbox(s, &args).await,
         "phone.send" => send(s, &mut args).await,
         IMAGE => image(s, args.str("workspace_id"), args.str("file")).await,
+        ARTIFACT => artifact(s, args.str("workspace_id"), args.str("id")).await,
         "phone.create" => create(s, &mut args).await,
         "phone.prs" => prs(s).await,
         "phone.pr" => pr(s, args.str("id")).await,
@@ -718,12 +725,13 @@ fn online(s: &Services, key: &str) -> bool {
 }
 
 async fn workspace(s: &Services, id: &str) -> Result<Value> {
-    let (w, tabs, agents, prs, findings) = tokio::try_join!(
+    let (w, tabs, agents, prs, findings, artifacts) = tokio::try_join!(
         s.workspaces.get_workspace(id),
         s.workspaces.list_workspace_chats(id),
         s.agents.list_loop_agents(id),
         s.prs.list_prs(),
         s.observatory.list_findings(id),
+        s.artifacts.list_artifacts(id),
     )?;
     let away = match s.machines.place(id).filter(|key| !online(s, key)) {
         // Read from its newest save.
@@ -739,6 +747,11 @@ async fn workspace(s: &Services, id: &str) -> Result<Value> {
             .filter(|f| f.status == "open")
             .take(MAX_FINDINGS)
             .map(finding_json)
+            .collect();
+        out["artifacts"] = artifacts
+            .iter()
+            .take(MAX_ARTIFACTS)
+            .map(|a| json!({ "id": a.id, "title": a.title, "kind": a.kind }))
             .collect();
         out
     })
@@ -1424,14 +1437,15 @@ async fn route(
     Ok(Some((target, p.mode.clone(), opened)))
 }
 
+/// The asset fetch percent-decodes and splits on `?`, so only plain names make a URL.
+fn plain(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('.')
+        && s.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c))
+}
+
 /// An image a user message carries, as a `data:` URL.
 async fn image(s: &Services, ws: &str, file: &str) -> Result<Value> {
-    // The asset fetch percent-decodes and splits on `?`, so only plain names make the URL.
-    let plain = |s: &str| {
-        !s.is_empty()
-            && !s.starts_with('.')
-            && s.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c))
-    };
     if !plain(ws) || !plain(file) {
         return Err(bad("no such image"));
     }
@@ -1448,6 +1462,51 @@ async fn image(s: &Services, ws: &str, file: &str) -> Result<Value> {
         a.content_type,
         STANDARD.encode(&a.body)
     )))
+}
+
+/// An artifact the way a phone can show it: an image, rendered Markdown, or text. Its path is
+/// the host's, never the phone's.
+async fn artifact(s: &Services, ws: &str, id: &str) -> Result<Value> {
+    let list = s.artifacts.list_artifacts(ws).await?;
+    let a = list
+        .iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| bad("no such artifact"))?;
+    // The stored path comes from the owning machine's disk: only this workspace's artifacts.
+    let file = a
+        .path
+        .trim_start_matches('/')
+        .strip_prefix(&format!("workspaces/{ws}/artifacts/"))
+        .filter(|f| plain(ws) && plain(f))
+        .ok_or_else(|| bad("no such artifact"))?;
+    let body = s
+        .assets
+        .fetch_asset(&format!("/workspaces/{ws}/artifacts/{file}"))
+        .await
+        .map_err(|e| CallError::new(ErrorCode::Service, e.message))?
+        .body;
+    if body.len() > MAX_ARTIFACT {
+        return Err(CallError::new(
+            ErrorCode::Service,
+            "this artifact is too large for a phone",
+        ));
+    }
+    // simplify: HTML, Mermaid, CSV and JSON show as their text; the page frames nothing.
+    let mime = match a.kind {
+        ArtifactKind::Png => "image/png",
+        ArtifactKind::Jpeg => "image/jpeg",
+        ArtifactKind::Svg => "image/svg+xml",
+        _ => "",
+    };
+    if !mime.is_empty() {
+        let url = format!("data:{mime};base64,{}", STANDARD.encode(&body));
+        return Ok(json!({ "image": url }));
+    }
+    let text = String::from_utf8_lossy(&body).into_owned();
+    if a.kind == ArtifactKind::Md {
+        return Ok(json!({ "html": render(vec![text]).await.pop() }));
+    }
+    Ok(json!({ "text": text }))
 }
 
 async fn send(s: &Services, args: &mut Args) -> Result<Value> {

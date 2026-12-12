@@ -1009,7 +1009,21 @@ class Chat {
         }, icon("x")))),
       !this.closed && h("button", { onclick: () => box.close().then(() => this.newChat()) }, icon("plus"), h("span", null, "New chat"))),
       info.plan && [h("h3", null, "Plan"), info.plan.summary && h("p.plan-sum", null, info.plan.summary), planSteps(info.plan.steps)],
-      info.findings?.length > 0 && [h("h3", null, plural(info.findings.length, "finding")), findings(info.findings)]), git);
+      info.findings?.length > 0 && [h("h3", null, plural(info.findings.length, "finding")), findings(info.findings)],
+      info.artifacts?.length > 0 && [h("h3", null, "Artifacts"), h("div.menu", null, info.artifacts.map((a) =>
+        h("button", { onclick: () => box.close().then(() => this.artifact(a)) }, icon("file"), h("span", null, a.title || a.id))))]), git);
+  }
+
+  async artifact(a) {
+    const title = a.title || a.id;
+    try {
+      const got = await app.call("phone.artifact", { workspace_id: this.ws, id: a.id });
+      const body = got.image ? h("img.whole", { src: got.image, alt: title })
+        : got.html != null ? html(h("div.md"), got.html) : pre(got.text, "Copy");
+      nav.sheet({ title, body, full: true });
+    } catch (e) {
+      toast(e.message, true);
+    }
   }
 
   async git(action, label) {

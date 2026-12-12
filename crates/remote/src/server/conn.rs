@@ -812,7 +812,7 @@ fn call(hub: &Arc<Hub>, conn: &Arc<Conn>, ops: &mpsc::Sender<Op>, op: Op) {
         });
         return;
     }
-    if op.method == phone::IMAGE {
+    if op.method == phone::IMAGE || op.method == phone::ARTIFACT {
         let (hub, conn) = (Arc::clone(hub), Arc::clone(conn));
         tokio::spawn(async move {
             let Ok(_slot) = Arc::clone(&conn.imaging).acquire_owned().await else {

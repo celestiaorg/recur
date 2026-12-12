@@ -7,6 +7,33 @@ description: What changed in each Recur release
 
 Notable changes in each Recur release. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Downloads for every version are on [GitHub releases](https://github.com/celestiaorg/recur/releases).
 
+## [0.9.2](https://github.com/celestiaorg/recur/releases/tag/v0.9.2) - 2026-12-12
+
+### Added
+
+- Select text in a chat transcript and press ⌘L (Ctrl+L on Linux), or click the "Add to chat" hint beside the highlighted text, to add a compact quote chip to the draft. Hover a quote chip to read the quote. The agent receives the full quote when you send.
+- The phone can start Autopilot: pick Autopilot in a chat's mode menu, then the workflow and policy it runs.
+- The phone's `/` menu lists workflow commands such as `/review-and-fix` and `/to-a-pr`, and starts them in an Autopilot chat. Each command in the menu shows whether it is a workflow, a prompt or a skill, and the arguments it takes, as on the desktop.
+- The phone's workspace sheet lists the workspace's artifacts. Images and SVGs open as pictures, Markdown renders, and other artifacts show as text.
+- The phone can attach images when it creates a workspace, as it can to a chat message.
+
+### Changed
+
+- On the phone, the composer's mode, model, effort and Simplify choices sit behind one chip that opens a sheet, so they no longer crowd the message row.
+- In the phone's `/` menu, picking an action that takes no arguments, or a suggestion that fills its arguments, runs it right away, as on the desktop.
+- Prompt actions and skills in the phone's message box show as chips, as in the desktop composer.
+- A prompt action sent from the phone that runs in another chat opens that chat as soon as it starts, as on the desktop, instead of showing in the chat it was typed in until it finished.
+
+### Fixed
+
+- Sandboxes whose network allows GitHub can do everything with GitHub that a machine can: Open PR opens a GitHub pull request when the project opts in, and Push, Merge, Fix checks, Address review and an agent's own `gh` and `git push` work. Recur signs those requests with your `gh` login from outside the sandbox, so no GitHub token is stored in it. Repositories cloned over SSH work too.
+- Commits in a sandbox no longer fail for lack of a name and email: they use the ones git has on the machine that runs the sandbox, and are signed with your GPG or SSH key when you sign commits there. The key never goes into the sandbox.
+- Sandbox images include `python3`, so Review, Fix checks and the other Chat prompts run in a sandbox.
+- Deleting a running sandbox no longer sometimes puts it to sleep instead, when you click Delete just as it goes idle.
+- Steering an agent while a tool runs no longer hides that tool: the running step stays visible above your message until the agent picks it up.
+- A plan an agent has already started working on no longer shows as "Plan ready for approval" in the Inbox, the workspace overview or on the phone.
+- The phone's New workspace sheet no longer leaves a gap below the composer while the keyboard is open.
+
 ## [0.9.1](https://github.com/celestiaorg/recur/releases/tag/v0.9.1) - 2026-12-10
 
 ### Added

@@ -25,16 +25,18 @@ pub const MODEL_CA: &str = ".recur-model-ca.pem";
 
 /// `~/.recur-env`, read before the host starts: what its agents are told, and how they reach
 /// their models (both proxies to [`MODEL_PORT`], what they were before as `RECUR_GATE`; the
-/// host's own requests too). Codex takes `HTTP_PROXY` for its WebSocket. Loopback (MCP, the
-/// Cursor bridge) is never proxied.
+/// host's own requests too, and GitHub's for `gh` and `git`, whose SSH remotes go over HTTPS since
+/// no key is in the box). Codex takes `HTTP_PROXY` for its WebSocket. Loopback (MCP, the Cursor
+/// bridge) is never proxied.
 pub const BOX_ENV: &str = r#"export RECUR_SANDBOX=1 DISABLE_AUTOUPDATER=1 OPENCODE_DISABLE_AUTOUPDATE=1
 export RECUR_GATE="${HTTPS_PROXY:-}"
 export HTTPS_PROXY=http://127.0.0.1:7392 https_proxy=http://127.0.0.1:7392
 export HTTP_PROXY=http://127.0.0.1:7392 http_proxy=http://127.0.0.1:7392
 export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
-export NODE_EXTRA_CA_CERTS="$HOME/.recur-model-ca.pem"
+export NODE_EXTRA_CA_CERTS="$HOME/.recur-model-ca.pem" PATH="$HOME/.recur-bin:$PATH"
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_0=git@github.com: GIT_CONFIG_KEY_1=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_1=ssh://git@github.com/
 for c in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
-  [ -f "$c" ] && cat "$c" "$NODE_EXTRA_CA_CERTS" > "$HOME/.recur-certs.pem" 2>/dev/null     && export SSL_CERT_FILE="$HOME/.recur-certs.pem" && break
+  [ -f "$c" ] && cat "$c" "$NODE_EXTRA_CA_CERTS" > "$HOME/.recur-certs.pem" 2>/dev/null     && export SSL_CERT_FILE="$HOME/.recur-certs.pem" GIT_SSL_CAINFO="$HOME/.recur-certs.pem" && break
 done
 [ -e "$HOME/.claude.json" ] || printf '{"hasCompletedOnboarding":true,"autoUpdates":false}' > "$HOME/.claude.json"
 "#;
@@ -275,15 +277,19 @@ ls /usr/lib/*/libjavascriptcoregtk-6.0.so.1 >/dev/null 2>&1 || need="$need libja
 # Nobody in a box is root later: what toolchains need to compile and link is put in now.
 build=
 command -v cc >/dev/null 2>&1 || build=1
-[ -z "$need$build" ] && exit 0
+# Shipped bundle prompts (Chat's review, fix checks) run python3 in the box.
+py=
+command -v python3 >/dev/null 2>&1 || py=python3
+[ -z "$need$build$py" ] && exit 0
 if command -v apt-get >/dev/null 2>&1; then
   [ -n "$build" ] && need="$need build-essential pkg-config libssl-dev"
+  need="$need $py"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends $need >/dev/null
 elif [ -n "$need" ]; then
   echo "missing:$need, and this image has no apt"; exit 1
 elif command -v dnf >/dev/null 2>&1; then
-  dnf install -y -q gcc gcc-c++ make pkgconf-pkg-config openssl-devel >/dev/null 2>&1 || true
+  dnf install -y -q gcc gcc-c++ make pkgconf-pkg-config openssl-devel $py >/dev/null 2>&1 || true
 fi
 "#;
 

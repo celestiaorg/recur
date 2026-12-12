@@ -1096,7 +1096,14 @@ fn a_prepared_project_has_no_secret_and_is_used() {
         let b = boxes.values().next().unwrap();
         let env = String::from_utf8(b.files[".recur-env"].clone()).unwrap();
         assert!(env.contains("RECUR_SANDBOX=1") && !env.contains("sk-ant-secret"));
-        assert!(!env.contains("GH_TOKEN") && !b.files.contains_key(".gitconfig"));
+        assert!(!env.contains("GH_TOKEN"));
+        // Its git commits and signs as the Manager's, and holds no credential.
+        let git = String::from_utf8_lossy(&b.files[".gitconfig"]).to_lowercase();
+        assert!(
+            !git.contains("credential") && !git.contains("token"),
+            "{git}"
+        );
+        assert!(b.files.contains_key(".recur-bin/recur-sign-ssh"));
         let Access::Only(d) = &b.network.access else {
             panic!("open")
         };
@@ -1110,10 +1117,10 @@ fn a_prepared_project_has_no_secret_and_is_used() {
     assert!(w.settings().prepared.is_empty());
 }
 
-/// A box holds no GitHub credentials: the Manager takes its branch out and opens its pull request
-/// from its own copy of the project, and the row is the Manager's. Landing without one is refused.
+/// A box reaches GitHub through the Manager's proxy, so its own engine opens its pull request, as
+/// the project here says: its copy is told to open GitHub ones. The Manager opens none.
 #[test]
-fn a_sandbox_pull_request_is_opened_by_the_manager() {
+fn a_sandbox_opens_its_own_pull_request() {
     let w = World::new();
     let project = w.project();
     let store = w.m.store();
@@ -1127,33 +1134,51 @@ fn a_sandbox_pull_request_is_opened_by_the_manager() {
     let id = w.start("do the work");
     w.safe(&id);
     w.did("do the work");
-    let tip = w.cloud.with(|n| {
+    w.cloud.with(|n| {
+        let all = n.store().projects().unwrap_or_default();
+        assert!(all.iter().all(|p| p.pr_on_github), "carried in: {all:?}");
         let tree = std::path::PathBuf::from(n.row(&id).unwrap().worktree_path);
         std::fs::write(tree.join("feature.txt"), "made in the box\n").unwrap();
         git(&tree, &["add", "-A"]);
         git(&tree, &["commit", "-qm", "Made in the box"]);
-        git(&tree, &["rev-parse", "HEAD"])
     });
-    let trees = || git(&w.m.repo, &["worktree", "list", "--porcelain"]);
-    let before = trees();
     let id2 = id.clone();
     let pr = w.call(move |s| async move { s.workspaces.open_workspace_pr(&id2, false).await });
-    let row = store.pr(&pr.unwrap()).expect("the Manager's row");
-    assert_eq!((&*row.workspace_id, &*row.project_id), (&*id, &*project));
-    let commits = row.commits.unwrap_or_default();
+    let pr = pr.unwrap();
     assert!(
-        commits.iter().any(|c| c.message == "Made in the box"),
-        "{commits:?}"
+        store.open_pr_by_workspace(&id).is_none(),
+        "the Manager has none"
     );
-    // Its commit is in the Manager's copy, on no branch, and nothing is checked out.
-    assert_eq!(git(&w.m.repo, &["cat-file", "-t", &tip]), "commit");
-    assert_eq!(git(&w.m.repo, &["branch", "--contains", &tip]), "");
-    assert_eq!(trees(), before);
-    w.cloud
-        .with(|n| assert!(n.store().prs().is_empty(), "the box has none"));
-    let id2 = id.clone();
-    let merged = w.call(move |s| async move { s.workspaces.merge_workspace(&id2, "").await });
-    assert!(merged.unwrap_err().message.contains("pull request"));
+    w.cloud.with(|n| {
+        let row = n.store().open_pr_by_workspace(&id).expect("the box's row");
+        assert!(pr.ends_with(&row.id), "{pr} {}", row.id);
+    });
+}
+
+/// Merging where the base has no remote would land only in the box, so it is refused.
+#[test]
+fn a_sandbox_without_a_remote_does_not_merge() {
+    let w = World::new();
+    let id = w.start("do the work");
+    w.safe(&id);
+    w.did("do the work");
+    w.cloud.with(|n| {
+        let tree = std::path::PathBuf::from(n.row(&id).unwrap().worktree_path);
+        std::fs::write(tree.join("feature.txt"), "made in the box\n").unwrap();
+        git(&tree, &["add", "-A"]);
+        git(&tree, &["commit", "-qm", "Made in the box"]);
+        git(&tree, &["remote", "remove", "origin"]);
+    });
+    let merged = loop {
+        let id2 = id.clone();
+        match w.call(move |s| async move { s.workspaces.merge_workspace(&id2, "").await }) {
+            Err(e) if recur_domain::Refusal::is(&e.message) => {
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            r => break r,
+        }
+    };
+    assert!(merged.unwrap_err().message.contains("no remote"));
 }
 
 /// A box has no access to the remote: Update with base and Pull get what the Manager fetched, by

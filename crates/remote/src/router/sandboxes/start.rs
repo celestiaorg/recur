@@ -2,8 +2,9 @@
 
 use super::life::{Stepped, Stop, box_name, ms_of};
 use super::*;
+use crate::git_signing;
 
-use recur_domain::{REDACTED, Settings};
+use recur_domain::{Project, REDACTED, Settings};
 use recur_runners::driver::{Access, DEFAULT_DOMAINS, File, Network, Size, Source, Spec, retrying};
 use recur_runners::provision::{self, Identity};
 use recur_services::api::{MoveStep, SandboxStart};
@@ -456,7 +457,7 @@ impl Router {
             mode: 0o600,
         };
         let mut files = vec![file(".recur-env", provision::BOX_ENV.to_owned())];
-        files.extend(self.stand_ins().await);
+        files.extend(self.stand_ins(rec).await);
         let mut vars = Vec::new();
         if caps.stops_when_done {
             let idle = (p.idle_min * self.boxes.pace().minute / 1000).max(5);
@@ -480,9 +481,30 @@ impl Router {
     }
 
     /// What its native CLIs sign in with: stand-ins of this machine's logins, which have no
-    /// secret in them, and the certificate of the model proxy that swaps them.
-    async fn stand_ins(&self) -> Vec<File> {
-        let mut files = Vec::new();
+    /// secret in them, and the certificate of the model proxy that swaps them; and git's name,
+    /// email and signers, which sign here.
+    async fn stand_ins(&self, rec: &Record) -> Vec<File> {
+        let file = |path: String, content: &str, mode| File {
+            path,
+            content: content.as_bytes().to_vec(),
+            mode,
+        };
+        let lend = lends_github(&rec.profile);
+        let repo = self.local_checkout(&rec.project).await;
+        let config = git_signing::box_gitconfig(repo.as_deref()).await;
+        let mut files = vec![
+            file(".gitconfig".into(), &config, 0o644),
+            file(
+                format!(".recur-bin/{}", git_signing::SSH_SIGNER_NAME),
+                git_signing::SSH_SIGNER,
+                0o755,
+            ),
+            file(
+                format!(".recur-bin/{}", git_signing::GPG_SIGNER_NAME),
+                git_signing::GPG_SIGNER,
+                0o755,
+            ),
+        ];
         if let Some(p) = self.boxes.model.get() {
             files.push(File {
                 path: provision::MODEL_CA.into(),
@@ -490,7 +512,7 @@ impl Router {
                 mode: 0o644,
             });
         }
-        let logins = self.boxes.agents.get().map(|e| e.model_logins());
+        let logins = self.boxes.agents.get().map(|e| proxy_logins(e, lend));
         for l in logins.unwrap_or_default() {
             match l.stand_ins().await {
                 Ok(s) => files.extend(s.into_iter().map(|s| File {
@@ -504,12 +526,20 @@ impl Router {
         files
     }
 
+    /// This machine's checkout of a project, when it has one.
+    async fn local_checkout(&self, project: &str) -> Option<String> {
+        let places = self.project_places(project);
+        let (_, here) = places.into_iter().find(|(p, _)| p.is_none())?;
+        let p = self.local.projects.get_project(&here).await.ok()?;
+        Some(p.repo_path).filter(|r| !r.is_empty())
+    }
+
     /// What its host is told: models as here, and whether agents ask. Its agents are signed in
     /// with stand-ins of this machine's logins, as of now: files in its home, and settings that
     /// name this machine's compatible endpoints with stand-ins for their keys.
     async fn set_box_up(&self, rec: &Record) -> Stepped<()> {
         self.boxes.say(&rec.workspace, "Setting up");
-        let files = self.stand_ins().await;
+        let files = self.stand_ins(rec).await;
         if !files.is_empty() {
             let (d, provider) = self.driver_of(&rec.provider)?;
             Self::sorted(retrying(|| d.put(&rec.name, &files)).await, &provider)?;
@@ -524,13 +554,47 @@ impl Router {
             p.api_key.clear();
             p.extra_headers.clear();
         }
-        let logins = self.boxes.agents.get().map(|e| e.model_logins());
+        let lend = lends_github(&rec.profile);
+        let logins = self.boxes.agents.get().map(|e| proxy_logins(e, lend));
         for l in logins.unwrap_or_default() {
             l.sign_in(&mut set);
         }
         debug_assert!(set.linear_api_key.is_empty() || set.linear_api_key == REDACTED);
         s.settings.set_settings(&set).await?;
+        self.carry_project(rec).await;
         Ok(())
+    }
+
+    /// Its copy of the project opens and lands pull requests as the project here says, once it
+    /// has one. Best effort: a box wakes without its project's home.
+    async fn carry_project(&self, rec: &Record) {
+        let key = rec.key();
+        let places = self.project_places(&rec.project);
+        let Some((_, there_id)) = places
+            .into_iter()
+            .find(|(p, _)| p.as_deref() == Some(&*key))
+        else {
+            return;
+        };
+        let carried: Result<()> = async {
+            let mine = self.services_for(&rec.project)?;
+            let mine = mine.projects.get_project(&rec.project).await?;
+            let there = self.of(&key)?;
+            let mut theirs = there.projects.get_project(&there_id).await?;
+            let before = theirs.clone();
+            carry_project(&mine, &mut theirs);
+            if theirs != before {
+                there.projects.update_project_run_config(&theirs).await?;
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(e) = carried {
+            tracing::info!(
+                "sandbox {}: project settings not carried: {e}",
+                rec.workspace
+            );
+        }
     }
 
     /// The project, the code and the first message, or the workspace itself.
@@ -538,13 +602,16 @@ impl Router {
         let id = rec.workspace.as_str();
         let key = rec.key();
         if rec.moving_in {
-            return self.move_into(rec).await;
+            self.move_into(rec).await?;
+            self.carry_project(rec).await;
+            return Ok(());
         }
         let Some(start) = rec.start.clone() else {
             return Ok(());
         };
         self.boxes.say(id, "Setting up project");
         let project = self.ensure_project(&key, &rec.project).await?;
+        self.carry_project(rec).await;
         self.fault("sbx:project").await;
         let base = match start.base_branch.trim() {
             "" => {
@@ -821,6 +888,15 @@ pub(in crate::router) fn carry_settings(from: &Settings, to: &mut Settings) {
         branch_prefix_mode,
         branch_prefix_custom,
     );
+}
+
+/// What of a project says how its pull requests open and land.
+fn carry_project(from: &Project, to: &mut Project) {
+    to.pr_on_github = from.pr_on_github;
+    to.merge_method = from.merge_method.clone();
+    to.update_base_method = from.update_base_method.clone();
+    to.squash_commit_message = from.squash_commit_message.clone();
+    to.merge_commit_message = from.merge_commit_message.clone();
 }
 
 fn start_title(s: &WorkspaceStart) -> String {

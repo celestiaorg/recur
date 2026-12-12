@@ -57,18 +57,6 @@ pub trait PrsService: Send + Sync {
     /// ("merge"/"squash"/"rebase"); empty = resolve from project/settings prefs.
     async fn merge_pr(&self, pr_id: &str, method: &str) -> Result<Pr>;
 
-    /// [`crate::api::WorkspacesService::open_workspace_pr`] for a workspace of a machine that
-    /// holds no forge credentials (a sandbox), from this machine's copy of the project:
-    /// `tip`, the commit of its branch, is here already ([`crate::api::ProjectsService::put_branch`]
-    /// with no branch). The row is this machine's, for that workspace.
-    async fn open_branch_pr(
-        &self,
-        project_id: &str,
-        workspace: &Workspace,
-        tip: &str,
-        force: bool,
-    ) -> Result<String>;
-
     /// ReadyPR marks a GitHub draft PR ready for review (`gh pr ready`).
     async fn ready_pr(&self, pr_id: &str) -> Result<Pr>;
 

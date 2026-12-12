@@ -85,7 +85,6 @@ workspaces.workspace_discard_risk.id workspace
 workspaces.workspace_land_state.id workspace
 workspaces.start_workspace.return workspace
 workspaces.open_workspace_pr.return pr
-prs.open_branch_pr.return pr
 LspExit.id id
 LspMessage.id id
 PermissionResolved.id id

@@ -34,18 +34,6 @@ pub const ARTIFACTS_BESIDE_REVIEW_APPEND_PROMPT: &str = "You may create standalo
 /// stalls models that think it applies to them.
 pub const AGENT_APPEND_PROMPT: &str = "This chat is in AGENT mode: you can read and edit. Do not ask the user to switch to Agent: you already have edit tools. Proceed with the task. Subagents in Recur are child workspaces: call mcp__recur__create_workspace (one child per task, an isolated worktree off this branch). A child starts without this chat's context and costs a full agent run, so use one when it pays for that: independent tasks that can run in parallel, or work that would flood this chat's context. Do the work here when it depends on what this chat already knows, when steps build on each other, or when it is a question or a small change. Your turn does not wait for it: when the child finishes you get a new turn with its report, then read_child, merge_child (land its commits here), or archive_child (close it). mcp__recur__message_child (workspace_id + message) redirects a running child, or gives a finished (unmerged) child a new turn instead of replacing it. Native subagent, Task, or worktree tools are unavailable in Recur: do not look for them. Long-running processes (dev servers, watchers, long builds or test runs): start them with mcp__recur__run_background, never by backgrounding a shell command, which ends with your turn.";
 
-/// For an agent in a sandbox, which holds no forge credentials (`docs/places.md`, Sandboxes).
-pub const SANDBOX_APPEND_PROMPT: &str = "This workspace runs in a sandbox that holds no credentials to push: git push, gh and open_pr fail here. Commit your work and tell the user it is ready: Recur pushes and opens the pull request from outside the sandbox when they choose Open PR.";
-
-/// [`SANDBOX_APPEND_PROMPT`] on a sandbox's host, which `RECUR_SANDBOX` says.
-pub fn sandbox_append_prompt() -> &'static str {
-    static IN_A_BOX: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    match IN_A_BOX.get_or_init(|| std::env::var_os("RECUR_SANDBOX").is_some()) {
-        true => SANDBOX_APPEND_PROMPT,
-        false => "",
-    }
-}
-
 /// Agent identity for a create_workspace child.
 pub const AGENT_CHILD_APPEND_PROMPT: &str = "This chat is in AGENT mode: you can read and edit. Do not ask the user to switch to Agent: you already have edit tools. Proceed with the task. You are a child workspace: execute the assigned task here. Native subagent, Task, or worktree tools are unavailable in Recur: do not look for them. Long-running processes (dev servers, watchers, long builds or test runs): start them with mcp__recur__run_background, never by backgrounding a shell command, which ends with your turn.";
 

@@ -16,7 +16,7 @@ ARG AGY_X64_SHA512=b14aeb6be86ba4111ed327e18c6b7b624bb17d34dbf9d72b9e3abb77af7ca
 # Nobody in a box is root, so what a toolchain needs to link is here already (rustup, node-gyp,
 # cgo and Python wheels install to the home but call the system's cc).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl gh git nftables openssh-client procps ripgrep tzdata libjavascriptcoregtk-6.0-1 \
+    ca-certificates curl gh git nftables openssh-client procps python3 ripgrep tzdata libjavascriptcoregtk-6.0-1 \
     build-essential pkg-config libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 RUN npm install -g --no-fund --no-audit \

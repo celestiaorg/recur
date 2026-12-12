@@ -32,8 +32,14 @@ use ca::Ca;
 /// The largest request a CLI sends a model (images and PDF pages included).
 const MAX_BODY: usize = 64 << 20;
 
+/// GitHub's own limit on a push and on a release asset.
+// simplify: a lent request is held in memory whole so a stale login can be retried; streaming
+// it would drop that retry and the buffer.
+const MAX_LENT_BODY: usize = 2 << 30;
+
 type Body = UnsyncBoxBody<Bytes, std::io::Error>;
-type Logins = Arc<dyn Fn() -> Vec<Arc<dyn ModelLogin>> + Send + Sync>;
+/// This machine's logins, with those it lends (GitHub's) when asked with `true`.
+type Logins = Arc<dyn Fn(bool) -> Vec<Arc<dyn ModelLogin>> + Send + Sync>;
 
 pub(crate) struct ModelProxy {
     ca: Ca,
@@ -73,12 +79,13 @@ impl ModelProxy {
         &self.ca.pem
     }
 
-    /// Serves one connection of a box's CLI until it ends.
-    pub async fn serve<S>(self: &Arc<Self>, io: S)
+    /// Serves one connection of a box's CLI until it ends, signing with the logins this machine
+    /// lends only when `lend`.
+    pub async fn serve<S>(self: &Arc<Self>, io: S, lend: bool)
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let logins = Arc::new((self.logins)());
+        let logins = Arc::new((self.logins)(lend));
         let hosts = logins
             .iter()
             .flat_map(|l| l.routes())
@@ -152,6 +159,20 @@ impl ModelProxy {
         if named.map(|n| n.strip_suffix(":443").unwrap_or(n)) != Some(host) {
             return refuse("another host");
         }
+        if let Some((login, route)) = routed.iter().find(|(_, r)| r.via == Via::Served) {
+            let body = match Limited::new(req.into_body(), MAX_BODY).collect().await {
+                Ok(b) => b.to_bytes(),
+                Err(_) => return error(StatusCode::PAYLOAD_TOO_LARGE, "The request is too large."),
+            };
+            tracing::info!("model proxy: {method} {host}{path}: served");
+            return match login.serve(route, &body).await {
+                Ok(out) => {
+                    let body = Full::new(Bytes::from(out)).map_err(|e| match e {});
+                    Response::new(UnsyncBoxBody::new(body))
+                }
+                Err(e) => error(StatusCode::FORBIDDEN, &e),
+            };
+        }
         let bearer = req.headers().get(header::AUTHORIZATION);
         let bearer = bearer.and_then(|v| v.to_str().ok());
         let bearer = bearer
@@ -167,11 +188,15 @@ impl ModelProxy {
                 break;
             }
             match l.credential(r, false).await {
-                Ok(c) if !bearer.is_empty() && c.stand_in == bearer => {
+                Ok(c) if r.via == Via::Lent || (!bearer.is_empty() && c.stand_in == bearer) => {
                     signer = Some((*l, r.clone(), Some(c)));
                     break;
                 }
                 Ok(_) => {}
+                Err(_) if r.via == Via::Lent => {
+                    signer = Some((*l, r.clone(), None));
+                    break;
+                }
                 Err(e) => unread = unread.or(Some((l.provider().to_owned(), e))),
             }
         }
@@ -187,7 +212,11 @@ impl ModelProxy {
         let upgrade = req.headers().contains_key(header::UPGRADE);
         let theirs = upgrade.then(|| hyper::upgrade::on(&mut req));
         let (parts, body) = req.into_parts();
-        let body = match Limited::new(body, MAX_BODY).collect().await {
+        let cap = match route.via {
+            Via::Lent => MAX_LENT_BODY,
+            _ => MAX_BODY,
+        };
+        let body = match Limited::new(body, cap).collect().await {
             Ok(b) => b.to_bytes(),
             Err(_) => return error(StatusCode::PAYLOAD_TOO_LARGE, "The request is too large."),
         };
@@ -208,7 +237,7 @@ impl ModelProxy {
                 Ok(r)
                     if r.status() == StatusCode::UNAUTHORIZED
                         && !refreshed
-                        && route.via == Via::Signed =>
+                        && matches!(route.via, Via::Signed | Via::Lent) =>
                 {
                     refreshed = true;
                     match login.credential(&route, true).await {

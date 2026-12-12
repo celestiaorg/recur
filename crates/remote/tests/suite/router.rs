@@ -196,7 +196,6 @@ fn route(method: &str, machine: &str) -> Where {
             | "terminal.detach_terminal"
             | "workspaces.fetch_working_copy_upstream"
             | "workspaces.merge_workspace"
-            | "workspaces.open_workspace_pr"
             | "workspaces.pull_workspace_pr"
             | "workspaces.update_workspace_with_base"
     );

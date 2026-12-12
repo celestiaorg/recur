@@ -15,7 +15,7 @@ done
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends ca-certificates curl gh git openssh-client procps \
-  ripgrep tzdata libjavascriptcoregtk-6.0-1 nodejs npm build-essential pkg-config libssl-dev >/dev/null
+  python3 ripgrep tzdata libjavascriptcoregtk-6.0-1 nodejs npm build-essential pkg-config libssl-dev >/dev/null
 npm install -g --no-fund --no-audit --loglevel=error \
   @anthropic-ai/claude-code@$CLAUDE_CODE @openai/codex@$CODEX opencode-ai@$OPENCODE
 npm cache clean --force 2>/dev/null

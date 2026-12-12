@@ -46,6 +46,7 @@ use super::moves::{movable_id, write_durable};
 use super::remote::Remote;
 use crate::client::{Target, Waker};
 use crate::devices::{now_ms, random_hex};
+use crate::github_login::{lends_github, proxy_logins};
 use crate::model_proxy::ModelProxy;
 use crate::protocol::{Args, CallError, ErrorCode, line};
 
@@ -516,6 +517,12 @@ impl Boxes {
             .map(|j| j.record.clone())
     }
 
+    /// Whether the box of machine `key` is lent this machine's GitHub login.
+    pub(super) fn lends_github(&self, key: &str) -> bool {
+        self.of_machine(key)
+            .is_some_and(|r| lends_github(&r.profile))
+    }
+
     fn of_machine(&self, key: &str) -> Option<Record> {
         let jobs = self.jobs.lock();
         let found = jobs.values().find(|j| j.record.key() == key);
@@ -882,7 +889,10 @@ impl Router {
     /// (`docs/places.md`, Sandboxes).
     pub fn run_sandbox_agents(&self, engine: Arc<recur_engine::Engine>) {
         let e = Arc::clone(&engine);
-        match ModelProxy::open(&self.opts.data_dir, Arc::new(move || e.model_logins())) {
+        match ModelProxy::open(
+            &self.opts.data_dir,
+            Arc::new(move |lend| proxy_logins(&e, lend)),
+        ) {
             Ok(p) => {
                 let _ = self.boxes.model.set(p);
             }

@@ -440,7 +440,7 @@ impl Engine {
             l.run_started = true;
             l.group = Group::Active;
             if l.is_main {
-                l.replace_goal(goal, "");
+                l.replace_goal(&crate::view::composer::expand_quotes(goal), "");
             } else if is_unnamed_workspace(l) {
                 let t = provisional_workspace_title(goal);
                 let t = if t.is_empty() { goal.to_owned() } else { t };
@@ -548,7 +548,11 @@ impl Engine {
                     return Err(ERR_LOOP_OWNER_GONE.into());
                 }
             } else {
-                self.ensure_maestro_agent_with_status(&rec.id, rec.goal_label(), "idle");
+                self.ensure_maestro_agent_with_status(
+                    &rec.id,
+                    &crate::chat_shared::display_goal(&rec.goal, &rec.goal_display),
+                    "idle",
+                );
             }
             life = Some(g);
         }

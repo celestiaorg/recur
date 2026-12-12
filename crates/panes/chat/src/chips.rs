@@ -126,6 +126,29 @@ fn chip_name(s: impl Into<SharedString>, color: Color) -> AnyElement {
         .into_any_element()
 }
 
+fn quote_preview(quote: &str) -> String {
+    let mut lines = quote.trim().lines();
+    let Some(line) = lines.next() else {
+        return "Quote".into();
+    };
+    let mut chars = line.chars();
+    let mut preview: String = chars.by_ref().take(48).collect();
+    if chars.next().is_some() || lines.next().is_some() {
+        preview.push('…');
+    }
+    preview
+}
+
+fn quote_tip(quote: &str) -> String {
+    let quote = quote.trim();
+    let mut chars = quote.chars();
+    let mut tip: String = chars.by_ref().take(600).collect();
+    if chars.next().is_some() {
+        tip.push('…');
+    }
+    tip
+}
+
 fn ico14(name: IconName, color: Color) -> AnyElement {
     div()
         .flex_none()
@@ -254,6 +277,28 @@ impl AgentChat {
         let amber_hover = Some((amber_a(0.45), amber_a(0.14)));
         let (el, w, h, copy): (AnyElement, f32, f32, String) = match part {
             BubblePart::Text(_) => return None,
+            BubblePart::Quote(quote) => {
+                let (chip, w) = self.bubble_chip(
+                    id,
+                    ico14(IconName::Quote, t.muted),
+                    quote_preview(quote),
+                    amber.0,
+                    amber.1,
+                    None,
+                    Some(220.),
+                    None,
+                    quote_tip(quote),
+                    window,
+                    cx,
+                );
+                (
+                    chip.debug_selector(|| "quote-inline".into())
+                        .into_any_element(),
+                    w,
+                    26.,
+                    quote.clone(),
+                )
+            }
             BubblePart::File { path, dir: true } => {
                 let (chip, w) = self.bubble_chip(
                     id,
@@ -590,6 +635,27 @@ impl AgentChat {
             (el, w, tip)
         };
         let (el, w, h): (AnyElement, f32, f32) = match &chip {
+            Segment::Quote(quote) => {
+                let (el, w, tip) = shell(
+                    ico14(IconName::Quote, t.muted),
+                    quote_preview(quote),
+                    t.line,
+                    t.pane_2,
+                    false,
+                    quote_tip(quote),
+                    window,
+                );
+                (
+                    recur_ui::tooltip::titled(
+                        SharedString::from(format!("{id}-tip")),
+                        tip,
+                        el.child(x),
+                    )
+                    .into_any_element(),
+                    w + 4.,
+                    22.,
+                )
+            }
             Segment::File { path, dir } => {
                 let parsed = parse_file_mention_chip(path);
                 let lead = if *dir {

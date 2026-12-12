@@ -60,6 +60,7 @@ pub fn tab_label(tab: &WorkspaceChatTab) -> &str {
 
 /// The backend's first-message title stamp, mirrored so the chip labels at once.
 pub fn stamp_title(tabs: &mut [WorkspaceChatTab], code: &str, sent: &str) {
+    let sent = recur_engine::view::composer::expand_quotes(sent);
     for t in tabs.iter_mut().filter(|t| t.code == code) {
         if (t.title.is_empty() || t.title == "New chat")
             && let Some(line) = sent.lines().map(str::trim).find(|l| !l.is_empty())

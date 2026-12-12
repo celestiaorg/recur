@@ -116,7 +116,10 @@ impl Engine {
             if is_pair_chat_code(code) {
                 self.ensure_pair_agent(workspace_id, code, "");
             } else {
-                self.ensure_maestro_agent(workspace_id, lp.goal_label());
+                self.ensure_maestro_agent(
+                    workspace_id,
+                    &crate::chat_shared::display_goal(&lp.goal, &lp.goal_display),
+                );
             }
             self.remember_pair_chat_selection(workspace_id, code, "", None, CHAT_MODE_LOOP, None);
             self.maybe_apply_provisional_chat_title(workspace_id, code, &name_from);
@@ -231,7 +234,7 @@ impl Engine {
             self.arc(),
             workspace_id.to_owned(),
             code.to_owned(),
-            truncate(&text, 80),
+            truncate(&crate::view::composer::expand_quotes(&text), 80),
         );
         let stream = ChatStream::with(
             self.arc(),
@@ -388,6 +391,7 @@ impl Engine {
         {
             ctx.impact = a.summary;
         }
+        ctx.goal = crate::view::composer::expand_quotes(&ctx.goal).into_owned();
         ctx
     }
 

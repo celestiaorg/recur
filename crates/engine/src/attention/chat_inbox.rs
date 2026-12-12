@@ -51,6 +51,7 @@ pub fn first_user_chat_title(text: &str) -> String {
         return String::new();
     }
     let text = recur_agent::attach::strip_markers(text);
+    let text = crate::view::composer::expand_quotes(&text);
     let line = text
         .split('\n')
         .map(str::trim)

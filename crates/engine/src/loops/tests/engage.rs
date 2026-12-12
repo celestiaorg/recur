@@ -540,6 +540,24 @@ async fn reengage_keeps_prompt_action_goal_display() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scoped_identity_keeps_a_quoted_goal_decoded() {
+    let t = TestEngine::new(Some(CaptureScript::new(|_| Vec::new()).provider()));
+    t.install_fixture_pack();
+    let (ws, _repo) = settled_owner(&t).await;
+    let slots = take_slots(&t);
+    t.engine.ensure_pair_agent(&ws, "PA2", "");
+    let wire = crate::view::composer::Segment::Quote("first".into()).wire();
+    send(&t, &ws, "PA2", &wire, "").await;
+    let rec = t.store.workspace(&ws).unwrap();
+    let scoped = t.engine.chat_scoped_workspace(rec, "PA2");
+    assert_eq!(scoped.goal, wire);
+    t.engine.persist_scoped_identity(&scoped, true);
+    assert_eq!(t.store.workspace(&ws).unwrap().goal, "> first");
+    release_slots(&t, slots);
+    t.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_typed_workflow_action_engages_its_goal_and_workflow() {
     let t = TestEngine::new(Some(CaptureScript::new(|_| Vec::new()).provider()));
     t.install_fixture_pack();
@@ -574,6 +592,29 @@ printf '%s\n' '{"prompt":"Verify the worktree."}'
     assert_eq!(rec.goal_display, "Verify it");
     assert_eq!(t.engine.chat_loop_policy(&ws, "PA2").0, "test.loops.verify");
     release_slots(&t, slots);
+    t.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn loop_engage_passes_the_full_transcript_quote_to_the_planner() {
+    let runner = CaptureScript::new(|_| maestro_fixture("plan-quote", "OK."));
+    let t = TestEngine::new(Some(runner.provider()));
+    let (ws, _repo) = scratch(&t, "scratch").await;
+    t.store.update_workspace(&ws, |w| w.is_main = true);
+    let wire = crate::view::composer::Segment::Quote("first\n  @notes.md".into()).wire();
+    send(&t, &ws, "PA", &wire, "").await;
+    assert_eq!(
+        t.store.workspace(&ws).unwrap().goal,
+        "> first\n>   @notes.md"
+    );
+    wait_for(Duration::from_secs(10), "the planner turn", || {
+        !runner.with_role(AgentRole::Maestro).is_empty()
+    })
+    .await;
+    let planner = runner.with_role(AgentRole::Maestro).remove(0);
+    assert_eq!(planner.prompt, "> first\n>   @notes.md");
+    assert!(planner.system_prompt.contains("> first\n>   @notes.md"));
+    assert_eq!(t.engine.session_chat_items(&ws, "PA").await[0].text, wire);
     t.close().await;
 }
 

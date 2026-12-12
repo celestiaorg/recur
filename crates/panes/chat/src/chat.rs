@@ -2220,7 +2220,8 @@ impl AgentChat {
     /// bytes, then the full clip replaces the text unless something else was copied meanwhile.
     /// Images that fail to load are dropped.
     pub(crate) fn copy_message(&mut self, m: &AgentMsg, cx: &mut Context<Self>) {
-        let text = strip_attachment_markers(&m.body);
+        let text = recur_engine::view::composer::expand_quotes(&strip_attachment_markers(&m.body))
+            .into_owned();
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         let mut wire = compose_marked_text(&m.body, m.attachments.iter().map(|a| a.id.as_str()));
         let loader = cx.try_global::<recur_content::images::Loader>().cloned();

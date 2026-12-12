@@ -15,7 +15,9 @@ use gpui_kit::{
     Pixels, Point, UTF16Selection, Window, point, px,
 };
 use recur_engine::view::chat::{ChatAttachmentDraft, new_attachment_id};
-use recur_engine::view::composer::{PromptChipSpec, RefKind, Segment, parse_prompt_chip_values};
+use recur_engine::view::composer::{
+    PromptChipSpec, RefKind, Segment, expand_quotes, parse_prompt_chip_values,
+};
 use recur_engine::view::mentions::{
     attachment_marker, format_file_mention_chip, mention_query_at, parse_file_mention_chip,
     prepare_file_mention_insert, repair_file_mention_boundaries, skill_query_at,
@@ -1651,8 +1653,20 @@ impl AgentChat {
             }
             "c" | "x" if cmd => {
                 if self.doc.has_selection() {
-                    let text = self.doc.selected_wire();
-                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                    let wire = self.doc.selected_wire();
+                    let item = match expand_quotes(&wire) {
+                        std::borrow::Cow::Owned(text) => {
+                            gpui_kit::ClipboardItem::new_string_with_json_metadata(
+                                text,
+                                MessageClip {
+                                    wire,
+                                    images: Vec::new(),
+                                },
+                            )
+                        }
+                        std::borrow::Cow::Borrowed(_) => gpui_kit::ClipboardItem::new_string(wire),
+                    };
+                    cx.write_to_clipboard(item);
                     if key == "x" {
                         self.doc.delete_backward();
                         self.after_edit(true, cx);
@@ -1721,6 +1735,21 @@ impl AgentChat {
     }
 
     // ---- inserting chips and drafts ----
+
+    pub(crate) fn quote_transcript_selection(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.doc.move_to(self.doc.text.len(), false);
+        if !self.doc.is_empty() && !self.doc.text.ends_with('\n') {
+            self.doc.break_line();
+        }
+        self.doc.insert_chip(Segment::Quote(text.to_owned()), false);
+        self.after_edit(true, cx);
+        self.focus_composer(window, cx);
+    }
 
     /// `insertFileMention`: an `@file` chip at the caret (⌘L, drops). A 1-based loc becomes
     /// `@path:line` / `@path:start-end` / `@path:line:col-line:col`; an in-progress query is
@@ -2174,7 +2203,7 @@ impl AgentChat {
                 let i = self.prompt_slot_focus.unwrap_or(0);
                 self.focus_prompt_slot(i, window, cx);
             }
-            Segment::Skill(_) | Segment::Text(_) => {}
+            Segment::Skill(_) | Segment::Text(_) | Segment::Quote(_) => {}
         }
     }
 

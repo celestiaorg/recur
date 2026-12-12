@@ -565,7 +565,11 @@ impl Engine {
             if !id.is_empty() {
                 l.policy_id = id.to_owned();
             }
-            l.replace_goal(&rec.goal, &rec.goal_display);
+            let goal = match rec.goal_display.trim() {
+                "" => crate::view::composer::expand_quotes(&rec.goal),
+                _ => rec.goal.as_str().into(),
+            };
+            l.replace_goal(&goal, &rec.goal_display);
             l.checkpoint = rec.checkpoint.clone();
             if with_retryable {
                 l.retryable = rec.retryable;

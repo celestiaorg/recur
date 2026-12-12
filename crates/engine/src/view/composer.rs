@@ -3,8 +3,9 @@
 //! line per paragraph. The GPUI composer renders [`Segment`]s; caret, focus
 //! and DOM normalization stay in the view.
 
-use std::sync::LazyLock;
+use std::{borrow::Cow, ops::Range, sync::LazyLock};
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use recur_bundles::PromptArgSpec;
 use regex::Regex;
 
@@ -61,6 +62,7 @@ pub enum Segment {
         title: String,
     },
     Attachment(ComposerAtt),
+    Quote(String),
     Prompt {
         spec: PromptChipSpec,
         values: Vec<String>,
@@ -90,9 +92,58 @@ impl Segment {
             Segment::Artifact { id, .. } => artifact_mention_token(id),
             Segment::Ref { kind, id, .. } => ref_mention_token(*kind, id),
             Segment::Attachment(a) => attachment_marker(&a.id),
+            Segment::Quote(t) => format!("⟦quote:{}⟧", URL_SAFE_NO_PAD.encode(t)),
             Segment::Prompt { spec, values } => encode_prompt_wire(&spec.slash, values),
         }
     }
+}
+
+static QUOTE_MARKER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"⟦quote:([A-Za-z0-9_-]+)⟧").expect("quote marker re"));
+
+pub fn quote_spans(text: &str) -> impl Iterator<Item = (Range<usize>, String)> {
+    QUOTE_MARKER.captures_iter(text).filter_map(|c| {
+        let bytes = URL_SAFE_NO_PAD.decode(&c[1]).ok()?;
+        Some((c.get(0)?.range(), String::from_utf8(bytes).ok()?))
+    })
+}
+
+pub fn expand_quotes(text: &str) -> Cow<'_, str> {
+    let mut spans = quote_spans(text).peekable();
+    if spans.peek().is_none() {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::new();
+    let mut last = 0;
+    for (range, quote) in spans {
+        out.push_str(&text[last..range.start]);
+        if !out.is_empty() && !out.ends_with("\n\n") {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push('\n');
+        }
+        for (i, line) in quote.split('\n').enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            out.push('>');
+            if !line.is_empty() {
+                out.push(' ');
+                out.push_str(line);
+            }
+        }
+        let after = &text[range.end..];
+        if !after.is_empty() && !after.starts_with("\n\n") {
+            out.push('\n');
+            if !after.starts_with('\n') {
+                out.push('\n');
+            }
+        }
+        last = range.end;
+    }
+    out.push_str(&text[last..]);
+    Cow::Owned(out)
 }
 
 fn prompt_arg_token(v: &str) -> String {
@@ -233,6 +284,7 @@ enum WireKind {
     File(String),
     Skill(String),
     Att(String),
+    Quote(String),
     Terminal(String),
     Artifact(String),
     Ref(RefKind, String),
@@ -286,6 +338,9 @@ fn wire_tokens(text: &str, artifact_id_for_title: Option<&dyn Fn(&str) -> String
             push(h.start, h.end, WireKind::Att(id.to_owned()));
         }
     }
+    for (range, quote) in quote_spans(text) {
+        push(range.start, range.end, WireKind::Quote(quote));
+    }
     if let Some(lookup) = artifact_id_for_title {
         for hit in collect_loose_at_names(text) {
             let id = lookup(&hit.token);
@@ -328,7 +383,9 @@ fn fill_line(
     if line.is_empty() {
         return out;
     }
-    if let Some((spec, values)) = match_prompt_chip_line(line, opts.prompt_chips) {
+    if !line.contains("⟦quote:")
+        && let Some((spec, values)) = match_prompt_chip_line(line, opts.prompt_chips)
+    {
         out.push(Segment::Prompt { spec, values });
         return out;
     }
@@ -359,6 +416,7 @@ fn fill_line(
                 kind,
                 id,
             }),
+            WireKind::Quote(quote) => out.push(Segment::Quote(quote)),
             WireKind::Att(id) => {
                 match attachments
                     .iter()

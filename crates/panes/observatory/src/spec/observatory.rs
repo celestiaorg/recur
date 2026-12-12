@@ -122,6 +122,19 @@ async fn loop_code_tab_opens_the_editor_for_a_changed_file(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn cmd_l_from_the_editor_adds_a_file_mention(cx: &mut TestAppContext) {
+    let mut h = mount(cx, Overrides::default(), |_| {}, |_| {});
+    open_main_go(&mut h);
+    h.click("view-mode:Code");
+    h.focus_editor();
+    h.keys("secondary-l");
+    assert!(h.events.borrow().iter().any(|event| matches!(
+        event,
+        crate::obs::ObservatoryEvent::AddEditorMention { path, .. } if path == "src/main.go"
+    )));
+}
+
+#[gpui::test]
 async fn save_keeps_the_file_tab_selected(cx: &mut TestAppContext) {
     let writes = Calls::default();
     let w = writes.clone();

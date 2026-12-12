@@ -102,6 +102,12 @@ pub const SHORTCUTS: &[(&str, &str, &str, &[&str])] = &[
         "⌘L",
         &["@ file", "mention", "reference"],
     ),
+    (
+        "Navigation",
+        "Quote selected chat text in draft",
+        "⌘L",
+        &["transcript", "blockquote", "composer"],
+    ),
     ("Navigation", "Previous tab", "⌥⌘←", &[]),
     ("Navigation", "Next tab", "⌥⌘→", &[]),
     ("Navigation", "Last tab", "⌘9", &[]),
@@ -523,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_cmd_l_add_file_or_selection_to_chat_under_navigation() {
+    fn lists_both_cmd_l_shortcuts_under_navigation() {
         assert_eq!(
             find("⌘L", None),
             entry(
@@ -533,6 +539,12 @@ mod tests {
                 &["@ file", "mention", "reference"]
             )
         );
+        assert!(shortcuts().contains(&entry(
+            "Navigation",
+            "Quote selected chat text in draft",
+            "⌘L",
+            &["transcript", "blockquote", "composer"],
+        )));
     }
 
     #[test]

@@ -4,12 +4,14 @@
 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, DragMoveEvent, Element, ElementId,
-    ExternalPaths, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement,
-    KeystrokeEvent, LayoutId, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, px,
+    AnyElement, App, AppContext as _, AvailableSpace, Bounds, ClickEvent, Context, DragMoveEvent,
+    Element, ElementId, Entity, ExternalPaths, GlobalElementId, InspectorElementId,
+    InteractiveElement, IntoElement, KeystrokeEvent, LayoutId, ParentElement, Pixels, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas,
+    div, point, px, size,
 };
 use recur_ui::guard::Guarded;
+use recur_ui::selection;
 use recur_ui::shadow::{css_box_shadow, with_shadow};
 use recur_ui::text::{LineHeight, text};
 use recur_ui::{IconName, Theme, icon, rgba};
@@ -19,7 +21,105 @@ use crate::chat::{AgentChat, ChatEvent};
 use crate::style::hsla;
 use crate::transcript_ui::NEAR_BOTTOM_PX;
 
+fn quote_selection_hint(
+    sel: Entity<selection::State>,
+    scroll: ScrollHandle,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    canvas(
+        move |_, window, cx| {
+            let state = sel.read(cx);
+            if !window.is_window_active() || !state.is_focused(window) {
+                return None;
+            }
+            let visible = window.content_mask().bounds;
+            let viewport = scroll.bounds().intersect(&visible);
+            let selected = state.visible_bounds(viewport)?;
+            let t = Theme::of(cx).tokens;
+            let shortcut = if cx.platform_info().is_mac() {
+                "⌘L"
+            } else {
+                "Ctrl+L"
+            };
+            let mut hint = recur_ui::style::card(t.pane_2, t.line, 5.)
+                .id("quote-selection-hint")
+                .debug_selector(|| "quote-selection-hint".into())
+                .occlude()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hsla(t.pane)))
+                .on_click(on_click)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(7.))
+                .py(px(3.))
+                .text_size(px(11.))
+                .text_color(hsla(t.muted))
+                .child(text("Add to chat").nowrap())
+                .child(recur_ui::kbd::kbd(shortcut))
+                .into_any_element();
+            let natural = AvailableSpace::MaxContent;
+            let size = hint.layout_as_root(size(natural, natural), window, cx);
+            let fit = if viewport.size.width >= size.width && viewport.size.height >= size.height {
+                viewport
+            } else {
+                visible
+            };
+            let gap = px(6.);
+            let (x, y) = (selected.left(), selected.top());
+            let (w, h) = (size.width, size.height);
+            let placements = [
+                (
+                    point(x, selected.bottom() + gap),
+                    fit.bottom() - selected.bottom() - h,
+                ),
+                (point(x, y - h - gap), y - fit.top() - h),
+                (
+                    point(selected.right() + gap, y),
+                    fit.right() - selected.right() - w,
+                ),
+                (point(x - w - gap, y), x - fit.left() - w),
+            ];
+            let (origin, _) = placements
+                .into_iter()
+                .find(|(_, room)| *room >= gap)
+                .or_else(|| placements.into_iter().max_by_key(|&(_, room)| room))?;
+            let limit = point(fit.right() - w, fit.bottom() - h);
+            let origin = origin.min(&limit).max(&fit.origin);
+            hint.prepaint_at(origin, window, cx);
+            Some(hint)
+        },
+        |_, hint, window, cx| {
+            if let Some(mut hint) = hint {
+                hint.paint(window, cx);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
 impl AgentChat {
+    /// Quotes the transcript selection into the draft; false when there is nothing to quote.
+    fn quote_selected(
+        &mut self,
+        sel: &Entity<selection::State>,
+        chat_key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.props.readonly || self.props.reset_key != chat_key {
+            return false;
+        }
+        let text = sel.read(cx).text();
+        if text.is_empty() {
+            return false;
+        }
+        self.quote_transcript_selection(&text, window, cx);
+        true
+    }
+
     /// The window-level keys (`svelte:window onkeydown` and the effects' `keydown`
     /// listeners), plus the keys a focused prompt slot hands the chat.
     pub(crate) fn intercept_keys(cx: &mut Context<Self>) -> Subscription {
@@ -314,6 +414,7 @@ impl AgentChat {
                 .into_any_element()
         };
         let id = SharedString::from(format!("chat-scroll-{}", self.props.reset_key));
+        let mut quote_hint = None;
         let scroller = if session {
             div()
                 .id(id)
@@ -345,13 +446,36 @@ impl AgentChat {
                     slot: self.anchor_layout.0.clone(),
                 });
             // Text selects across messages, as the page selects across the transcript.
-            let sel = recur_ui::selection::state("chat-selection", window, cx);
+            let chat_key = self.props.reset_key.clone();
+            let sel = selection::state(format!("chat-selection-{chat_key}"), window, cx);
+            quote_hint = (!self.props.readonly && !restoring).then(|| {
+                let (click_sel, key) = (sel.clone(), chat_key.clone());
+                let on_click = cx.guarded_listener(move |c, _: &ClickEvent, window, cx| {
+                    c.quote_selected(&click_sel, &key, window, cx);
+                });
+                quote_selection_hint(sel.clone(), self.scroll.clone(), on_click)
+            });
+            let scope = selection::scope(&sel, false, area, cx);
             div()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(recur_ui::selection::scope(&sel, false, area, cx))
+                .child(scope)
+                .on_key_down(cx.guarded_listener(
+                    move |c, e: &gpui_kit::KeyDownEvent, window, cx| {
+                        let k = &e.keystroke;
+                        let m = k.modifiers;
+                        if k.key != "l" || !m.secondary(cx) || m.shift || m.alt {
+                            return;
+                        }
+                        if sel.read(cx).is_focused(window)
+                            && c.quote_selected(&sel, &chat_key, window, cx)
+                        {
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
                 .into_any_element()
         };
         let main = div()
@@ -365,6 +489,7 @@ impl AgentChat {
             .child(scroller)
             .child(probe)
             .children(self.fades(cx))
+            .children(quote_hint)
             .children(self.fork_menu_el(cx))
             .into_any_element();
         // Drop the cached markdown of rows that left the transcript.

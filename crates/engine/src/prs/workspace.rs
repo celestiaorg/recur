@@ -15,6 +15,7 @@ use recur_domain::{
 use recur_forge::model::{commit_subjects, pr_description, single_line};
 
 use crate::Engine;
+use crate::chat_shared::display_goal;
 use crate::core::{EngineError, Result};
 use crate::loops::open_pr::{
     engine_focus, pr_fallback_intro, pr_fallback_markdown, pr_title, upsert_description_comment,
@@ -48,7 +49,7 @@ pub fn workspace_merge_commit_message(
     squash: &SquashCommitMessage,
     generated: (&str, &str),
 ) -> String {
-    let mut name = single_line(ws.goal_label());
+    let mut name = single_line(&display_goal(&ws.goal, &ws.goal_display));
     if name.is_empty() || name == DEFAULT_WORKSPACE_TITLE {
         name = "Workspace changes".into();
     }
@@ -902,13 +903,14 @@ impl Engine {
         let mut pr_id = pr_num.to_string();
         let mut source = PrSource::Local;
 
-        let name = ws.goal_label().trim().to_owned();
+        let name = display_goal(&ws.goal, &ws.goal_display);
+        let name = name.trim();
         let agent_title = single_line(title).trim().to_owned();
         let mut title = if agent_title.is_empty() {
             pr_title(if name.is_empty() {
                 "Workspace changes"
             } else {
-                &name
+                name
             })
         } else {
             hard_truncate_runes(&agent_title, 80).to_owned()
@@ -1013,7 +1015,7 @@ impl Engine {
             title,
             draft,
             summary: Some(workspace_pr_summary(
-                &name,
+                name,
                 file_count,
                 diff.add,
                 diff.del,
@@ -1058,7 +1060,7 @@ impl Engine {
             ),
         );
         self.publish_pr_updated(&saved.id);
-        self.emit_workspace_pr_inbox(&saved, &name);
+        self.emit_workspace_pr_inbox(&saved, name);
         Ok((saved.id, forge_fail))
     }
 
@@ -1175,11 +1177,12 @@ impl Engine {
             title = existing.title.clone();
         }
         title = if title.is_empty() {
-            let name = ws.goal_label().trim().to_owned();
+            let name = display_goal(&ws.goal, &ws.goal_display);
+            let name = name.trim();
             pr_title(if name.is_empty() {
                 "Workspace changes"
             } else {
-                &name
+                name
             })
         } else {
             hard_truncate_runes(&title, 80).to_owned()
@@ -1304,13 +1307,13 @@ impl Engine {
             .await
             .unwrap_or_default();
         fill_commit_files(mgr, &ws.worktree_path, &mut commits, true).await;
-        let name = ws.goal_label().trim().to_owned();
+        let name = display_goal(&ws.goal, &ws.goal_display);
         let file_count = diff.files.len() as i64;
         let commit_count = commits.len() as i64;
         self.store
             .update_pr(&existing.id, |p| {
                 p.summary = Some(workspace_pr_summary(
-                    &name,
+                    name.trim(),
                     file_count,
                     diff.add,
                     diff.del,

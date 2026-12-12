@@ -13,6 +13,7 @@ use recur_engine::view::chat::{
     pending_send_bubble_body, should_skip_idle_transcript_reset, to_send_attachments,
 };
 use recur_engine::view::chat_surface::attach_chat_surface;
+use recur_engine::view::composer::expand_quotes;
 use recur_engine::view::mentions::{compose_marked_text, strip_attachment_markers};
 use recur_ui::widgets::ToastKind;
 use recur_view_chat::heap::{ChatPickerSnap, PendingChatSend};
@@ -308,7 +309,7 @@ impl WorkspaceView {
         {
             let saved = (input.clone(), drafts.clone());
             self.write_draft(&key, String::new(), Vec::new(), cx);
-            let task = self.answer_loop_escalation("", &plain, cx);
+            let task = self.answer_loop_escalation("", &expand_quotes(&plain), cx);
             cx.spawn(async move |this, cx| {
                 if task.await {
                     return;
@@ -781,6 +782,7 @@ impl WorkspaceView {
                     pending.display_text.clone()
                 };
             let from = display_user_chat_text(&label);
+            let from = expand_quotes(&from);
             let first = from
                 .split('\n')
                 .map(str::trim)

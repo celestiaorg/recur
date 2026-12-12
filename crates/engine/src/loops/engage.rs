@@ -14,6 +14,7 @@ use crate::composer::ExpandOpts;
 use crate::loop_registry::LOOP_MAP_SEP;
 use crate::session_config::AgentConfig;
 use crate::turn::mirror::SessionMirror;
+use crate::view::composer::expand_quotes;
 use crate::view::prompts::{parse_committed_prompt_line, prompt_takes_args};
 
 impl Engine {
@@ -233,13 +234,19 @@ impl Engine {
                 s
             }
         };
+        let expanded = expand_quotes(text);
+        let display = if display_text.is_empty() && expanded != text {
+            text
+        } else {
+            display_text
+        };
         SessionMirror::new(
             std::sync::Arc::clone(&self.store),
             &sess.id,
             "",
             &sess.provider,
         )
-        .record_user("", text, display_text, imgs);
+        .record_user("", &expanded, display, imgs);
     }
 
     /// Begins this chat's graph walk: beside a live sibling as a second
@@ -275,7 +282,11 @@ impl Engine {
         rec.loop_chat_code = code.to_owned();
         let (g, d) = self.chat_loop_goal(workspace_id, code);
         let display = if g == goal.trim() { d } else { String::new() };
-        rec.replace_goal(goal, &display);
+        let goal = match display.as_str() {
+            "" => expand_quotes(goal),
+            _ => goal.into(),
+        };
+        rec.replace_goal(&goal, &display);
         if self.has_open_sibling_walk(workspace_id, code) {
             life.unlock();
             self.dispatch_fresh_chat_walk(rec).await;
@@ -284,7 +295,7 @@ impl Engine {
         let (lid, pid, g, d) = (
             loop_id.to_owned(),
             policy_id.to_owned(),
-            goal.to_owned(),
+            goal.into_owned(),
             display.clone(),
         );
         self.store.update_workspace(workspace_id, |w| {

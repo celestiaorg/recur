@@ -65,73 +65,73 @@ export const screens: { label: string; screen: Screen; caption: string }[] = [
     label: "Inbox",
     screen: "inbox",
     caption:
-      "Every workspace in one list, with what it needs beside it. Answer it there, or tell Ask Recur what to do next.",
+      "See which tasks need you. Answer a question, approve a plan, or merge a pull request right from the Inbox.",
   },
   {
     label: "Autopilot",
     screen: "loop",
     caption:
-      "A To a PR workflow fanned out into three child workspaces. Each one merges back as soon as it converges.",
+      "Watch agents work on separate branches. Each branch merges back as soon as it passes review.",
   },
   {
     label: "Pull request",
     screen: "workspace-pr",
     caption:
-      "A pull request opens in its workspace: conversation, commits, diff, and checks, beside the chat that wrote it.",
+      "Check the diff and CI results beside the original conversation. Ask the same agent to make a fix.",
   },
   {
     label: "PR review",
     screen: "pull-request",
     caption:
-      "A pull request opened outside Recur. Review it with an agent, then post the findings as comments.",
+      "Review a PR from outside Recur with an agent. Choose which findings to post as review comments.",
   },
   {
     label: "Diff",
     screen: "changes",
     caption:
-      "Read the worktree diff against its base and leave inline comments before anything is pushed.",
+      "Compare your branch with its base and leave comments on specific lines before you push.",
   },
   {
     label: "Commit",
     screen: "uncommitted",
     caption:
-      "Uncommitted diffs are live editors. Check files into the commit, fix a line as you read, and commit.",
+      "Fix a line as you read the diff, then choose which files to commit.",
   },
   {
     label: "Background",
     screen: "background",
     caption:
-      "Dev servers and test runs get a terminal tab that outlives the turn, and agents check back when it’s time.",
+      "Leave a long test run in the background. When it finishes, the agent gets the exit code and the last lines of output.",
   },
   {
     label: "Schedules",
     screen: "schedules",
     caption:
-      "Prompts and workflows on a cron, once, at every launch, or whenever a command prints a line. Each run gets a fresh workspace.",
+      "Run a security review every week or trigger a task each time a command prints a line. Each run gets a fresh workspace.",
   },
   {
     label: "Issues",
     screen: "issues",
     caption:
-      "GitHub and Linear issues assigned to you or open in your projects. Start a workspace from any of them.",
+      "Start a task straight from a GitHub or Linear issue. Jump back to its workspace from the issue list.",
   },
   {
     label: "Insights",
     screen: "insights",
     caption:
-      "Where your agents’ hours went, what they lost time to, and how long they waited on you.",
+      "See how much time agents spent working, where they got stuck, and how long they waited for an answer.",
   },
   {
     label: "Workspace",
     screen: "workspace",
     caption:
-      "A workspace is a git worktree on its own branch. The chat and the code sit side by side.",
+      "Keep coding on your branch while an agent works in its own Git worktree. Read the code beside the chat.",
   },
   {
     label: "Pull requests",
     screen: "pull-requests",
     caption:
-      "Every open PR across your projects, including ones opened outside Recur. The ones that need you come first.",
+      "Find the PRs that need your attention across all your repos, including ones opened outside Recur.",
   },
 ];
 

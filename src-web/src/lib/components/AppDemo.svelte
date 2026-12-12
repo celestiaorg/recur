@@ -84,9 +84,7 @@
 
   const wide = new MediaQuery("min-width: 900px");
   const fadeMs = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 140;
-  const pills = screens.filter((s) =>
-    ["inbox", "loop", "workspace-pr", "insights"].includes(s.screen),
-  );
+  const pills = (["inbox", "workspace", "loop", "changes", "workspace-pr", "schedules"] as const).map(stop);
 
   let screen = $state<Screen>(screens[0].screen);
   let shown = $state<Screen>(screens[0].screen);
@@ -112,20 +110,8 @@
   }
 </script>
 
-{#if wide.current}
-  <p class="hint">Real screenshots. Click around.</p>
-{:else}
-  <div class="pills" role="group" aria-label="Recur screens">
-    {#each pills as item (item.screen)}<button
-        type="button"
-        aria-pressed={stop(screen) === item}
-        onclick={() => show(item.screen)}>{item.label}</button
-      >{/each}
-  </div>
-{/if}
-
 <div
-  class="frame"
+  class="frame dark"
   bind:this={frame}
   tabindex="-1"
   role="group"
@@ -172,6 +158,13 @@
     </div>
   {/if}
 </div>
+<div class="pills" role="group" aria-label="Recur screens">
+  {#each pills as item (item.screen)}
+    <button type="button" aria-pressed={stop(screen) === item} onclick={() => show(item.screen)}>
+      {item.label}
+    </button>
+  {/each}
+</div>
 <div class="caption" aria-live="polite">
   {#each screens as item (item.screen)}<p class:on={stop(screen) === item}>
       {item.caption}
@@ -179,30 +172,22 @@
 </div>
 
 <style>
-  .hint {
-    margin-bottom: 14px;
-    font-size: 13px;
-    color: var(--faint);
-  }
   .pills {
     display: flex;
     justify-content: center;
-    gap: 2px;
-    width: fit-content;
-    max-width: 100%;
-    margin: 0 auto 18px;
-    padding: 4px;
-    overflow-x: auto;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    background: #111112cc;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: 32px auto 0;
   }
   .pills button {
-    flex: none;
-    padding: 6px 12px;
-    border-radius: 999px;
-    font-size: 13px;
+    padding: 8px 15px;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
     color: var(--muted);
+  }
+  .pills button:hover {
+    background: #201f1b0d;
   }
   .pills button[aria-pressed="true"] {
     background: var(--text);
@@ -212,11 +197,21 @@
     position: relative;
     display: grid;
     overflow: hidden;
-    border: 1px solid var(--line-bright);
-    border-radius: 12px;
-    box-shadow:
-      0 0 0 1px #0008,
-      0 40px 80px -20px #000;
+    border: 1px solid #000;
+    border-radius: clamp(6px, 1vw, 14px);
+    box-shadow: 0 0 0 6px #ffffff88, 0 0 0 7px #201f1b21,
+      0 18px 42px -12px #3024174d;
+  }
+  @media (max-width: 640px) {
+    .pills {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      margin-top: 24px;
+    }
+    .pills button {
+      padding: 9px 0;
+      font-size: 12px;
+    }
   }
   .layer {
     grid-area: 1 / 1;
@@ -276,7 +271,8 @@
     display: grid;
     max-width: 640px;
     margin: 18px auto 0;
-    font-size: 13.5px;
+    font-size: 16px;
+    text-align: center;
     color: var(--muted);
   }
   /* Every caption sits in the same cell, so the page never changes height. */

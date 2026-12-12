@@ -258,6 +258,7 @@ button.primary:disabled { background: var(--pane-2); border-color: var(--line); 
 .scrim { position: absolute; inset: 0; background: rgb(0 0 0 / .5); }
 .sheet { position: relative; width: 100%; max-width: 640px; margin: 0 auto; max-height: 88%; display: flex; flex-direction: column; background: var(--pane); border: 1px solid var(--line-bright); border-bottom: 0; border-radius: 16px 16px 0 0; box-shadow: 0 -10px 40px rgb(0 0 0 / .35); padding-bottom: var(--b); }
 .sheet.full { height: calc(100% - env(safe-area-inset-top) - 12px); max-height: none; }
+body.typing .sheet { padding-bottom: 0; }
 .grip { flex: none; position: relative; display: flex; align-items: center; gap: 8px; padding: 14px 4px 4px var(--pad); touch-action: none; cursor: grab; }
 .grip i { position: absolute; left: 50%; top: 7px; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--line-bright); }
 .grip h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1rem; }

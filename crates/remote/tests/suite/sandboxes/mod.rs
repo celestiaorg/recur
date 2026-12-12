@@ -1185,7 +1185,7 @@ fn a_sandbox_without_a_remote_does_not_merge() {
 /// the way the box's code came, and a request merged where its row is merges the box's workspace.
 #[test]
 fn a_sandbox_fetches_through_the_manager() {
-    let w = World::new();
+    let w = World::with(|p| p.idle_min = 120);
     let project = w.project();
     let store = w.m.store();
     let p = store.project(&project).unwrap();

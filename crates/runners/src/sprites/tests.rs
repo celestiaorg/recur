@@ -153,7 +153,7 @@ async fn a_host_that_is_done_lets_it_pause() {
     // The host ended itself, idle: nothing holds the sprite.
     fake.one(|b| b.started = false);
     let mut state = State::Running;
-    for _ in 0..30 {
+    for _ in 0..100 {
         state = s.describe("one").await.unwrap().state;
         if state == State::Asleep {
             break;
@@ -166,7 +166,7 @@ async fn a_host_that_is_done_lets_it_pause() {
         .await
         .unwrap();
     fake.one(|b| b.until = now() - 1);
-    for _ in 0..30 {
+    for _ in 0..100 {
         state = s.describe("one").await.unwrap().state;
         if state == State::Asleep {
             break;

@@ -563,9 +563,7 @@ impl Cloud {
         if b.status != "running" {
             return;
         }
-        let idle = b
-            .used
-            .is_none_or(|u| u.elapsed() > Duration::from_millis(500));
+        let idle = b.used.is_none_or(|u| u.elapsed() > Duration::from_secs(2));
         if b.held() || !idle {
             b.quiet = 0;
             return;

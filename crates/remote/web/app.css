@@ -52,7 +52,8 @@ body.typing .screen[data-root], body[data-screen="pair"] .screen { bottom: 0; }
 .screen.off { visibility: hidden; }
 .screen.off.moving { visibility: visible; }
 .screen.over { z-index: 1; box-shadow: -8px 0 24px rgb(0 0 0 / .28); }
-.screen > header { position: relative; z-index: 3; flex: none; background: var(--titlebar); border-bottom: 1px solid var(--line); padding-top: env(safe-area-inset-top); }
+/* Sticky so iOS Home Screen apps take it as the top edge and fill the status bar with its color instead of blurring. */
+.screen > header { position: sticky; top: 0; z-index: 3; flex: none; background: var(--titlebar); border-bottom: 1px solid var(--line); padding-top: env(safe-area-inset-top); }
 .bar { background: var(--titlebar); height: 48px; display: flex; align-items: center; gap: 8px; padding: 0 var(--r) 0 var(--l); }
 .bar h1 { font-size: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .bar > .counts { flex: none; }

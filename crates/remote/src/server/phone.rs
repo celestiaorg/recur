@@ -328,9 +328,10 @@ async fn home(s: &Services) -> Result<Value> {
         "sandboxes": sandboxes(s),
         "profiles": profiles(s),
         "groups": groups.iter().map(|g| json!({ "id": g.id, "name": g.name })).collect::<Vec<_>>(),
-        "projects": projects.iter().filter(|p| !p.hidden).map(|p| json!({
+        "projects": projects.iter().map(|p| json!({
             "id": p.id,
             "name": p.name,
+            "hidden": p.hidden,
             "pic": pic(p),
             "color": p.color,
             "group": p.group_id,

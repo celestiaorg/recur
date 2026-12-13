@@ -182,6 +182,28 @@ try {
   await page.getByRole("searchbox").fill("dark");
   await expect(at(".ws")).toHaveCount(1);
   await page.getByRole("searchbox").fill("");
+  // The desktop's view options, kept by this phone.
+  const view = async (name) => {
+    await page.getByRole("button", { name: "View options" }).click();
+    await sheet.getByRole("button", { name }).click();
+  };
+  await view("Group by status");
+  const statuses = ["In progress7", "In review2", "Done2", "Working copies3"];
+  await expect(at(".group-head")).toHaveText(statuses);
+  await expect(at(".ws")).toHaveCount(9);
+  await shot("03-workspaces-by-status");
+  await page.reload();
+  await expect(at(".group-head")).toHaveText(statuses);
+  await view("Group by project");
+  await view("Show 1 hidden project");
+  await expect(at(".project-head .name")).toHaveText(["storefront", "payments-api", "marketing-site", "old-docs"]);
+  // A new workspace asked for in a hidden project stays in that project.
+  await page.evaluate(async () => (await import(new URL("create.js", document.querySelector("script[type=module]").src))).open("old-docs"));
+  await expect(chip(sheet, "Project")).toHaveAttribute("aria-label", /old-docs/);
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await view("Hide hidden projects");
+  await expect(at(".project-head .name")).toHaveCount(3);
   // A long press, or a second button, opens what may be done.
   await at(".ws").filter({ hasText: "Add Apple" }).click({ button: "right" });
   await expect(sheet.getByRole("heading")).toHaveText("Add Apple & Google sign-in");

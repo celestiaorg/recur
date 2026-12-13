@@ -8,15 +8,20 @@ import * as create from "./create.js";
 import * as move from "./move.js";
 
 const FOLDS = "recur.folds";
+const VIEW = "recur.view";
 const SEARCH = 52;
 
-let folds = {};
-try {
-  folds = JSON.parse(localStorage.getItem(FOLDS)) || {};
-} catch {
-  // As if nothing was folded.
-}
+const stored = (key) => {
+  try {
+    return JSON.parse(localStorage.getItem(key)) || {};
+  } catch {
+    return {};
+  }
+};
+const folds = stored(FOLDS);
 const folded = (key, otherwise = false) => folds[key] ?? otherwise;
+/** This phone's own `{status, hidden}`: grouped by status, hidden projects shown. */
+const view = stored(VIEW);
 
 export function open(frame) {
   const { body } = frame;
@@ -36,9 +41,26 @@ export function open(frame) {
     localStorage.setItem(FOLDS, JSON.stringify(folds));
     draw();
   };
+  const set = (key, value) => {
+    view[key] = value;
+    localStorage.setItem(VIEW, JSON.stringify(view));
+    draw();
+  };
+  const options = () => {
+    const hidden = app.home?.projects.filter((p) => p.hidden).length || 0;
+    menu("View", [
+      view.status
+        ? ["folder", "Group by project", () => set("status", false)]
+        : ["circle-fading-check", "Group by status", () => set("status", true)],
+      view.hidden
+        ? ["eye", "Hide hidden projects", () => set("hidden", false)]
+        : hidden > 0 && ["eye-off", `Show ${plural(hidden, "hidden project")}`, () => set("hidden", true)],
+    ]);
+  };
   const draw = () => {
     if (holding) return void (held = draw);
-    frame.title(h("h1", null, "Workspaces"), h("span.connecting-note", null, `Connecting to ${app.name()}…`), h("span.grow"), gear());
+    frame.title(h("h1", null, "Workspaces"), h("span.connecting-note", null, `Connecting to ${app.name()}…`), h("span.grow"),
+      h("button.ib", { "aria-label": "View options", onclick: options }, icon("sliders-horizontal")), gear());
     list.replaceChildren(...tree(query, toggle));
   };
   body.append(search, list);
@@ -52,11 +74,20 @@ export function open(frame) {
 
 function tree(query, toggle) {
   if (!app.home) return skeleton(9);
-  const { projects, workspaces, groups = [] } = app.home;
-  if (!projects.length) return [empty("box", "No projects yet", "Add a project in Recur on the host, and it shows up here.")];
+  const { workspaces, groups = [] } = app.home;
+  if (!app.home.projects.length) return [empty("box", "No projects yet", "Add a project in Recur on the host, and it shows up here.")];
+  const projects = app.home.projects.filter((p) => view.hidden || !p.hidden);
+  if (!projects.length) return [empty("eye-off", "Every project is hidden", "Show hidden projects from the view options.")];
   const by = new Map(projects.map((p) => [p.id, []]));
   for (const w of workspaces) by.get(w.project)?.push(w);
   const hit = (text) => text.toLowerCase().includes(query);
+  const known = new Set(groups.map((g) => g.id));
+  if (view.status) {
+    // In the order the projects are drawn by project.
+    const order = [...groups.flatMap((g) => projects.filter((p) => p.group === g.id)), ...projects.filter((p) => !known.has(p.group))];
+    const out = statuses(order, by, query && ((w, p) => hit(w.title) || hit(w.branch) || hit(p.name)), toggle);
+    return out.length ? out : [empty("search", "Nothing matches")];
+  }
   const section = (p) => {
     let list = by.get(p.id);
     if (query && !hit(p.name)) {
@@ -65,7 +96,6 @@ function tree(query, toggle) {
     }
     return project(p, list, Boolean(query), toggle);
   };
-  const known = new Set(groups.map((g) => g.id));
   const out = [];
   for (const g of groups) {
     const members = projects.filter((p) => p.group === g.id).map(section).filter(Boolean);
@@ -106,6 +136,43 @@ function split(list) {
     }
   }
   return [list.filter((w) => !scheduled.has(w.id)), list.filter((w) => scheduled.has(w.id))];
+}
+
+/** A workspace's by-status section, from its PR. */
+const statusOf = (w) => {
+  const life = w.pr?.life;
+  if (w.state === "merged" || life === "merged") return "done";
+  if (!life || life === "draft") return "progress";
+  return life === "closed" ? "closed" : "review";
+};
+
+const STATUSES = [
+  ["progress", "In progress", () => icon("git-branch")],
+  ["review", "In review", () => prIcon("open")],
+  ["done", "Done", () => prIcon("merged")],
+  ["closed", "Closed", () => prIcon("closed")],
+  ["copies", "Working copies", () => icon("house")],
+];
+
+/** The desktop's by-status sections; Done, Closed and Working copies start folded. */
+function statuses(projects, by, match, toggle) {
+  const sections = { progress: [], review: [], done: [], closed: [], copies: [] };
+  for (const p of projects) {
+    const list = by.get(p.id);
+    const [regular] = split(list.filter((w) => !w.main));
+    for (const w of regular) if (!match || match(w, p)) sections[statusOf(w)].push({ w, p });
+    const main = list.find((w) => w.main);
+    if (main && (!match || match(main, p))) sections.copies.push({ w: main, p });
+  }
+  return STATUSES.filter(([id]) => sections[id].length).map(([id, label, glyph]) => {
+    const rows = sections[id];
+    const key = `st:${id}`;
+    const shut = !match && folded(key, id !== "progress" && id !== "review");
+    return h("section.group-of", null,
+      h("button.group-head", { "aria-expanded": String(!shut), onclick: () => toggle(key, !shut) },
+        icon("chevron-down"), glyph(), label, h("span.count", null, rows.length), shut && chip(sum(rows.map((r) => r.w)))),
+      !shut && h("div.rows", null, rows.map(row)));
+  });
 }
 
 const sum = (list) => list.reduce((n, w) => n + app.waiting(w), 0);
@@ -178,7 +245,8 @@ export function placeIcon(w) {
   return h("span.place", { role: "img", "aria-label": label, title: label }, icon(m.online ? "server" : "server-off"));
 }
 
-function row({ w, nested, last, below }) {
+/** `p` names the project a row is in, where nothing around it does. */
+function row({ w, nested, last, below, p }) {
   const n = app.waiting(w);
   const el = h("a.ws", {
     href: path("ws", w.id, ...(app.brief(w.id)?.chat ? [app.brief(w.id).chat] : [])),
@@ -186,8 +254,8 @@ function row({ w, nested, last, below }) {
     draggable: "false",
     onclick: () => app.brief(w.id) && seen(app.brief(w.id)),
   },
-  h("span.state", null, stateIcon(w)),
-  h("span.title", null, w.main ? "Working copy" : w.title),
+  h("span.state", null, p && !app.running(w) ? pic(p) : stateIcon(w)),
+  h("span.title", null, w.main ? (p ? p.name : "Working copy") : w.title),
   placeIcon(w),
   w.main && w.branch && h("span.branch", null, visible(w.branch)),
   nested && w.steps?.length > 0 && h("span.step-of", null, w.steps.join(" ")),

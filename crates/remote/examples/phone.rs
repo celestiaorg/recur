@@ -1109,6 +1109,13 @@ fn seed() -> Seed {
         target: "chat:app:APP".into(),
         ..Default::default()
     });
+    s.projects.push(recur_domain::Project {
+        id: "old-docs".into(),
+        name: "old-docs".into(),
+        is_git: true,
+        hidden: true,
+        ..Default::default()
+    });
     s
 }
 

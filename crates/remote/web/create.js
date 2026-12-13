@@ -18,7 +18,9 @@ function kept() {
 
 export function open(project) {
   if (!app.home) return toast("The projects are not here yet.");
-  const projects = app.home.projects.filter((p) => p.git);
+  const git = app.home.projects.filter((p) => p.git);
+  const shown = git.filter((p) => !p.hidden || p.id === project);
+  const projects = shown.length ? shown : git;
   if (!projects.length) return toast("Add a project in Recur on the host first.", true);
   const state = { mode: "agent", model: "", effort: undefined, base: "", text: "", ...kept() };
   if (project) state.project = project;

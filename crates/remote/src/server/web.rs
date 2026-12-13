@@ -47,8 +47,8 @@ macro_rules! icons {
 const ICONS: &[(&str, &str)] = icons! {
     "app/align-left" "app/arrow-right-left" "app/arrow-up" "app/bot" "app/box" "app/check" "app/chevron-down" "app/chevron-left"
     "app/chevron-right" "app/chevrons-right" "app/chevrons-up-down" "app/circle-check"
-    "app/circle-dot" "app/circle-slash" "app/copy" "app/ellipsis" "app/eye" "app/file"
-    "app/feather" "app/file-diff" "app/git-branch" "app/git-commit" "app/git-compare" "app/git-merge" "app/git-merge-queued"
+    "app/circle-dot" "app/circle-fading-check" "app/circle-slash" "app/copy" "app/ellipsis" "app/eye" "app/eye-off" "app/file"
+    "app/feather" "app/folder" "app/file-diff" "app/git-branch" "app/git-commit" "app/git-compare" "app/git-merge" "app/git-merge-queued"
     "app/git-pull-request" "app/git-pull-request-closed" "app/git-pull-request-draft"
     "app/github" "app/globe" "app/grid" "app/hard-drive" "app/hat-glasses" "app/house"
     "app/inbox" "app/inbox-empty" "app/layout-list" "app/lightbulb" "app/list-todo" "app/loader"
@@ -56,7 +56,8 @@ const ICONS: &[(&str, &str)] = icons! {
     "app/notebook-pen" "app/octagon-x" "app/moon" "app/pause" "app/pencil" "app/play" "app/plug" "app/plus" "app/prompt"
     "app/pocket-knife" "app/queue-pop-out" "app/refresh-cw" "app/search" "app/send"
     "app/server" "app/server-off" "app/settings" "app/sev-critical" "app/sev-high" "app/sev-info" "app/sev-low"
-    "app/sev-medium" "app/shield" "app/slash" "app/split" "app/trash" "app/triangle-alert" "app/undo" "app/upload" "app/x"
+    "app/sev-medium" "app/shield" "app/slash" "app/sliders-horizontal" "app/split" "app/trash" "app/triangle-alert" "app/undo" "app/upload"
+    "app/x"
     "lucide/image-plus" "provider/claude" "provider/codex" "provider/cursor" "provider/generic"
 };
 

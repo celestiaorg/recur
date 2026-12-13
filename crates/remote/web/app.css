@@ -154,7 +154,8 @@ img.pic { background: var(--c, none); }
 .project-head[aria-expanded="true"] > .icon { display: none; }
 .project-head > .icon { width: .875rem; height: .875rem; color: var(--faint-t); transition: rotate .12s; }
 .project-head > .icon:not(.badge + .icon) { margin-left: auto; }
-.project-head[aria-expanded="false"] > .icon, .sched[aria-expanded="false"] > .icon, .group-head[aria-expanded="false"] > .icon { rotate: -90deg; }
+.project-head[aria-expanded="false"] > .icon, .sched[aria-expanded="false"] > .icon, .group-head[aria-expanded="false"] > .icon:first-child { rotate: -90deg; }
+.group-head .count { font-weight: 400; } .group-head .badge { margin-left: auto; }
 .group-head, .sched { width: 100%; height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 var(--r) 0 var(--l); font: 600 .6875rem/1 var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--faint-t); }
 .group-head .icon, .sched .icon { width: .875rem; height: .875rem; transition: rotate .12s; }
 .sched { padding-left: calc(var(--l) + 8px); gap: 14px; }

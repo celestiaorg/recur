@@ -21,7 +21,7 @@ const OTHERS = "recur.others";
  *  asked or run. */
 const LISTS = "recur.lists";
 /** What this device keeps about the host. */
-const KEPT = [TOKEN, PEER, LISTS, "recur.drafts", "recur.queued", "recur.folds", "recur.new", "recur.host"];
+const KEPT = [TOKEN, PEER, LISTS, "recur.drafts", "recur.queued", "recur.folds", "recur.view", "recur.new", "recur.host"];
 /** Kept with each of the other hosts, so switching back finds them. */
 const HELD = ["recur.drafts", "recur.queued"];
 const REFRESH = 300;

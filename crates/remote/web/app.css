@@ -106,7 +106,7 @@ body[data-screen="pair"] #toasts { top: calc(env(safe-area-inset-top) + 8px); }
 .row:active, .ws:active, .file:active, .step:active, .menu button:active, .project-head:active, .finding:active,
 .ib:active, .act:active, .text:active, .tab:active, button.heading:active, .changes:active, .where:active, .more:active, .group-head:active, .sched:active,
 .steps-head:active, .agent-head:active, a.fanout-row:active, .seg button:active, .tiered > nav button:active, .chat-tabs button:active, .docked:active, .option:active, .pager button:active:not(:disabled),
-:is(.actions, .setting, .answer) :is(button, .button):not(.primary, .pick, :disabled):active { background: var(--press); }
+:is(.actions, .setting, .answer) :is(button, .button):not(.primary, .pick, .tog, :disabled):active { background: var(--press); }
 :is(button.primary, .go, .stop):active:not(:disabled) { filter: brightness(.88); }
 .row.read { opacity: .7; }
 .unread { position: absolute; left: calc(var(--l) - 11px); width: 6px; height: 6px; border-radius: 50%; }
@@ -200,7 +200,7 @@ input:focus, textarea:focus { outline: none; border-color: color-mix(in srgb, va
 input[type="radio"] { position: absolute; opacity: 0; pointer-events: none; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .actions > * { flex: 1; min-width: min-content; }
-.actions button, .actions .button, .answer button, .setting button:not(.pick), .pairing > button, button.primary { min-height: 46px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--line-bright); font-weight: 600; font-size: .9375rem; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; }
+.actions button, .actions .button, .answer button, .setting button:not(.pick, .tog), .pairing > button, button.primary { min-height: 46px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--line-bright); font-weight: 600; font-size: .9375rem; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; }
 button.primary, .actions button.primary { background: var(--amber); border-color: var(--amber); color: var(--on-amber); }
 button.deny, button.danger { color: var(--coral-t) !important; border-color: var(--coral-line) !important; }
 button:disabled { cursor: default; opacity: .5; }
@@ -573,8 +573,9 @@ body.typing .screen .foot { padding-bottom: 8px !important; }
 .settings .card + .card { margin-top: 10px; }
 .setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 48px; padding: 4px 14px; border-top: 1px solid var(--line-soft); }
 .setting:first-child { border: 0; }
-.setting button:not(.pick) { min-height: 40px; }
-.setting:has(button) { padding-block: 8px; }
+.setting > span:first-child { flex: none; max-width: 60%; overflow-wrap: anywhere; }
+.setting button:not(.pick, .tog) { min-height: 40px; }
+.setting:has(button:not(.pick, .tog)) { padding-block: 8px; }
 .setting .value { min-width: 0; color: var(--muted-t); text-align: right; display: flex; align-items: center; gap: 8px; }
 .setting .mono { font-size: .8125rem; }
 .setting .pick { margin-right: -8px; font-size: .9375rem; min-height: 44px; }
@@ -584,6 +585,11 @@ body.typing .screen .foot { padding-bottom: 8px !important; }
 .settings .setting + .note { padding-top: 0; }
 .settings .how { padding: 0 14px 4px 2.4em; margin: 0 0 8px; font-size: .8125rem; color: var(--muted-t); }
 .cmd { margin: 0 14px; background: var(--bg); border-radius: 6px; padding: 10px 12px; white-space: pre-wrap; }
+.tog { position: relative; flex: none; width: 44px; height: 26px; border-radius: 13px; background: var(--pane-2); border: 1px solid var(--line); transition: background .15s, border-color .15s; }
+.tog::before { content: ""; position: absolute; inset: -11px -14px; }
+.tog::after { content: ""; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: var(--muted); transition: translate .15s; }
+.tog[aria-checked="true"] { background: var(--amber); border-color: var(--amber); }
+.tog[aria-checked="true"]::after { translate: 18px; background: var(--on-amber); }
 .led { width: 8px; height: 8px; border-radius: 50%; background: var(--coral); }
 .led[data-state="online"] { background: var(--emerald); } .led[data-state="connecting"] { background: var(--amber); }
 .pairing { max-width: 26rem; margin: 0 auto; padding: calc(32px + env(safe-area-inset-top)) var(--r) 24px var(--l); display: flex; flex-direction: column; }

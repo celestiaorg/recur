@@ -810,8 +810,8 @@ try {
   await expect(chip(page, "Theme")).toHaveAttribute("value", "nord");
   await choose(chip(page, "Theme"), "");
   if (engine === "chromium") {
-    await page.getByRole("button", { name: "Turn on" }).click();
-    await expect(page.getByRole("button", { name: "Turn off" })).toBeVisible();
+    await page.getByRole("switch", { name: "Notifications" }).click();
+    await expect(page.getByRole("switch", { name: "Notifications" })).toHaveAttribute("aria-checked", "true");
     const stored = JSON.parse(await cmd("file", { name: "push.json" }));
     assert.equal(stored.subscriptions[0].endpoint, "http://127.0.0.1:9/push/secret");
   }

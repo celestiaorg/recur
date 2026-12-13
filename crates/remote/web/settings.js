@@ -223,19 +223,16 @@ async function notifications(box) {
     return say("Blocked", note("Allow notifications for this page in the browser's site settings, then reload."));
   }
   const on = Notification.permission === "granted" && (await subscription().catch(() => null));
-  if (on) {
-    const off = h("button", { onclick: () => act(off, async () => {
+  const tog = h("button.tog", { role: "switch", "aria-checked": String(!!on), "aria-label": "Notifications", onclick: () => act(tog, async () => {
+    if (on) {
       await app.call("phone.push_unsubscribe");
       await on.unsubscribe();
-      await notifications(box);
-    }) }, "Turn off");
-    return say(off, note("On when an agent needs you, or a chat finishes while nobody looks at it."));
-  }
-  const turnOn = h("button.primary", { onclick: () => act(turnOn, async () => {
-    if ((await Notification.requestPermission()) === "granted") await subscribe();
+    } else if ((await Notification.requestPermission()) === "granted") await subscribe();
     await notifications(box);
-  }) }, "Turn on");
-  say(turnOn, note("Hear when an agent needs you or a chat finishes. A notification says that, and nothing about your code or prompts."));
+  }) });
+  say(tog, note(on
+    ? "On when an agent needs you, or a chat finishes while nobody looks at it."
+    : "Hear when an agent needs you or a chat finishes. A notification says that, and nothing about your code or prompts."));
 }
 
 // ---- the screen ----
@@ -293,7 +290,7 @@ export function open(frame) {
   frame.title(h("h1", null, "Settings"));
   const about = h("div.card");
   const machines = h("section.settings", { hidden: true });
-  const push = h("div.card");
+  const push = h("div");
   const quotas = h("section.settings", { hidden: true });
   const draw = () => {
     const w = app.host?.welcome;
@@ -301,7 +298,7 @@ export function open(frame) {
     about.replaceChildren(
       setting("State", h("span.value", null, h("i.led", { "data-state": app.host?.state }), state)),
       setting("Host", w?.name || app.name()),
-      SITE ? setting("Reached through", "a relay, end to end encrypted") : setting("Address", location.host, true),
+      SITE ? setting("Route", "a relay, end to end encrypted") : setting("Address", location.host, true),
       setting("Recur", w?.app || "unknown", true));
     const list = app.machines();
     machines.hidden = !list.length;
@@ -332,7 +329,7 @@ export function open(frame) {
     ...(others.length ? [h("section.settings", null, h("h2.caps", null, "Other hosts"), h("div.card", null,
       others.map((o) => setting(o.name || "A host", h("button", { onclick: () => app.switchTo(o) }, "Open"))),
       h("p.note", null, "To pair another, run ", h("code", null, "recur host pair --kind phone"), " on it and scan the code.")))] : []),
-    h("section.settings", null, h("h2.caps", null, "This device"), push, h("div.card", null, setting("Theme", theme))),
+    h("section.settings", null, h("h2.caps", null, "This device"), h("div.card", null, push, setting("Theme", theme))),
     section("Kept on this device",
       h("p.note", null, "The pairing token, your drafts and queued messages, and the names, branches and counts of projects, workspaces and pull requests, so lists show at once. Nothing from chats or commands. Forgetting removes all of it."),
       h("p.note", null, "To cut off a lost phone, run ", h("code", null, "recur host revoke"), " on the host."),

@@ -470,6 +470,55 @@ try {
   const gap = await at(".user").last().evaluate((el) => el.getBoundingClientRect().top - el.closest(".body").getBoundingClientRect().top);
   assert.ok(Math.abs(gap - 12) < 2, `the unseen turn lands at the top, not ${gap}px down`);
 
+  // As on the desktop, a chat's children are a card, not their create_workspace calls.
+  await cmd("items", { ws: "LOOP-2231", code: "PA2", items: [
+    { role: "user", kind: "text", text: "Split the work", ts: 1 },
+    { role: "assistant", kind: "tool", tool: "mcp__recur__create_workspace", toolId: "c1", input: "{}", result: "Created subagent LOOP-2229", ts: 2 },
+    { role: "assistant", kind: "text", text: "Two children are on it.", ts: 6 },
+    { role: "assistant", kind: "turn", messageId: "s", durationMs: 1000, ts: 7 },
+  ] });
+  await cmd("facts", { ws: "LOOP-2231", facts: [{
+    id: "fanout-LOOP-2231-c1-PA2", chatCode: "PA2", card: "fanout", ts: 5, text: "Subagents: 2 child workspace(s)",
+    data: JSON.stringify({ wave: 1, title: "Subagents", children: [
+      { id: "LOOP-2229", title: "Migrate analytics", mode: "agent" },
+      { id: "gone-1", title: "Old cleanup", state: "merged" },
+    ] }),
+  }] });
+  await go("#/workspaces");
+  await go("#/ws/LOOP-2231/PA2");
+  await expect(at(".fanout-row")).toHaveCount(2);
+  await expect(at(".fanout-head")).toContainText("1 of 2 merged");
+  await expect(at(".fanout-row").first()).toHaveAttribute("href", "#/ws/LOOP-2229");
+  await expect(at(".fanout-row").last()).toHaveAttribute("data-state", "merged");
+  await expect(at(".step")).toHaveCount(0);
+  await shot("ws-children");
+
+  // A workflow's specialists are rows that open into what each did.
+  await cmd("items", { ws: "LOOP-2231", code: "MA", items: [
+    { role: "user", kind: "text", text: "Review & fix", ts: 10 },
+    { role: "assistant", kind: "text", text: "All done.", ts: 50 },
+  ] });
+  await cmd("sessions", { ws: "LOOP-2231", sessions: [
+    { code: "RV", items: [
+      { role: "user", kind: "text", text: "review", ts: 20 },
+      { role: "assistant", kind: "tool", tool: "Read", toolId: "r1", input: JSON.stringify({ file_path: "src/a.rs" }), ts: 21 },
+      { role: "assistant", kind: "text", text: "Found one.", ts: 22 },
+    ] },
+    { code: "CO", items: [{ role: "user", kind: "text", text: "fix", ts: 30 }, { role: "assistant", kind: "text", text: "Fixed it.", ts: 31 }] },
+  ] });
+  await go("#/ws/LOOP-2231/MA");
+  await expect(at(".agents")).toHaveCount(1);
+  const reviewer = at(".agent-head").first();
+  await expect(reviewer).toContainText("Reviewer");
+  await expect(reviewer.locator(".meta")).toHaveText("Found one.");
+  await expect(reviewer.locator(".mode-review")).toHaveCount(1);
+  await reviewer.click();
+  await expect(at(".agent-body .step")).toContainText("a.rs");
+  await expect(at(".agent-body .md")).toHaveText("Found one.");
+  await shot("ws-workflow");
+  await cmd("facts", { ws: "LOOP-2231", facts: [] });
+  await cmd("sessions", { ws: "LOOP-2231", sessions: [] });
+
   // ---- what waits ----
   const request = {
     id: "p1", workspaceId: "LOOP-2231", agentCode: "PA", surface: "chat", tool: "Bash",

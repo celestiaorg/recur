@@ -10,8 +10,9 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use recur_domain::{
     Agent, BriefingCounts, BriefingSnapshot, ChatImageRef, ChatItem, Commit, DiffLine, DiffStat,
-    EscalationOption, FileDiff, FileDiffResult, Finding, InboxItem, PermissionRequest, Plan,
-    PlanStep, PrReviewer, UserQuestion, Workspace, WorkspaceBrief, WorkspaceChatTab,
+    EscalationOption, FeedItem, FileDiff, FileDiffResult, Finding, InboxItem, PermissionRequest,
+    Plan, PlanStep, PrReviewer, SessionView, UserQuestion, Workspace, WorkspaceBrief,
+    WorkspaceChatTab,
 };
 use recur_remote::{DeviceKind, Devices, Limits, Options, PassThrough, Relay, Server};
 use recur_services::api::{Asset, AssetError, WorkspaceChatSelection};
@@ -29,6 +30,9 @@ type Chat = (String, String);
 #[derive(Default)]
 struct State {
     items: HashMap<Chat, Vec<ChatItem>>,
+    /// Engine facts and specialist sessions, by workspace.
+    facts: HashMap<String, Vec<FeedItem>>,
+    sessions: HashMap<String, Vec<SessionView>>,
     busy: HashSet<Chat>,
     permissions: Vec<PermissionRequest>,
     questions: Vec<UserQuestion>,
@@ -665,6 +669,14 @@ fn overrides(
         .workspace_chat_items(move |_, (ws, code)| {
             Ok(g.lock().items.get(&(ws, code)).cloned().unwrap_or_default())
         })
+        .workspace_facts({
+            let st = at(st);
+            move |_, ws| Ok(st.lock().facts.get(&ws).cloned().unwrap_or_default())
+        })
+        .workspace_sessions({
+            let st = at(st);
+            move |_, (ws, _, _)| Ok(st.lock().sessions.get(&ws).cloned().unwrap_or_default())
+        })
         .workspace_chat_selection(|_, _| {
             Ok(WorkspaceChatSelection {
                 model: "claude-code/claude-sonnet-5-5".into(),
@@ -1294,6 +1306,18 @@ impl App {
                 let items =
                     serde_json::from_value(c["items"].clone()).map_err(|e| e.to_string())?;
                 self.state.lock().items.insert(chat(), items);
+                Ok(Value::Null)
+            }
+            "facts" => {
+                let facts =
+                    serde_json::from_value(c["facts"].clone()).map_err(|e| e.to_string())?;
+                self.state.lock().facts.insert(str("ws"), facts);
+                Ok(Value::Null)
+            }
+            "sessions" => {
+                let sessions =
+                    serde_json::from_value(c["sessions"].clone()).map_err(|e| e.to_string())?;
+                self.state.lock().sessions.insert(str("ws"), sessions);
                 Ok(Value::Null)
             }
             "busy" => {

@@ -69,6 +69,16 @@ impl<'a> Step<'a> {
         bare_name(&self.i.tool)
     }
 
+    /// A create_workspace that made a subagent: its card is the row. Refusals and standalone
+    /// creations stay.
+    pub(super) fn is_subagent_create(&self) -> bool {
+        let r = &self.i.result;
+        self.name() == "create_workspace"
+            && !self.i.result_error
+            && self.input.get("standalone") != Some(&Value::Bool(true))
+            && (r.is_empty() || r.starts_with("Created subagent"))
+    }
+
     pub(super) fn file(&self) -> &str {
         let f = match self.arg("file_path") {
             "" => self.arg("file"),

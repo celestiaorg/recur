@@ -17,12 +17,14 @@ use base64::engine::general_purpose::STANDARD;
 use recur_agent_tools::display::permission_tools::permission_tool_label;
 use recur_domain::{
     Agent, ArtifactKind, CHAT_MODE_AGENT, CHAT_MODE_LOOP, ChatAttachment, ChatItem, Check,
-    FeedItem, Finding, Flags, Plan, Pr, PrSource, Project, SessionView, Settings,
-    UPDATE_WORKSPACE_AUTOSTASH, UPDATE_WORKSPACE_CONFLICT, UPDATE_WORKSPACE_NOOP,
+    FEED_CARD_FAN_OUT, FeedItem, Finding, Flags, Plan, Pr, PrSource, Project, SessionView,
+    Settings, UPDATE_WORKSPACE_AUTOSTASH, UPDATE_WORKSPACE_CONFLICT, UPDATE_WORKSPACE_NOOP,
     UpdateWorkspaceResult, Workspace, WorkspaceBrief, WorkspaceChatTab, WorkspaceLandState,
     WorkspaceStart, effective_merge_method, effective_update_base_method, normalize_chat_mode,
 };
-use recur_engine::view::loop_cockpit::{is_phase_kickoff_fact, specialist_name};
+use recur_engine::chat::procs::PROC_NOTICE_PREFIX;
+use recur_engine::chat::wakeups::WAKEUP_NOTICE_PREFIX;
+use recur_engine::view::loop_cockpit::{is_phase_kickoff_fact, specialist_mode, specialist_name};
 use recur_engine::view::loops::{default_loop_id, default_policy_id};
 use recur_engine::view::modes::{
     CatalogModel, chat_has_started, resolved_default_for_mode, ws_run_active,
@@ -1042,8 +1044,16 @@ async fn chat(
         Some(from) => from.min(end).max(end.saturating_sub(MAX_ROWS)),
         None => end.saturating_sub(limit),
     };
+    // A specialist's dispatch is one row holding its own.
     let texts = items[start..end]
         .iter()
+        .flat_map(|i| {
+            std::iter::once(i).chain(if i.kind == "agent" {
+                &i.children[..]
+            } else {
+                &[]
+            })
+        })
         .filter(|i| i.role == "assistant" && i.kind == "text")
         .map(|i| i.text.clone())
         .collect();
@@ -1053,6 +1063,13 @@ async fn chat(
             let mut row = row(&items[i], &w.worktree_path, &mut html)?;
             if row["k"] == "turn" {
                 row["findings"] = filed(&items[..i], &w.worktree_path).into();
+            }
+            if row["k"] == "agent" {
+                let code = &items[i].description;
+                let later = items[i + 1..]
+                    .iter()
+                    .any(|n| n.kind == "agent" && &n.description == code);
+                row["live"] = json!(!later && busy(&agents, code));
             }
             row["i"] = json!(i);
             Some(row)
@@ -1068,19 +1085,18 @@ async fn chat(
 }
 
 /// A chat's transcript as the desktop shows it: a workflow's chat interleaves its specialists'
-/// turns and the workflow's milestones (`merge_loop_cockpit`).
+/// turns and the workflow's milestones (`merge_loop_cockpit`); any other, its child workspaces' cards.
 async fn transcript(s: &Services, ws: &str, code: &str) -> recur_services::Result<Vec<ChatItem>> {
-    let (items, tabs) = tokio::try_join!(
+    let (items, tabs, mut facts) = tokio::try_join!(
         s.workspaces.workspace_chat_items(ws, code),
         s.workspaces.list_workspace_chats(ws),
-    )?;
-    if code != "MA" && !tabs.iter().any(|t| t.code == code && t.loop_started) {
-        return Ok(items);
-    }
-    let (sessions, facts) = tokio::try_join!(
-        s.workspaces.workspace_sessions(ws, code, ""),
         s.workspaces.workspace_facts(ws),
     )?;
+    if code != "MA" && !tabs.iter().any(|t| t.code == code && t.loop_started) {
+        facts.retain(|f| f.card == FEED_CARD_FAN_OUT);
+        return Ok(cockpit(items, Vec::new(), facts, code));
+    }
+    let sessions = s.workspaces.workspace_sessions(ws, code, "").await?;
     Ok(cockpit(items, sessions, facts, code))
 }
 
@@ -1112,19 +1128,23 @@ fn cockpit(
                 role: "assistant".into(),
                 kind: "agent".into(),
                 text: name.clone(),
+                description: s.code.clone(),
                 ts,
+                children: turn,
                 ..ChatItem::default()
             };
-            extras.push((ts, [vec![head], turn].concat()));
+            extras.push((ts, vec![head]));
         }
     }
     let owned = |chat: &str| chat == code || chat.is_empty() && (code == "PA" || code == "MA");
     for f in facts {
         if owned(&f.chat_code) && !is_phase_kickoff_fact(&f.text) {
+            let fanout = f.card == FEED_CARD_FAN_OUT;
             let fact = ChatItem {
                 role: "assistant".into(),
-                kind: "fact".into(),
+                kind: if fanout { "fanout" } else { "fact" }.into(),
                 text: f.text,
+                input: if fanout { f.data } else { String::new() },
                 ts: f.ts,
                 ..ChatItem::default()
             };
@@ -1189,8 +1209,11 @@ fn row(i: &ChatItem, root: &str, html: &mut impl Iterator<Item = String>) -> Opt
         }
         ("user", "text") => {
             if let Some(note) = i.text.strip_prefix(HIDDEN) {
-                return (!note.trim().is_empty())
-                    .then(|| json!({ "k": "note", "text": note.trim() }));
+                let note = note.trim();
+                let sub = !note.starts_with(PROC_NOTICE_PREFIX)
+                    && !note.starts_with(WAKEUP_NOTICE_PREFIX);
+                return (!note.is_empty())
+                    .then(|| json!({ "k": "note", "text": note, "sub": sub }));
             }
             let text = without_markers(&i.text);
             if text.trim_matches(['\u{2060}', ' ', '\n']).is_empty() && i.attachments.is_empty() {
@@ -1206,6 +1229,7 @@ fn row(i: &ChatItem, root: &str, html: &mut impl Iterator<Item = String>) -> Opt
         (_, "thinking") if !i.text.trim().is_empty() => {
             json!({ "k": "think", "text": clip(i.text.trim(), MAX_THINKING) })
         }
+        (_, "tool") if Step::new(i, root).is_subagent_create() => return None,
         (_, "tool") => Step::new(i, root).row(),
         (_, "turn") => json!({
             "k": "turn",
@@ -1213,8 +1237,19 @@ fn row(i: &ChatItem, root: &str, html: &mut impl Iterator<Item = String>) -> Opt
             "id": i.message_id,
             "files": i.checkpoint,
         }),
-        (_, "agent") => json!({ "k": "agent", "text": i.text }),
+        (_, "agent") => json!({
+            "k": "agent",
+            "name": i.text,
+            "mode": specialist_mode(&i.description),
+            "rows": i.children.iter().filter_map(|c| row(c, root, html)).collect::<Vec<_>>(),
+        }),
         (_, "fact") => json!({ "k": "fact", "html": markdown::sanitize(&i.text), "ts": i.ts }),
+        (_, "fanout") => json!({
+            "k": "fanout",
+            "wave": serde_json::from_str::<Value>(&i.input).ok().filter(|w| w["children"].is_array()),
+            "html": markdown::sanitize(&i.text),
+            "ts": i.ts,
+        }),
         (_, "compact") => json!({ "k": "note", "text": "Context summarized" }),
         (_, "fallback") => json!({
             "k": "note",
@@ -1992,19 +2027,60 @@ mod tests {
         );
         let got: Vec<_> = merged
             .iter()
-            .map(|i| format!("{} {}", i.kind, i.text))
+            .map(|i| {
+                let kids: Vec<_> = i.children.iter().map(|c| c.kind.as_str()).collect();
+                format!("{} {} {}", i.kind, i.text, kids.join(","))
+            })
             .collect();
         assert_eq!(
             got,
             [
-                "text Review & fix",
-                "agent Reviewer",
-                "tool ",
-                "text found one",
-                "agent Coder",
-                "text fixed",
-                "fact Converged",
+                "text Review & fix ",
+                "agent Reviewer tool,text",
+                "agent Coder text",
+                "fact Converged ",
             ]
+        );
+        let none = &mut std::iter::empty();
+        let reviewer = row(&merged[1], "", &mut ["found one".to_owned()].into_iter()).unwrap();
+        assert_eq!(reviewer["mode"], "review");
+        assert_eq!(reviewer["rows"][1]["html"], "found one");
+        let card = FeedItem {
+            card: FEED_CARD_FAN_OUT.into(),
+            data: r#"{"wave":1,"children":[{"id":"ws-2","title":"Stream replies"}]}"#.into(),
+            ..fact("PA", "Subagent: 1 child workspace(s)", 50)
+        };
+        let merged = cockpit(
+            vec![at("user", "text", "Split it", 10)],
+            Vec::new(),
+            vec![card],
+            "PA",
+        );
+        let card = row(&merged[1], "", none).unwrap();
+        assert_eq!(card["k"], "fanout");
+        assert_eq!(card["wave"]["children"][0]["id"], "ws-2");
+    }
+
+    #[test]
+    fn a_subagent_create_is_its_card() {
+        let create = |input: &str, result: &str| ChatItem {
+            role: "assistant".into(),
+            kind: "tool".into(),
+            tool: "mcp__recur__create_workspace".into(),
+            input: input.into(),
+            result: result.into(),
+            ..Default::default()
+        };
+        let none = &mut std::iter::empty();
+        assert!(row(&create("{}", "Created subagent ws-2"), "", none).is_none());
+        assert!(row(&create(r#"{"standalone":true}"#, ""), "", none).is_some());
+        assert!(
+            row(
+                &create("{}", "create_workspace: project \"x\" not found"),
+                "",
+                none
+            )
+            .is_some()
         );
     }
 }

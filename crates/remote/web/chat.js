@@ -444,6 +444,7 @@ class Chat {
   }
 
   lists() {
+    if (this.loaded) this.draw();
     this.drawCards();
     this.drawTop();
     if (this.shown) this.loadInfo();
@@ -565,14 +566,15 @@ class Chat {
     }
   }
 
-  /** Reloads from the last user message on: what came before it is settled. */
+  /** Reloads from the last user message or the first working specialist on: what came before is settled. */
   tailSoon() {
     if (this.tailTimer) return;
     this.tailTimer = setTimeout(() => {
       this.tailTimer = null;
       if (this.gone || !this.loaded) return;
       const last = this.rows.findLast((r) => r.k === "user");
-      this.loadRows({ from: last ? last.i : this.start });
+      const working = this.rows.find((r) => r.k === "agent" && r.live);
+      this.loadRows({ from: Math.min(last ? last.i : this.start, working ? working.i : Infinity) });
     }, TAIL_DELAY);
   }
 
@@ -681,10 +683,12 @@ class Chat {
     const els = blocks.map((b, n, list) => {
       const last = n === list.length - 1;
       const live = n === tail && this.running;
-      const id = `${b.steps ? "s" : "m"}${b.rows[0].i}`;
-      const json = JSON.stringify(b.rows) + live + this.openGroups.get(id) + (b.rows[0].k === "turn" && [last, this.running, Boolean(this.closed), this.walks].join());
+      const id = `${b.steps ? "s" : b.agents ? "a" : "m"}${b.rows[0].i}`;
+      const json = JSON.stringify(b.rows) + live + this.openGroups.get(id) + (b.rows[0].k === "turn" && [last, this.running, Boolean(this.closed), this.walks].join())
+        + (b.agents ? [...this.openGroups].filter(([k]) => k.startsWith(`${id}.`)).join() : "")
+        + (b.rows[0].k === "fanout" ? JSON.stringify(b.rows[0].wave?.children.map(childState)) : "");
       const had = this.blocks.get(id);
-      const el = had?.json === json ? had.el : b.steps ? this.steps(b.rows, id, live) : this.row(b.rows[0], last);
+      const el = had?.json === json ? had.el : b.steps ? this.steps(b.rows, id, live) : b.agents ? this.agents(b.rows, id) : this.row(b.rows[0], last);
       el.dataset.i = b.rows[0].i;
       kept.set(id, { json, el });
       return el;
@@ -719,8 +723,8 @@ class Chat {
         return html(h("div.md"), r.html);
       case "turn":
         return this.turn(r, last);
-      case "agent":
-        return h("p.caps", null, r.text);
+      case "fanout":
+        return fanout(r);
       case "fact":
         return html(h("div.note.left"), r.html);
       default:
@@ -805,6 +809,25 @@ class Chat {
     }]], h("div.about", null, h("p", null, files
       ? "Files in the worktree go back to how they were at the end of this turn, and every later message in this chat is removed. This cannot be undone."
       : "Every later message in this chat is removed. Files in the worktree are not changed. This cannot be undone.")));
+  }
+
+  /** A workflow's specialists, one row per dispatch; a live one starts open. */
+  agents(rows, id) {
+    return h("div.card.agents", null, rows.map((r) => {
+      const key = `${id}.${r.i}`;
+      const on = this.openGroups.get(key) ?? Boolean(r.live);
+      const text = !on && !r.live && r.rows.findLast((x) => x.k === "text");
+      return h("div.agent", null,
+        h("button.agent-head", { "aria-expanded": String(on), onclick: () => {
+          this.openGroups.set(key, !on);
+          this.draw();
+        } }, modeIcon(r.mode), h("span.name", null, r.name),
+        text && h("span.meta", null, html(h("div"), text.html).textContent.trim()),
+        h("span.state", null, r.live && h("span.dot"), r.live ? "working" : "finished")),
+        on && h("div.agent-body", null, r.rows.length ? group(r.rows).map((b, n, list) => b.steps
+          ? this.steps(b.rows, `${key}.${n}`, r.live && n === list.length - 1)
+          : this.row(b.rows[0], false)) : h("p.note.left", null, "No output yet.")));
+    }));
   }
 
   /** A run of steps folds to its summary; while it runs the newest one shows. */
@@ -1349,7 +1372,7 @@ class Chat {
 /** A step of the turn that is followed by another tool or thought. */
 function later(rows, at) {
   for (let n = at + 1; n < rows.length; n++) {
-    if (["user", "turn", "agent", "fact"].includes(rows[n].k)) return false;
+    if (["user", "turn", "agent", "fact", "fanout"].includes(rows[n].k)) return false;
     if (rows[n].k === "tool" || rows[n].k === "think") return true;
   }
   return false;
@@ -1358,8 +1381,13 @@ function later(rows, at) {
 function group(rows) {
   const out = [];
   rows.forEach((r, n) => {
+    if (r.k === "agent") {
+      if (out.at(-1)?.agents) out.at(-1).rows.push(r);
+      else out.push({ agents: true, rows: [r] });
+      return;
+    }
     const run = out.at(-1)?.steps ? out.at(-1) : null;
-    const step = r.k === "tool" || r.k === "think" || (run && r.k === "text" && later(rows, n));
+    const step = r.k === "tool" || r.k === "think" || (run && r.k === "text" && later(rows, n)) || (r.sub && later(rows, n));
     if (!step) out.push({ rows: [r] });
     else if (run) run.rows.push(r);
     else out.push({ steps: true, rows: [r] });
@@ -1375,6 +1403,51 @@ function summary(head, rows) {
   return [
     tools && plural(tools, "tool call"), thoughts && plural(thoughts, "thought"), files && plural(files, "file"),
   ].filter(Boolean).join(" · ") || "steps";
+}
+
+/** A child workspace's state, as the desktop's fan-out row words it (`cards/fanout.rs`). */
+function childState(c) {
+  const fin = (c.state || "").toLowerCase();
+  if (fin.startsWith("conflict")) return { key: "conflict", label: c.state };
+  if (fin.startsWith("failed") || fin.startsWith("stopped")) return { key: "failed", label: c.state };
+  if (fin === "closed") return { key: "done", label: "closed" };
+  const w = app.workspace(c.id);
+  if (fin === "merged" || w?.state === "merged") return { key: "merged", label: "merged" };
+  // simplify: an archived child is not in the phone's list, so it reads as its card last said.
+  if (!w) return { key: "queued", label: c.state || "starting" };
+  if (app.running(w) && w.state !== "escalated") return { key: "running", label: "working", live: true };
+  if (!c.steps?.length && !["failed", "stopped", "escalated"].includes(w.state)) {
+    return { key: "done", label: c.state === "settled" ? "finished" : "idle" };
+  }
+  const known = { escalated: ["needs", "needs you"], reviewing: ["reviewing", "reviewing"], coding: ["running", "working"],
+    planning: ["running", "working"], queued: ["queued", "queued"], failed: ["failed", "failed"], stopped: ["failed", "stopped"],
+    paused: ["done", "paused"] }[w.state];
+  return known ? { key: known[0], label: known[1] } : { key: "running", label: w.state };
+}
+
+const CHILD_ICON = { merged: "git-merge", needs: "circle-alert", failed: "octagon-x", conflict: "octagon-x" };
+
+/** One wave of child workspaces; a row opens its child. */
+function fanout(r) {
+  const w = r.wave;
+  if (!w) return html(h("div.note.left"), r.html);
+  const states = w.children.map(childState);
+  const n = w.children.length;
+  const merged = states.filter((s) => s.key === "merged").length;
+  return h("div.card.fanout", null,
+    h("div.fanout-head", null, icon("git-fork"), h("b", null, w.title || `Wave ${w.wave}`),
+      w.after?.length > 0 && h("span", null, `after ${w.after.join(", ")}`),
+      h("span", null, plural(n, "child workspace")), h("span.grow"),
+      h("span", null, merged === n ? `${n} merged` : `${merged} of ${n} merged`)),
+    w.children.map((c, at) => {
+      const s = states[at];
+      const steps = c.steps || [];
+      return h(app.workspace(c.id) ? "a.fanout-row" : "div.fanout-row", { href: app.workspace(c.id) && nav.path("ws", c.id), "data-state": s.key },
+        h("span.what", null, h("span.title", null, c.title), !steps.length && c.note && h("span.meta", null, c.note)),
+        c.mode && h(`em.tag.mode-${c.mode}`, null, modeLabel(c.mode)),
+        ...steps.map((x) => h("em.tag.faint", null, x)),
+        h("span.state", null, s.live ? h("span.dot") : CHILD_ICON[s.key] && icon(CHILD_ICON[s.key]), s.label));
+    }));
 }
 
 export function findings(list) {

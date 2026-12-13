@@ -341,6 +341,10 @@ try {
   await message.fill("Half a thought");
   await page.reload();
   await expect(message).toHaveValue("Half a thought");
+  // Typing keeps the send button rather than redrawing it on every character.
+  await at(".composer .go").evaluate((b) => (b.dataset.kept = "1"));
+  await message.pressSequentially(" more");
+  await expect(at(".composer .go")).toHaveAttribute("data-kept", "1");
   await message.fill("");
 
   // The `/` menu: prompt actions lead the message, skills go anywhere; an action runs where the host routes it.

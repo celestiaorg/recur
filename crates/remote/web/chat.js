@@ -1185,6 +1185,11 @@ class Chat {
         : this.running ? "Add a follow-up…"
           : this.code === "MA" ? "Ask where things stand, or steer the workflow…" : "Message the agent…";
     const label = queues || (this.running && !this.steersFirst) ? "Queue" : !this.running ? "Send" : "Steer";
+    this.attach.disabled = Boolean(this.closed);
+    // Rebuilt buttons flash as they repaint, so typing keeps the ones already there.
+    const drawn = [label, has, online, queues, Boolean(this.running), Boolean(this.steers)].join();
+    if (drawn === this.drawn) return;
+    this.drawn = drawn;
     const send = h("button.go", {
       "aria-label": label, title: online ? label : queues ? "Sends when the host is back" : OFFLINE, disabled: !has || !(online || queues),
       onclick: () => this.send(),
@@ -1195,7 +1200,6 @@ class Chat {
       onclick: (e) => this.stop(e.currentTarget),
     }, icon("octagon-x"));
     this.buttons.replaceChildren(...[stop, send].filter(Boolean));
-    this.attach.disabled = Boolean(this.closed);
   }
 
   /** The `/` menu: prompt actions while the message is only `/name`, skills after any space, and

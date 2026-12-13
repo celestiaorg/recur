@@ -506,7 +506,7 @@ class Chat {
     if (whole && this.loaded && page.start > this.start) {
       // Keep the older pages already read.
       this.rows = this.rows.filter((r) => r.i < page.start);
-      if (this.rows.length && this.total < page.start) {
+      if (!this.rows.length || this.total < page.start) {
         this.rows = [];
         this.start = page.start;
       }
@@ -937,7 +937,9 @@ class Chat {
   /** A sent message that arrived in the transcript is not also "sending". */
   settle() {
     this.sending = this.sending.filter((s) => {
-      const landed = this.rows.some((r) => r.k === "user" && r.i >= s.after && r.text.trim() === s.text.trim());
+      // A long first turn leaves it above the loaded page.
+      const landed = this.start > s.after
+        || this.rows.some((r) => r.k === "user" && r.i >= s.after && r.text.trim() === s.text.trim());
       if (landed) first.delete(this.key);
       return !landed;
     });

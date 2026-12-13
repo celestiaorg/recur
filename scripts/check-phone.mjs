@@ -978,10 +978,22 @@ try {
   await expect(branchFace).toHaveText(/\S/);
   assert.ok(await branchFace.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), "the branch is cut");
   await shot("39-new-sandbox");
+  await cmd("items", { ws: "WS-NEW", code: "PA", items: [] });
   await sheet.getByRole("button", { name: "Create workspace" }).click();
   await expect.poll(async () => (await calls("start_sandbox")).map(({ profile, project, text }) => ({ profile, project, text })))
     .toEqual([{ profile: "small", project: "payments", text: "Run it in a sandbox" }]);
   await expect(sheet).toHaveCount(0);
+  // A first turn longer than a page, read on coming back, leaves the first message above it: it is not still sending.
+  await expect(at(".sending")).toHaveCount(1);
+  await cmd("items", { ws: "WS-NEW", code: "PA", items: [
+    { role: "user", kind: "text", text: "Run it in a sandbox", ts: 1 },
+    ...Array.from({ length: 70 }, (_, n) => ({ role: "assistant", kind: "text", text: `Step ${n}`, ts: n + 2 })),
+  ] });
+  await at("a.changes").click();
+  await expect(at(".bar h1")).toHaveText("Changes");
+  await back();
+  await expect(at(".transcript").getByText("Step 69")).toBeVisible();
+  await expect(at(".sending")).toHaveCount(0);
   await boxes([]);
   await go("#/workspaces");
   await expect(at("[data-sandbox]")).toHaveCount(0);

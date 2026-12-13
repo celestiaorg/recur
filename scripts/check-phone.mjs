@@ -283,14 +283,20 @@ try {
     await s.getByRole("searchbox").fill("haiku");
     await expect(s.locator(".menu button")).toHaveText(["Haiku 4.5"]);
   });
-  await sheet.locator(".pick.model").click();
-  await sheet.locator(".menu button").nth(1).click();
+  // Every flag of the model is a chip, not only its effort.
+  await expect(chip(sheet, "Context")).toHaveCount(0);
+  await choose(sheet.locator(".pick.model"), "claude-code/claude-opus-4-6");
+  await choose(chip(sheet, "Context"), "1m");
+  await expect(chip(sheet, "Effort")).toHaveAttribute("value", "high");
+  await shot("08b-model-flags");
   const simplify = sheet.getByRole("button", { name: "Simplify" });
   await expect(simplify).toHaveAttribute("aria-pressed", "true");
   await simplify.click();
   await expect(sheet.getByRole("button", { name: "Simplify" })).toHaveAttribute("aria-pressed", "false");
   await page.keyboard.press("Escape");
-  await expect(at(".pick.choices")).toHaveAttribute("aria-label", /^Ask, /);
+  await expect(at(".pick.choices")).toHaveAttribute("aria-label", /^Ask, Opus 4\.6, High · 1M$/);
+  await expect(at(".pick.choices .effort")).toHaveText("High · 1M");
+  await shot("08b-flag-chip");
   await expect(at(".pick.choices .simplify")).toHaveCount(0);
   // Steering while a turn streams, queueing one for after it, and stopping.
   await cmd("hold", { on: true });
@@ -314,6 +320,7 @@ try {
   const sent = await calls("send_workspace_message");
   assert.deepEqual(sent.map((c) => c.text), ["Is the tree clean?", "Only the session package", "Also run the linter"]);
   assert.equal(sent[0].mode, "ask");
+  assert.deepEqual(sent[0].flags, { effort: "high", context: "1m" });
   assert.notEqual(sent[0].model, sent[1].model);
   assert.deepEqual([sent[1].mode, sent[1].flags], ["", { effort: "high" }]);
   assert.deepEqual(await calls("remember_workspace_chat_selection"), [{ ws: "LOOP-2231", code: "PA", mode: "ask", on: false }]);

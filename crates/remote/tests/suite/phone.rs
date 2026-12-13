@@ -349,7 +349,6 @@ async fn a_send_uses_the_tabs_own_model_and_flags() {
             "phone.send",
             json!({
                 "workspace_id": "LOOP-2231", "code": "PA", "text": "go on",
-                "flags": { "permissionMode": "bypassPermissions" },
                 "attachments": [{ "id": "1" }], "display_text": "x", "fresh_session": true,
             }),
         )
@@ -621,10 +620,10 @@ async fn a_phone_chooses_only_what_the_catalog_offers() {
     let host = Host::start(Fake::fresh(recording(&sent)).services()).await;
     let mut raw = phone(&host).await;
     let groups = host.services.settings.list_model_catalog().await.unwrap();
-    let (model, effort) = groups
+    let model = groups
         .iter()
         .flat_map(|g| &g.models)
-        .find_map(|m| Some((m, m.flags.iter().find(|f| f.id == "effort")?)))
+        .find(|m| m.flags.len() > 1)
         .unwrap();
     let send = |extra: Value| {
         let mut a = json!({ "workspace_id": "LOOP-2231", "code": "PA", "text": "go" });
@@ -640,29 +639,28 @@ async fn a_phone_chooses_only_what_the_catalog_offers() {
         (4, json!({ "model": "evil" })),
         (
             5,
-            json!({ "model": model.model_ref, "effort": "--dangerously" }),
+            json!({ "model": model.model_ref, "flags": { (model.flags[1].id.clone()): "--dangerously" } }),
         ),
-        // The chat's own model is not in the catalog, so no effort of it is known.
-        (6, json!({ "effort": "high" })),
+        // The chat's own model is not in the catalog, so no flag of it is known.
+        (6, json!({ "flags": { "effort": "high" } })),
     ] {
         let f = raw.call(id, "phone.send", send(extra)).await;
         assert_eq!(f["error"]["code"], "badArgs", "{f}");
     }
     assert!(sent.lock().is_empty());
-    let level = &effort.options.last().unwrap().value;
-    let extra = json!({
-        "mode": "ask", "model": model.model_ref, "effort": level,
-        "flags": { "permissionMode": "bypassPermissions" },
-    });
+    let last: serde_json::Map<String, Value> = model
+        .flags
+        .iter()
+        .map(|d| (d.id.clone(), json!(d.options.last().unwrap().value)))
+        .collect();
+    let mut wanted = last.clone();
+    wanted.insert("permissionMode".into(), json!("bypassPermissions"));
+    let extra = json!({ "mode": "ask", "model": model.model_ref, "flags": wanted });
     let f = raw.call(7, "phone.send", send(extra)).await;
     assert!(f["error"].is_null(), "{f}");
     let got = sent.lock()[0].clone();
     assert_eq!((&got[3], &got[6]), (&json!(model.model_ref), &json!("ask")));
-    assert_eq!(got[4]["effort"], *level);
-    let known: Vec<&str> = model.flags.iter().map(|f| f.id.as_str()).collect();
-    for flag in got[4].as_object().unwrap().keys() {
-        assert!(known.contains(&flag.as_str()), "{flag}");
-    }
+    assert_eq!(got[4], Value::Object(last));
     // A workflow's chat keeps its mode.
     let f = raw
         .call(

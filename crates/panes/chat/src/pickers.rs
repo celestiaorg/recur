@@ -22,11 +22,10 @@ use crate::style::hsla;
 
 const SEP: char = '\u{1f}';
 
-/// `isBoolDim`: two options, `true` and `false`.
+/// `isBoolDim`: two options, one of them `false` (the other is `true`, or a value such as Codex's
+/// `priority` tier).
 pub fn is_bool_dim(d: &FlagDimension) -> bool {
-    d.options.len() == 2
-        && d.options.iter().any(|o| o.value == "true")
-        && d.options.iter().any(|o| o.value == "false")
+    d.options.len() == 2 && d.options.iter().any(|o| o.value == "false")
 }
 
 /// `summaryToken`: a bool dimension shows its name when on and nothing when off; others show
@@ -36,7 +35,7 @@ pub fn summary_token(d: &FlagDimension, v: Option<&str>) -> String {
         return String::new();
     };
     if is_bool_dim(d) {
-        return if v == "true" {
+        return if v != "false" {
             d.label.clone()
         } else {
             String::new()
@@ -695,5 +694,14 @@ mod tests {
         sel.insert("fast".into(), "true".into());
         assert_eq!(flags_summary(&[fast.clone(), effort], &sel), "Fast · High");
         assert_eq!(flags_summary(&[fast], &FlagMap::new()), "-");
+        let tier = dim(
+            "fast",
+            "Fast",
+            &[("priority", "On", false), ("false", "Off", true)],
+        );
+        sel.insert("fast".into(), "priority".into());
+        assert_eq!(flags_summary(&[tier.clone()], &sel), "Fast");
+        sel.insert("fast".into(), "false".into());
+        assert_eq!(flags_summary(&[tier], &sel), "-");
     }
 }

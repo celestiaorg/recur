@@ -22,7 +22,7 @@ export function open(project) {
   const shown = git.filter((p) => !p.hidden || p.id === project);
   const projects = shown.length ? shown : git;
   if (!projects.length) return toast("Add a project in Recur on the host first.", true);
-  const state = { mode: "agent", model: "", effort: undefined, base: "", text: "", ...kept() };
+  const state = { mode: "agent", model: "", flags: undefined, base: "", text: "", ...kept() };
   if (project) state.project = project;
   if (!projects.some((p) => p.id === state.project)) state.project = projects[0].id;
   const keep = () => localStorage.setItem(KEPT, JSON.stringify({ project: state.project, mode: state.mode, text: state.text, on: state.on }));
@@ -69,7 +69,7 @@ export function open(project) {
     const prompt = state.text.trim();
     const made = await app.call("phone.create", {
       project_id: state.project, base_branch: state.base, mode: state.mode,
-      model: state.model, effort: state.effort, simplify: state.simplify, prompt, images: images(),
+      model: state.model, flags: state.flags, effort: state.flags?.effort, simplify: state.simplify, prompt, images: images(),
       ...(elsewhere && { machine: state.machine }),
     });
     arriving(made.id, made.code, prompt, images());
@@ -103,7 +103,7 @@ export function open(project) {
       state.machine = key;
       state.on = { ...state.on, [state.project]: key };
       state.model = "";
-      state.effort = undefined;
+      state.flags = undefined;
       keep();
       placed();
       branches();

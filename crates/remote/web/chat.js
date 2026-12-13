@@ -53,7 +53,7 @@ try {
 } catch {
   // No drafts.
 }
-/** Mode, model and effort chosen for the next message. */
+/** Mode, model and flags chosen for the next message. */
 const picks = new Map();
 /** Images chosen for the next message (`{id, name, mime, data}`), while the page runs; `new` holds
  *  a new workspace's. */
@@ -1362,7 +1362,8 @@ class Chat {
     this.drawTail();
     this.toBottom();
     try {
-      const out = await post(key, message, { workspace_id: this.ws, code: this.code, text, images, ...chosen });
+      // `effort` for hosts from before `flags`.
+      const out = await post(key, message, { workspace_id: this.ws, code: this.code, text, images, ...chosen, effort: chosen?.flags?.effort });
       this.sending = this.sending.filter((s) => s !== entry);
       // A prompt action goes to the chat the host picked for it, which answers once its turn begins.
       const note = out?.code ? out.note : out;
@@ -1558,8 +1559,8 @@ function simplifyPick(simplify, machine, set) {
   }, h("span.face", null, icon("feather"), h("span", null, on ? "On" : "Off")));
 }
 
-/** The mode, model and effort chips of a composer, with what each shows; in Autopilot, its workflow and policy. */
-function parts({ mode, model, effort, workflow, policy, machine = "", fixed, autopilot, set }) {
+/** The mode, model and flag chips of a composer, with what each shows; in Autopilot, its workflow and policy. */
+function parts({ mode, model, flags, effort, workflow, policy, machine = "", fixed, autopilot, set }) {
   if (fixed) return { mode: "loop", rows: [["Mode", h("span.pick.fixed", null, h("span.face", null, modeIcon("loop"), modeLabel("loop")))]] };
   const offered = autopilot ? [...MODES, "loop"] : MODES;
   const now = offered.includes(mode) ? mode : "agent";
@@ -1588,29 +1589,40 @@ function parts({ mode, model, effort, workflow, policy, machine = "", fixed, aut
   const groups = offers.groups.map((g) => [g.label, g.models.map((m) => [m.ref, m.label]), PROVIDER[g.provider] || "generic"]);
   const known = all.find((m) => m.ref === at);
   if (!known) groups.unshift(["Current", [[at, at ? at.slice(at.indexOf("/") + 1) : "Default model"]], PROVIDER[at.split("/")[0]] || "generic"]);
+  // As the host: a flag is what was chosen where the model offers it, else the model's default.
+  const shown = (m, from) => Object.fromEntries((m?.flags || []).map((d) => {
+    const offered = (v) => d.options.find((o) => o.value === v);
+    return [d.id, (offered(from?.[d.id]) || d.options.find((o) => o.default) || d.options[0])?.value];
+  }));
+  // A host from before `flags` sends only `effort`.
+  const own = (x) => x?.flags ?? (x?.effort && { effort: x.effort });
+  const picked = shown(known, model ? own({ flags, effort }) : { ...own(offers.defaults?.[now]), ...own({ flags, effort }) });
   const models = pick({
     label: "Model", value: at, groups, className: ".model", tiered: true,
     face: (ref, text) => [icon(PROVIDER[ref.split("/")[0]] || "generic"), h("span", null, text)],
-    onchange: (m) => set({ model: m, effort: undefined }),
+    onchange: (m) => set({ model: m, flags: shown(all.find((x) => x.ref === m), picked) }),
   });
   const said = { name: known?.label || groups[0][1][0][1] };
   const rows = [["Mode", modes], ["Model", models]];
-  const efforts = known?.flags?.find((f) => f.id === "effort")?.options;
-  if (efforts?.length) {
-    const fallback = model ? efforts.find((o) => o.default) || efforts[0] : null;
-    const level = efforts.find((o) => o.value === (effort ?? offers.defaults?.[now]?.effort)) || fallback || efforts[0];
-    said.effort = level.label;
-    rows.push(["Effort", pick({
-      label: "Effort", value: level.value, className: ".effort",
-      groups: [["", efforts.map((o) => [o.value, o.label])]],
-      onchange: (v) => set({ model: at, effort: v }),
+  const tokens = [];
+  for (const d of known?.flags || []) {
+    if (!d.options.length) continue;
+    const value = picked[d.id];
+    // As the desktop's chip: an on/off flag (two options, one `false`) shows its name when on, others their value.
+    const toggle = d.options.length === 2 && d.options.some((o) => o.value === "false");
+    tokens.push(toggle ? value !== "false" && d.label : d.options.find((o) => o.value === value)?.label);
+    rows.push([d.label, pick({
+      label: d.label, value, className: d.id === "effort" ? ".effort" : ".flag",
+      groups: [["", d.options.map((o) => [o.value, o.label])]],
+      onchange: (v) => set({ model: at, flags: { ...picked, [d.id]: v } }),
     })]);
   }
+  said.effort = tokens.filter(Boolean).join(" · ");
   return { mode: now, ...said, rows };
 }
 
 /**
- * A composer's mode, model, effort and Simplify behind one chip, like mobile chat apps: the chip
+ * A composer's mode, model, flags and Simplify behind one chip, like mobile chat apps: the chip
  * shows them (Simplify only when on), its sheet changes them. `fill(state)` redraws both, so an open sheet stays open.
  */
 export function choices() {

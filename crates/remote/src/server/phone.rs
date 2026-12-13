@@ -1,7 +1,7 @@
 //! What the phone page calls beyond the service methods `methods.txt` gives it: small read models
 //! (a service's own lists carry project environments, whole diffs and transcripts) and writes
-//! that take only what a phone may choose. Of a model's flags that is its effort, from the values
-//! the host's catalog offers. A phone may attach images to a message or a new workspace, and
+//! that take only what a phone may choose. Of a model's flags that is any value the host's catalog
+//! offers. A phone may attach images to a message or a new workspace, and
 //! cannot pass display text or a fresh session, or start Autopilot. On a pull request it may
 //! approve, comment in the conversation, and merge the way the project's settings say. On a workspace it may run the git actions the
 //! desktop's titlebar offers it then, the same way.
@@ -101,8 +101,6 @@ const MAX_ARTIFACT: usize = 8 << 20;
 const MAX_HITS: usize = 25;
 const MAX_PIC: usize = 32 * 1024;
 const MAX_THINKING: usize = 8 * 1024;
-/// The one flag of a model that a phone may set.
-const EFFORT: &str = "effort";
 const RENDER_TIMEOUT: Duration = Duration::from_secs(2);
 const SETUP_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const SETUP_POLL: Duration = Duration::from_secs(5);
@@ -539,8 +537,7 @@ async fn models(s: &Services, machine: &str) -> Result<Value> {
         .iter()
         .map(|mode| {
             let d = resolved_default_for_mode(mode, Some(&settings), &catalog);
-            let effort = d.flags.get(EFFORT);
-            (*mode, json!({ "model": d.model, "effort": effort }))
+            (*mode, json!({ "model": d.model, "flags": d.flags }))
         })
         .collect();
     let item = |id: &str, name: &str, hint: &str| json!({ "id": id, "name": name, "hint": hint });
@@ -1183,7 +1180,7 @@ fn pick_json(c: &WorkspaceChatSelection, tab: Option<&WorkspaceChatTab>, w: &Wor
         None => (own("", &w.loop_id), own("", &w.policy_id)),
     };
     json!({
-        "mode": c.mode, "model": c.model, "effort": c.flags.get(EFFORT), "simplify": c.simplify,
+        "mode": c.mode, "model": c.model, "flags": c.flags, "simplify": c.simplify,
         "workflow": workflow, "policy": policy,
     })
 }
@@ -1388,28 +1385,26 @@ fn bad(e: &str) -> CallError {
     CallError::new(ErrorCode::BadArgs, e)
 }
 
-/// `model`'s flags: what `chosen` has for it, its defaults for the rest, and `effort` if the
-/// catalog offers it.
-fn flags(model: &ModelChoice, chosen: &Flags, effort: &str) -> Result<Flags> {
+/// `model`'s flags: what `wanted` has for it, else what `chosen` has, else its defaults. A wanted
+/// flag the model does not have is dropped; a value it does not offer is refused.
+fn flags(model: &ModelChoice, chosen: &Flags, wanted: &Flags) -> Result<Flags> {
     let mut flags = Flags::new();
     for d in &model.flags {
-        let kept = chosen
-            .get(&d.id)
-            .filter(|v| d.options.iter().any(|o| &o.value == *v));
-        let value = match kept {
+        let offers = |v: &&String| d.options.iter().any(|o| &o.value == *v);
+        let asked = wanted.get(&d.id);
+        if asked.is_some_and(|v| !offers(&v)) {
+            return Err(bad(&format!(
+                "this model does not offer that {}",
+                d.label.to_lowercase()
+            )));
+        }
+        let value = match asked.or(chosen.get(&d.id).filter(offers)) {
             Some(v) => v,
             None => d.default_value(),
         };
         if !value.is_empty() {
             flags.insert(d.id.clone(), value.to_owned());
         }
-    }
-    if !effort.is_empty() {
-        let known = model.flags.iter().find(|d| d.id == EFFORT);
-        if !known.is_some_and(|d| d.options.iter().any(|o| o.value == effort)) {
-            return Err(bad("this model does not offer that effort"));
-        }
-        flags.insert(EFFORT.into(), effort.to_owned());
     }
     Ok(flags)
 }
@@ -1624,6 +1619,7 @@ async fn artifact(s: &Services, ws: &str, id: &str) -> Result<Value> {
 
 async fn send(s: &Services, args: &mut Args) -> Result<Value> {
     let images: Vec<ChatAttachment> = args.take::<Option<_>>("images")?.unwrap_or_default();
+    let wanted: Flags = args.take::<Option<_>>("flags")?.unwrap_or_default();
     let (ws, code, text) = (args.str("workspace_id"), args.str("code"), args.str("text"));
     if text.trim().is_empty() && images.is_empty() {
         return Err(CallError::new(ErrorCode::BadArgs, "the message is empty"));
@@ -1638,11 +1634,11 @@ async fn send(s: &Services, args: &mut Args) -> Result<Value> {
     let here = code == args.str("code");
     let chosen = s.workspaces.workspace_chat_selection(ws, code).await?;
     let walks = code == "MA" || tabs.iter().any(|t| t.code == code && t.loop_started);
-    let (mode, model, effort) = match &routed {
+    let (mode, model, wanted) = match &routed {
         // The phone's choices were for the chat it typed in.
-        Some((_, mode, _)) if !here => (mode.as_str(), "", ""),
-        Some((_, mode, _)) => (mode.as_str(), args.str("model"), args.str("effort")),
-        None => (args.str("mode"), args.str("model"), args.str("effort")),
+        Some((_, mode, _)) if !here => (mode.as_str(), "", Flags::new()),
+        Some((_, mode, _)) => (mode.as_str(), args.str("model"), wanted),
+        None => (args.str("mode"), args.str("model"), wanted),
     };
     let autopilot = mode == CHAT_MODE_LOOP;
     if !mode.is_empty()
@@ -1676,7 +1672,7 @@ async fn send(s: &Services, args: &mut Args) -> Result<Value> {
             .await?;
     }
     let mut pick = (chosen.model.clone(), chosen.flags.clone());
-    if !model.is_empty() || !effort.is_empty() {
+    if !model.is_empty() || !wanted.is_empty() {
         let place = s.machines.place(ws).unwrap_or_default();
         let m = offered(
             s,
@@ -1688,7 +1684,7 @@ async fn send(s: &Services, args: &mut Args) -> Result<Value> {
             },
         )
         .await?;
-        pick = (m.model_ref.clone(), flags(&m, &chosen.flags, effort)?);
+        pick = (m.model_ref.clone(), flags(&m, &chosen.flags, &wanted)?);
     }
     // A pair chat's session may not exist yet; only the selection creates it, as on the desktop.
     match args.0.get("simplify").and_then(Value::as_bool) {
@@ -1791,6 +1787,7 @@ async fn said_elsewhere(s: &Services, ws: &str, code: &str, reply: &str) -> Resu
 
 async fn create(s: &Services, args: &mut Args) -> Result<Value> {
     let images: Vec<ChatAttachment> = args.take::<Option<_>>("images")?.unwrap_or_default();
+    let wanted: Flags = args.take::<Option<_>>("flags")?.unwrap_or_default();
     let (mode, model, prompt) = (args.str("mode"), args.str("model"), args.str("prompt"));
     let simplify = args.0.get("simplify").and_then(Value::as_bool);
     if !MODES.contains(&mode) {
@@ -1817,7 +1814,7 @@ async fn create(s: &Services, args: &mut Args) -> Result<Value> {
     let mut chosen = Flags::new();
     if !model.is_empty() {
         let model = offered(s, &place, model).await?;
-        chosen = flags(&model, &Flags::new(), args.str("effort"))?;
+        chosen = flags(&model, &Flags::new(), &wanted)?;
     }
     if let Some((provider, profile)) = profile {
         let start = SandboxStart {

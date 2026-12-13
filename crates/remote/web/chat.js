@@ -725,6 +725,8 @@ class Chat {
         return this.turn(r, last);
       case "fanout":
         return fanout(r);
+      case "agent":
+        return h("p.caps", null, r.text);
       case "fact":
         return html(h("div.note.left"), r.html);
       case "stopped":
@@ -1430,7 +1432,8 @@ function later(rows, at) {
 function group(rows) {
   const out = [];
   rows.forEach((r, n) => {
-    if (r.k === "agent") {
+    // A host from before specialist rows sends a bare heading, its turn as the rows after it.
+    if (r.k === "agent" && r.rows) {
       if (out.at(-1)?.agents) out.at(-1).rows.push(r);
       else out.push({ agents: true, rows: [r] });
       return;

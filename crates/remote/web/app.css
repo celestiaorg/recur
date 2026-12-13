@@ -441,7 +441,7 @@ body.typing .screen .foot { padding-bottom: 8px !important; }
 .attached:empty { display: none; }
 .thumb { position: relative; flex: none; }
 .thumb img { display: block; width: 64px; height: 64px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
-.thumb button { position: absolute; top: -6px; right: -6px; width: 24px; height: 24px; border-radius: 12px; display: grid; place-items: center; background: var(--pane-2); border: 1px solid var(--line-bright); color: var(--muted-t); }
+.thumb button + button { position: absolute; top: -6px; right: -6px; width: 24px; height: 24px; border-radius: 12px; display: grid; place-items: center; background: var(--pane-2); border: 1px solid var(--line-bright); color: var(--muted-t); }
 .thumb button .icon { width: .875rem; height: .875rem; }
 .send { flex: none; display: flex; gap: 8px; margin-left: auto; }
 .go, .stop { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; background: var(--amber); color: var(--on-amber); }

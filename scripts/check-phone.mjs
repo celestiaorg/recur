@@ -318,9 +318,18 @@ try {
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
   await at(".composer input[type=file]").setInputFiles({ name: "dot.png", mimeType: "image/png", buffer: png });
   await expect(at(".attached img")).toHaveCount(1);
+  const whole = page.locator(".sheet img.whole");
+  await at(".attached").getByRole("button", { name: "Open dot.png" }).click();
+  await expect(whole).toHaveAttribute("src", /^data:image\/png;base64,/);
+  await page.locator(".sheet").getByRole("button", { name: "Close" }).click();
+  await expect(whole).toHaveCount(0);
   await at(".composer").getByRole("button", { name: "Send" }).click();
   await expect(at(".attached img")).toHaveCount(0);
   await expect(at(".user:not(.sending) .pics img").last()).toHaveAttribute("src", /^data:image\/png;base64,/);
+  await at(".user:not(.sending) .pics button").last().click();
+  await expect(whole).toHaveAttribute("src", /^data:image\/png;base64,/);
+  await page.locator(".sheet").getByRole("button", { name: "Close" }).click();
+  await expect(whole).toHaveCount(0);
   assert.deepEqual((await calls("send_workspace_message")).at(-1).attachments, 1);
 
   await cmd("busy", { ws: "LOOP-2231", code: "PA", on: true });

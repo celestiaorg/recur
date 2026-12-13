@@ -145,9 +145,17 @@ export async function addImages(input, have) {
   }
 }
 
+/** An image that opens whole on a tap. */
+function openable(src, name) {
+  const img = h("img", { src, alt: name || "Image" });
+  const el = h("button", { "aria-label": `Open ${name || "image"}`,
+    onclick: () => img.src && nav.sheet({ title: name || "Image", body: h("img.whole", { src: img.src, alt: name || "Image" }), full: true }) }, img);
+  return { el, img };
+}
+
 /** A composer's images, each with a button that removes it. */
 export const thumbs = (list, remove) => list.map((p) => h("span.thumb", null,
-  h("img", { src: `data:${p.mime};base64,${p.data}`, alt: p.name }),
+  openable(`data:${p.mime};base64,${p.data}`, p.name).el,
   h("button", { "aria-label": `Remove ${p.name || "image"}`, onclick: () => remove(p) }, icon("x"))));
 
 /** A user message's image, fetched once. */
@@ -722,8 +730,7 @@ class Chat {
 
   /** Fetched once scrolled near, shown once it came; a tap opens it whole. */
   picture({ file, name }) {
-    const img = h("img", { alt: name || "Image" });
-    const el = h("button", { "aria-label": `Open ${name || "image"}`, onclick: () => img.src && nav.sheet({ title: name || "Image", body: h("img.whole", { src: img.src, alt: name || "Image" }), full: true }) }, img);
+    const { el, img } = openable(undefined, name);
     unseen.set(el, () => fetchPicture(this.ws, file).then((src) => {
       img.src = src;
     }, () => el.replaceChildren(h("span.faint", null, name || "Image"))));
@@ -873,7 +880,7 @@ class Chat {
     const els = [
       ...this.notes.map((n) => h("p.note", null, n)),
       ...this.sending.map((s) => s.routes && !s.error ? working(`Running ${s.text.split(/\s/)[0]}…`) : h("div.user.sending", null, s.text,
-        s.images?.length > 0 && h("div.pics", null, ...s.images.map((p) => h("img", { src: `data:${p.mime};base64,${p.data}`, alt: p.name }))),
+        s.images?.length > 0 && h("div.pics", null, ...s.images.map((p) => openable(`data:${p.mime};base64,${p.data}`, p.name).el)),
         h("span.faint", null, s.error || (this.info?.settingUp ? "Sends when the worktree is ready" : "Sending…")))),
     ];
     if (this.live && !this.live.done) els.push(this.live.el);

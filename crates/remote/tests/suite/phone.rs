@@ -115,6 +115,12 @@ async fn the_page_and_its_files_are_served() {
     }
     let (status, _, _) = get(&host, "POST", "/").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = get(&host, "GET", "/dev/pair").await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "only `mise run dev:phone` pairs itself"
+    );
 }
 
 #[tokio::test]

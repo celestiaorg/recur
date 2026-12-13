@@ -10,7 +10,7 @@ env = { RECUR_LICENSES_MD = "target/licenses.md" }
 run = "cargo run -p recur-desktop --profile human"
 
 ["dev:phone"]
-description = "`mise run dev` serving the phone page from crates/remote/web on 127.0.0.1:$PORT (each Recur workspace has its own; 7395 without one), no relay, so an edit shows on reload; pair from Settings > Machines > Pair a phone with http://127.0.0.1:$PORT as the address"
+description = "`mise run dev` serving the phone page from crates/remote/web on 127.0.0.1:$PORT (each Recur workspace has its own; 7395 without one), no relay, so an edit shows on reload; open http://127.0.0.1:$PORT and the page pairs itself"
 run = 'RECUR_PHONE_WEB="$PWD/crates/remote/web" RECUR_REMOTE_LISTEN="127.0.0.1:${PORT:-7395}" mise run dev'
 
 ["dev:hosts"]

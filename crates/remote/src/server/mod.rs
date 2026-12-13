@@ -44,7 +44,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::blocks::block;
 use crate::client::Ws;
-use crate::devices::{Device, Devices, PairError, random_hex};
+use crate::devices::{Device, DeviceKind, Devices, PairError, random_hex};
 use crate::hooks::ClientHooks;
 use crate::listen::check_listen;
 use crate::methods::{Scope, event_scope};
@@ -710,6 +710,16 @@ async fn route(
             &serde_json::json!({ "product": "recur", "protocol": PROTOCOL }),
         ),
         (&Method::POST, "/pair") => pair(&hubs.own, ip, req).await,
+        // `mise run dev:phone`: the page pairs itself, since each workspace has its own data dir
+        // and port. A loopback `Host` keeps a DNS-rebound site from asking.
+        (&Method::GET, "/dev/pair")
+            if web::dev_dir().is_some() && ip.is_loopback() && loopback_host(req.headers()) =>
+        {
+            match hubs.own.devices.new_code(DeviceKind::Phone) {
+                Ok(code) => reply(StatusCode::OK, &serde_json::json!({ "code": code })),
+                Err(e) => refuse(StatusCode::TOO_MANY_REQUESTS, &e),
+            }
+        }
         (&Method::GET, "/ws") => upgrade(hubs, tasks, slot, ip, req, Door::Clients),
         (&Method::GET, "/runner") if hubs.own.opts.router.is_some() => {
             upgrade(hubs, tasks, slot, ip, req, Door::Machines)
@@ -719,6 +729,21 @@ async fn route(
         }
         _ => refuse(StatusCode::NOT_FOUND, "not found"),
     }
+}
+
+fn loopback_host(headers: &HeaderMap) -> bool {
+    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    let name = if host.ends_with(']') {
+        host
+    } else {
+        host.rsplit_once(':').map_or(host, |(name, _)| name)
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "[::1]"
+    )
 }
 
 /// A browser may connect only from the page this host served: the `Origin` it sends must be the
@@ -880,5 +905,31 @@ mod tests {
         ] {
             assert!(!check(Some(bad), "127.0.0.1:7391"), "{bad}");
         }
+    }
+
+    #[test]
+    fn loopback_hosts() {
+        let check = |host: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+            loopback_host(&h)
+        };
+        for good in [
+            "127.0.0.1:7395",
+            "localhost:7395",
+            "LocalHost",
+            "[::1]:7395",
+            "[::1]",
+        ] {
+            assert!(check(good), "{good}");
+        }
+        for bad in [
+            "evil.example:7395",
+            "127.0.0.1.evil.example",
+            "localhost.evil:7395",
+        ] {
+            assert!(!check(bad), "{bad}");
+        }
+        assert!(!loopback_host(&HeaderMap::new()));
     }
 }

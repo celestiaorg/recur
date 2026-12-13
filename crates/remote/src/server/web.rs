@@ -147,7 +147,7 @@ const ROOT: &[(&str, &str, &str)] = &[
 
 /// `RECUR_PHONE_WEB=<crates/remote/web>` in a debug build serves the page's own files from
 /// there, read on every request, so an edit shows on reload (`mise run dev:phone`).
-fn dev_dir() -> Option<&'static Path> {
+pub(super) fn dev_dir() -> Option<&'static Path> {
     if !cfg!(debug_assertions) {
         return None;
     }

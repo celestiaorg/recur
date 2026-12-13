@@ -7,7 +7,7 @@ import * as home from "./home.js";
 import * as inbox from "./inbox.js";
 import * as ask from "./ask.js";
 import * as nav from "./nav.js";
-import { Host } from "./net.js";
+import { Host, pair } from "./net.js";
 import * as prs from "./prs.js";
 import * as settings from "./settings.js";
 import { SERVICE_WORKER, badge, h, icon, plural, toast } from "./ui.js";
@@ -192,6 +192,18 @@ function pairing() {
   nav.configure({ screens: { pair: { open: (frame) => settings.pairing(frame, link, app.host) } }, roots: ["pair"], changed: () => {} });
   history.replaceState({ n: 0 }, "", location.pathname);
   nav.start();
+}
+
+/** `mise run dev:phone` hands out a code; other hosts answer 404. */
+async function devPair() {
+  try {
+    const res = await fetch("/dev/pair");
+    if (!res.ok) return;
+    const { token } = await pair((await res.json()).code, "Dev browser");
+    paired(token, null);
+  } catch {
+    // The pairing screen stays.
+  }
 }
 
 function start() {
@@ -490,4 +502,7 @@ navigator.serviceWorker?.addEventListener("message", (e) => {
 
 // A link to another host pairs it too; the host's own page has one host.
 if (link.peer) pairing();
-else start();
+else if (!localStorage.getItem(TOKEN) && !("site" in document.documentElement.dataset)) {
+  pairing();
+  devPair();
+} else start();

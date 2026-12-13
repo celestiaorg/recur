@@ -120,15 +120,16 @@ fn a_sprite_from_nothing_to_deleted_and_back() {
         "{per_hour}"
     );
 
-    // A message wakes it, though the provider is slow to allow it.
+    // A message wakes it once, though the provider is slow to allow it.
+    let wakes = || fake.state.lock().sprites.values().next().unwrap().wakes;
+    let before = wakes();
     fake.fault(
         "GET /v1/sprites/recur-",
         Fault::Status(429, r#"{"error":"rate_limited"}"#, Some("1")),
     );
     w.send(&id, "and this").unwrap();
     assert_eq!(w.times("and this"), 1);
-    let wakes = fake.state.lock().sprites.values().next().unwrap().wakes;
-    assert_eq!(wakes, 1, "{:#?}", fake.state.lock().log);
+    assert_eq!(wakes() - before, 1, "{:#?}", fake.state.lock().log);
     until("asleep again", asleep);
 
     // Its end comes in the middle of work: the keeper lets go, and what was on disk is kept.

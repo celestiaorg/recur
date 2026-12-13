@@ -708,7 +708,7 @@ mod tests {
             &[("priority", "On", false), ("false", "Off", true)],
         );
         sel.insert("fast".into(), "priority".into());
-        assert_eq!(flags_summary(&[tier.clone()], &sel), "Fast");
+        assert_eq!(flags_summary(std::slice::from_ref(&tier), &sel), "Fast");
         sel.insert("fast".into(), "false".into());
         assert_eq!(flags_summary(&[tier], &sel), "-");
     }

@@ -280,6 +280,12 @@ body.typing .sheet { padding-bottom: 0; }
 .about .menu { margin: 0 calc(-1 * var(--pad)); }
 .in { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: .8125rem; color: var(--muted-t); }
 .in .icon { width: .75rem; height: .75rem; color: var(--faint-t); }
+.facts { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 2px 16px; margin: 0; }
+.facts dt { font: 400 .6875rem/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--faint-t); }
+.facts dd { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 32px; margin: 0; font-size: .8125rem; color: var(--muted-t); }
+.facts dd > span:not(.pic, .place) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.facts dd .icon { width: .875rem; height: .875rem; color: var(--faint-t); }
+.facts .target-pick { max-width: 100%; min-height: 32px; margin-left: -8px; }
 .detail { padding: 0 var(--pad); display: grid; gap: 10px; min-width: 0; }
 .detail > * { min-width: 0; }
 .loc { font: .75rem/1.5 var(--mono); color: var(--muted-t); }

@@ -372,7 +372,7 @@ workspaces.retry_loop phone
 workspaces.retry_workspace_setup desktop
 workspaces.send_workspace_message desktop
 workspaces.set_chat_ui_occluded desktop custom
-workspaces.set_workspace_base_branch desktop
+workspaces.set_workspace_base_branch phone
 workspaces.set_workspace_chat_focus phone custom
 workspaces.set_workspace_issue desktop
 workspaces.set_workspace_loop_policy desktop

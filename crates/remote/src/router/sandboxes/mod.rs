@@ -100,6 +100,7 @@ const WAKES: &[&str] = &[
     "workspaces.retry_loop",
     "workspaces.retry_workspace_setup",
     "workspaces.send_workspace_message",
+    "workspaces.set_workspace_base_branch",
     "workspaces.update_workspace_with_base",
 ];
 

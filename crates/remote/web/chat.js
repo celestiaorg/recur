@@ -9,7 +9,7 @@ import * as nav from "./nav.js";
 import { HostError, randomId } from "./net.js";
 import {
   MODES, OFFLINE, act, ago, base, copy, copyButton, dir, duration, findingTitle, h, html, icon, longPress, menu, modeIcon,
-  modeLabel, pick, place, plural, reduced, severity, skeleton, toast, visible,
+  modeLabel, pic, pick, place, plural, reduced, severity, skeleton, toast, visible,
 } from "./ui.js";
 
 const PAGE = 60;
@@ -1033,9 +1033,12 @@ class Chat {
       return [GIT[action], label, CONFIRM_GIT.includes(action) ? () => menu(`${label}?`, [[GIT[action], label, run]]) : run];
     });
     box = actions({ ...w, ...info, pr: info.pr || w.pr }, h("div.about", null,
-      h("p.in", null, project && h("span", null, project.name), h("span.branch", null, visible(info.branch)),
-        !info.main && info.base && [icon("chevron-right"), h("span.branch.plain", null, visible(info.base))]),
-      where && h("p.in", null, placeIcon(this.listed || w), h("span", null, where)),
+      h("dl.facts", null,
+        project && [h("dt", null, "Project"), h("dd", null, pic(project), h("span", null, project.name))],
+        info.branch && [h("dt", null, "Branch"), h("dd", null, h("span.branch.plain", null, visible(info.branch)))],
+        !info.main && info.base && [h("dt", null, "Target"),
+          h("dd", null, this.closed ? h("span.branch.plain", null, visible(info.base)) : this.target(info))],
+        where && [h("dt", null, "Runs on"), h("dd", null, placeIcon(this.listed || w), h("span", null, where))]),
       info.ran && h("p.faint", null, `Workflow ${info.state}`)),
     h("div.about", null,
       h("h3", null, "Chats"), h("div.menu.chats", null, info.tabs.map((t) => h("div.chat", null,
@@ -1049,6 +1052,38 @@ class Chat {
       info.findings?.length > 0 && [h("h3", null, plural(info.findings.length, "finding")), findings(info.findings)],
       info.artifacts?.length > 0 && [h("h3", null, "Artifacts"), h("div.menu", null, info.artifacts.map((a) =>
         h("button", { onclick: () => box.close().then(() => this.artifact(a)) }, icon("file"), h("span", null, a.title || a.id))))]), git);
+  }
+
+  /** The branch it merges into: diffs and its PR compare against it. */
+  target(info) {
+    let groups = [["", [[info.base, visible(info.base)]]]];
+    let at = info.base;
+    const el = pick({
+      label: "Target branch", value: info.base, groups, className: ".target-pick",
+      face: (_, name) => h("span.branch.plain", null, name),
+      onchange: async (b) => {
+        el.disabled = true;
+        try {
+          await app.call("workspaces.set_workspace_base_branch", { workspace_id: this.ws, base_branch: b });
+          at = b;
+          toast(`Target branch is now ${visible(b)}`);
+        } catch (e) {
+          el.fill(groups, at);
+          toast(e.message, true);
+        } finally {
+          el.disabled = false;
+        }
+        if (!this.gone) this.loadInfo();
+      },
+    });
+    app.call("projects.list_branches", { project_id: info.project }).then((list) => {
+      const named = new Map();
+      for (const b of list) if (b.name !== info.branch) named.set(b.group, [...(named.get(b.group) || []), [b.name, visible(b.name)]]);
+      groups = [...named].map(([label, names]) => [label || "Branches", names]);
+      if (!list.some((b) => b.name === info.base)) groups.unshift(["", [[info.base, visible(info.base)]]]);
+      el.fill(groups, el.value);
+    }, () => {});
+    return el;
   }
 
   async artifact(a) {

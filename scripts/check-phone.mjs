@@ -737,6 +737,16 @@ try {
   await expect(at(".chat-tabs button")).toHaveCount(3);
   await expect.poll(() => page.url()).toBe(firstChat);
   await expect(at(".chat-tabs [aria-current]")).toHaveCount(1);
+  // The target branch changes from the sheet, as the desktop's picker does.
+  await at(".heading").click();
+  await expect(chip(sheet, "Target branch")).toHaveAttribute("value", "main");
+  await choose(chip(sheet, "Target branch"), "develop");
+  await expect(page.locator(".toast").last()).toHaveText("Target branch is now develop");
+  await expect(chip(sheet, "Target branch")).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await at(".heading").click();
+  await expect(chip(sheet, "Target branch")).toHaveAttribute("value", "develop");
+  await page.keyboard.press("Escape");
   await back();
   // Swiping a row left shows Remove, which asks the same.
   const swiped = at(".ws").filter({ hasText: "Investigate why" });
@@ -931,7 +941,7 @@ try {
   await go("#/ws/LOOP-2231/PA");
   await expect(at(".away-note")).toContainText("Finished and asleep.");
   await at(".heading").click();
-  await expect(sheet.locator(".about .in").last()).toHaveText("Small sandbox on Docker");
+  await expect(sheet.locator(".facts dd").last()).toHaveText("Small sandbox on Docker");
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
   // It may be written to: what is sent wakes it.

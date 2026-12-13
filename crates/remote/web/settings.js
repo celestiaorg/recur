@@ -2,7 +2,7 @@
 
 import { app, parseLink } from "./app.js";
 import { pair } from "./net.js";
-import { act, h, pick, toast } from "./ui.js";
+import { act, h, level, pick, toast } from "./ui.js";
 
 const ua = navigator.userAgent;
 const iOS = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
@@ -251,11 +251,50 @@ const setting = (label, value, mono) => h("div.setting", null, h("span", null, l
   ? h(mono ? "span.value.mono" : "span.value", null, value) : value);
 const section = (title, ...rows) => h("section.settings", null, h("h2.caps", null, title), h("div.card", null, rows));
 
+// ---- usage ----
+
+function resetIn(at) {
+  const sec = Math.max(0, Math.round((at - Date.now()) / 1000));
+  if (sec < 60) return "resets now";
+  if (sec < 3600) return `resets in ${Math.floor(sec / 60)}m`;
+  return sec < 86400 ? `resets in ${Math.floor(sec / 3600)}h` : `resets in ${Math.floor(sec / 86400)}d`;
+}
+
+function bar(pct) {
+  const fill = h("i");
+  fill.style.width = `${Math.min(100, pct)}%`;
+  return h("span.fill", { "data-level": level(pct) || undefined }, fill);
+}
+
+/** The host's plan quotas, as the desktop's sidebar meter shows them. */
+async function usage(box) {
+  if (!app.online()) return;
+  const got = await app.call("phone.usage").catch(() => null);
+  const list = got?.providers || [];
+  box.hidden = !got;
+  if (!got) return;
+  const win = (w) => {
+    const extra = w.id === "extra" && w.detail;
+    const pct = Math.round((w.usedPct || 0) * 10) / 10;
+    return h("div.quota", null,
+      h("div.quota-head", null, h("span", null, w.label), h("span.value.mono", null, extra ? w.detail : `${pct.toFixed(1)}%`)),
+      !extra && bar(pct),
+      !extra && w.detail && h("p.faint", null, w.detail),
+      w.resetsAt > 0 && h("p.faint", null, resetIn(w.resetsAt)));
+  };
+  box.replaceChildren(h("h2.caps", null, got.stale ? "Usage, last known" : "Usage"), h("div.card", null,
+    list.length ? list.map((p) => h("div.provider", null,
+      h("div.quota-head", null, h("b", null, p.name), (p.email || p.plan) && h("span.faint.mono", null, p.email || p.plan)),
+      p.error ? [h("p.bad", null, p.error), p.hint && h("p.faint", null, p.hint)] : p.windows.map(win)))
+      : h("p.note", null, "No plan quotas yet. Sign in to Claude Code, Codex or ChatGPT on the host.")));
+}
+
 export function open(frame) {
   frame.title(h("h1", null, "Settings"));
   const about = h("div.card");
   const machines = h("section.settings", { hidden: true });
   const push = h("div.card");
+  const quotas = h("section.settings", { hidden: true });
   const draw = () => {
     const w = app.host?.welcome;
     const state = { online: "Connected", offline: "Offline", connecting: "Connecting" }[app.host?.state] || "Offline";
@@ -289,6 +328,7 @@ export function open(frame) {
   frame.body.replaceChildren(
     h("section.settings", null, h("h2.caps", null, "Connection"), about),
     machines,
+    quotas,
     ...(others.length ? [h("section.settings", null, h("h2.caps", null, "Other hosts"), h("div.card", null,
       others.map((o) => setting(o.name || "A host", h("button", { onclick: () => app.switchTo(o) }, "Open"))),
       h("p.note", null, "To pair another, run ", h("code", null, "recur host pair --kind phone"), " on it and scan the code.")))] : []),
@@ -299,5 +339,6 @@ export function open(frame) {
       h("div.setting", null, forget)));
   draw();
   notifications(push);
-  return { state: draw, online: draw, lists: draw };
+  usage(quotas);
+  return { state: draw, online: () => (draw(), usage(quotas)), lists: draw };
 }

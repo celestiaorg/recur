@@ -268,6 +268,12 @@ try {
   await shot("07-workspace-sheet");
   await page.goBack();
 
+  // The last turn's context fill, as the desktop's composer ring.
+  await at(".meter").click();
+  await expect(sheet).toContainText("143k/200k");
+  await shot("07b-context-sheet");
+  await page.goBack();
+
   // Mode, model and effort for the next message, from the host's catalog, behind one chip.
   await at(".pick.choices").click();
   await shot("07a-choices-sheet");
@@ -809,6 +815,7 @@ try {
     const stored = JSON.parse(await cmd("file", { name: "push.json" }));
     assert.equal(stored.subscriptions[0].endpoint, "http://127.0.0.1:9/push/secret");
   }
+  await expect(page.locator(".provider").first()).toContainText("5-hour");
   await shot("21-settings");
   await page.goBack();
 

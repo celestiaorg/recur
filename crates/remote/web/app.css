@@ -471,6 +471,20 @@ body.typing .screen .foot { padding-bottom: 8px !important; }
 .ink :is(.k-workflow, .k-skill) { color: var(--amber-t); }
 .in-row { display: flex; align-items: center; gap: 6px; padding: 2px 6px 6px; min-width: 0; }
 .in-row > .ib { width: 40px; height: 40px; }
+.ring { width: 16px; height: 16px; transform: rotate(-90deg); fill: none; stroke-width: 2.25; stroke-linecap: round; }
+.ring circle:first-child { stroke: var(--line-bright); stroke-linecap: butt; }
+.ring circle + circle { stroke: var(--muted); }
+.ring[data-level="warm"] circle + circle, .fill[data-level="warm"] > i { stroke: var(--amber); background: var(--amber); }
+.ring[data-level="high"] circle + circle, .fill[data-level="high"] > i { stroke: var(--coral); background: var(--coral); }
+.fill { display: block; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.fill > i { display: block; height: 100%; border-radius: 2px; background: var(--muted); }
+.provider { padding: 12px 14px; border-top: 1px solid var(--line-soft); }
+.provider:first-child { border: 0; }
+.quota-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; }
+.quota-head > .faint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .75rem; }
+.quota { margin-top: 10px; font-size: .875rem; }
+.quota .fill { margin-top: 5px; }
+.quota .faint, .provider > p { margin: 3px 0 0; font-size: .75rem; }
 .attached { display: flex; gap: 8px; overflow-x: auto; padding: 10px 12px 0; }
 .attached:empty { display: none; }
 .thumb { position: relative; flex: none; }

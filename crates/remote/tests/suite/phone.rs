@@ -996,6 +996,59 @@ fn item(role: &str, kind: &str, text: &str) -> ChatItem {
 }
 
 #[tokio::test]
+async fn a_chat_reports_its_context_fill() {
+    let overrides = Overrides::default().workspace_chat_items(|_, _| {
+        Ok(vec![
+            item("user", "text", "hi"),
+            ChatItem {
+                input_tokens: 1_000,
+                cache_read_tokens: 83_000,
+                context_window: 200_000,
+                ..item("assistant", "turn", "")
+            },
+        ])
+    });
+    let overrides = overrides
+        .get_provider_usage(|_, ()| {
+            let w = json!([{ "id": "five_hour", "label": "5-hour", "usedPct": 40.0 }]);
+            Ok(serde_json::from_value(json!({ "providers": [
+                { "id": "claude-code", "name": "Claude", "windows": w },
+                { "id": "codex", "name": "Codex", "error": "Not logged in" },
+                { "id": "cursor", "name": "Cursor", "error": "Connect" },
+                { "id": "chatgpt", "name": "ChatGPT" },
+                { "id": "off", "name": "Off", "windows": w },
+            ]}))
+            .unwrap())
+        })
+        .get_settings(|_, ()| {
+            Ok(Settings {
+                disabled_providers: vec!["off".into()],
+                ..Default::default()
+            })
+        });
+    let host = Host::start(Fake::fresh(overrides).services()).await;
+    let mut raw = phone(&host).await;
+    let f = raw
+        .call(
+            1,
+            "phone.chat",
+            json!({ "workspace_id": "LOOP-2231", "code": "PA" }),
+        )
+        .await;
+    let c = &f["ok"]["context"];
+    assert_eq!((&c["used"], &c["limit"]), (&json!(84_000), &json!(200_000)));
+    assert_eq!(c["tokens"], "84k/200k");
+    let f = raw.call(2, "phone.usage", json!({})).await;
+    let ids: Vec<_> = f["ok"]["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["claude-code", "codex"], "{f}");
+}
+
+#[tokio::test]
 async fn transcripts_come_in_pages_without_tool_bodies() {
     let overrides = Overrides::default().workspace_chat_items(|_, _| {
         let mut items: Vec<ChatItem> = (0..500)

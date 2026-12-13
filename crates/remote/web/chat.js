@@ -9,7 +9,7 @@ import * as nav from "./nav.js";
 import { HostError, randomId } from "./net.js";
 import {
   MODES, OFFLINE, act, ago, base, copy, copyButton, dir, duration, findingTitle, h, html, icon, longPress, menu, modeIcon,
-  modeLabel, pic, pick, place, plural, reduced, severity, skeleton, toast, visible,
+  modeLabel, pic, pick, place, plural, reduced, ring, severity, skeleton, toast, visible,
 } from "./ui.js";
 
 const PAGE = 60;
@@ -354,9 +354,10 @@ class Chat {
     this.slash = h("div.menu.slash", { "aria-label": "Commands" });
     this.file = h("input", { type: "file", accept: "image/*", multiple: true, hidden: true, onchange: () => this.pickImages() });
     this.attach = h("button.ib", { "aria-label": "Add images", onclick: () => this.file.click() }, icon("image-plus"));
+    this.meter = h("button.ib.meter", { hidden: true, onclick: () => this.contextSheet() });
     this.strip = h("div.attached");
     this.card = h("form.composer", { onsubmit: (e) => e.preventDefault() },
-      this.strip, this.write, h("div.in-row", null, this.attach, this.picks, this.buttons), this.file);
+      this.strip, this.write, h("div.in-row", null, this.attach, this.picks, this.meter, this.buttons), this.file);
     frame.foot.append(this.latest, this.away, this.cards, this.queue, this.slash, this.card);
 
     this.scroller.addEventListener("scroll", () => {
@@ -522,6 +523,8 @@ class Chat {
       this.pick = page.pick;
       this.drawComposer();
     }
+    this.context = page.context;
+    this.drawMeter();
     this.settle();
     this.setRunning(page.running);
     if (this.live?.done || !page.running) this.live = null;
@@ -1178,6 +1181,26 @@ class Chat {
     ] : []));
     this.drawPicks();
     this.drawButtons();
+  }
+
+  /** The last turn's context fill, as the desktop's composer ring shows it. */
+  drawMeter() {
+    const c = this.context;
+    this.meter.hidden = !c;
+    if (!c) return;
+    const pct = Math.round(Math.min(1, c.used / c.limit) * 100);
+    this.meter.setAttribute("aria-label", `Context ${pct}% used`);
+    this.meter.replaceChildren(ring(pct));
+  }
+
+  contextSheet() {
+    const c = this.context;
+    if (!c) return;
+    const pct = Math.round(Math.min(1, c.used / c.limit) * 100);
+    const row = (label, value) => h("div.setting", null, h("span", null, label), h("span.value.mono", null, value));
+    nav.sheet({ title: "Context", body: h("div.settings", null, h("div.card", null,
+      row("Used", `${pct}%`), row("Free space", `${100 - pct}%`), row("Tokens", c.tokens),
+      c.compacted && row("Last compact", "this session"))) });
   }
 
   async drawPicks() {

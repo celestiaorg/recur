@@ -15,7 +15,9 @@ use recur_domain::{
     WorkspaceChatTab,
 };
 use recur_remote::{DeviceKind, Devices, Limits, Options, PassThrough, Relay, Server};
-use recur_services::api::{Asset, AssetError, WorkspaceChatSelection};
+use recur_services::api::{
+    Asset, AssetError, ProviderQuota, Snapshot, Window, WorkspaceChatSelection,
+};
 use recur_services::fake::{Answer, Fake, Overrides, Seed};
 use recur_services::machines::MachineState;
 use recur_services::{AppEvent, Error, Services};
@@ -89,6 +91,9 @@ fn turn(id: &str, files: bool) -> ChatItem {
         duration_ms: 42_000,
         message_id: id.into(),
         checkpoint: files,
+        input_tokens: 2_400,
+        cache_read_tokens: 141_000,
+        context_window: 200_000,
         ..Default::default()
     }
 }
@@ -683,6 +688,36 @@ fn overrides(
         .workspace_sessions({
             let st = at(st);
             move |_, (ws, _, _)| Ok(st.lock().sessions.get(&ws).cloned().unwrap_or_default())
+        })
+        .get_provider_usage(|_, ()| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            let w = |id: &str, label: &str, pct: f64, hours: i64| Window {
+                id: id.into(),
+                label: label.into(),
+                used_pct: pct,
+                resets_at: now + hours * 3_600_000,
+                ..Default::default()
+            };
+            Ok(Snapshot {
+                providers: Some(vec![
+                    ProviderQuota {
+                        id: "claude-code".into(),
+                        name: "Claude Code".into(),
+                        plan: "Max".into(),
+                        windows: vec![w("five_hour", "5-hour", 74., 3), w("seven_day", "7-day", 31., 96)],
+                        ..Default::default()
+                    },
+                    ProviderQuota {
+                        id: "codex".into(),
+                        name: "Codex".into(),
+                        error: "Not signed in to Codex".into(),
+                        ..Default::default()
+                    },
+                ]),
+                ..Default::default()
+            })
         })
         .workspace_chat_selection(|_, _| {
             Ok(WorkspaceChatSelection {

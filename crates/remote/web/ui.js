@@ -75,6 +75,24 @@ export function icon(name) {
   return svg;
 }
 
+/** Amber from 70% used, coral from 90%, as the desktop's meters. */
+export const level = (pct) => (pct >= 90 ? "high" : pct >= 70 ? "warm" : "");
+
+/** A 16px fill ring for `pct` percent. */
+export function ring(pct) {
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("ring");
+  if (level(pct)) svg.dataset.level = level(pct);
+  for (const fill of [100, pct]) {
+    const c = document.createElementNS(SVG, "circle");
+    for (const [k, v] of [["cx", 8], ["cy", 8], ["r", 6], ["pathLength", 100], ["stroke-dasharray", `${fill} 100`]]) c.setAttribute(k, v);
+    svg.append(c);
+  }
+  return svg;
+}
+
 const compact = (n) => (n < 10_000 ? String(n) : `${Math.round(n / 1000)}k`);
 
 /** +N −M. */

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use recur_agent::context_usage::format_tokens;
+use recur_agent::context_usage::{format_tokens, from_chat_items};
 use recur_agent_tools::display::permission_tools::permission_tool_label;
 use recur_domain::{
     Agent, ArtifactKind, CHAT_MODE_AGENT, CHAT_MODE_LOOP, ChatAttachment, ChatItem, Check,
@@ -80,6 +80,7 @@ pub const METHODS: &[&str] = &[
     "phone.sandbox",
     "phone.send",
     "phone.step",
+    "phone.usage",
     "phone.workspace",
 ];
 
@@ -186,6 +187,7 @@ pub(super) async fn run(hub: &Hub, device: &str, method: &str, mut args: Args) -
         ARTIFACT => artifact(s, args.str("workspace_id"), args.str("id")).await,
         "phone.create" => create(s, &mut args).await,
         "phone.prs" => prs(s).await,
+        "phone.usage" => usage(s).await,
         "phone.pr" => pr(s, args.str("id")).await,
         "phone.push_key" => Ok(json!(push(hub)?.public_key())),
         "phone.push_subscribe" => {
@@ -1033,6 +1035,15 @@ async fn chat(
         s.workspaces.workspace_chat_selection(ws, code),
         s.workspaces.list_workspace_chats(ws),
     )?;
+    let context = from_chat_items(&items).map(|u| {
+        let (used, limit) = (u.used_tokens(), u.context_window);
+        json!({
+            "used": used,
+            "limit": limit,
+            "tokens": format!("{}/{}", format_tokens(used), format_tokens(limit)),
+            "compacted": u.compacted,
+        })
+    });
     let total = items.len();
     let end = before.unwrap_or(total).min(total);
     let start = match from {
@@ -1077,6 +1088,7 @@ async fn chat(
         "total": total,
         "rows": rows,
         "running": busy(&agents, code),
+        "context": context,
         "pick": pick_json(&chosen, tabs.iter().find(|t| t.code == code), &w),
     }))
 }
@@ -1933,6 +1945,22 @@ fn pr_json(p: &Pr) -> Value {
         "why": pr_attention_labels(p).join(" · "),
         "author": p.author_login,
     })
+}
+
+/// The host's plan quotas, as the desktop's usage meter shows them.
+// simplify: no Cursor Connect or model breakdown; the desktop's Settings does those.
+async fn usage(s: &Services) -> Result<Value> {
+    let (snap, set) = tokio::try_join!(s.settings.get_provider_usage(), s.settings.get_settings())?;
+    let providers: Vec<_> = snap
+        .providers
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| {
+            !set.disabled_providers.contains(&p.id)
+                && (!p.windows.is_empty() || !p.error.is_empty() && p.id != "cursor")
+        })
+        .collect();
+    Ok(json!({ "stale": snap.stale, "providers": providers }))
 }
 
 async fn prs(s: &Services) -> Result<Value> {

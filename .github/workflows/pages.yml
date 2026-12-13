@@ -30,11 +30,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-24.04
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
@@ -72,5 +69,23 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: src-web/dist
+
+  # A separate job so "Re-run failed jobs" reuses the build's artifact instead
+  # of uploading a second one, which deploy-pages rejects.
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
+    steps:
+      # Pages intermittently reports no artifact or "Deployment failed, try
+      # again later" for a good upload; one delayed retry usually clears it.
       - id: deployment
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      - if: steps.deployment.outcome == 'failure'
+        run: sleep 60
+      - id: retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v5

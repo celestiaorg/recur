@@ -402,6 +402,15 @@ img.whole { display: block; max-width: 100%; margin: 0 auto; }
 .fanout-row[data-state="needs"] .state { color: var(--amber-t); }
 .fanout-row:is([data-state="failed"], [data-state="conflict"]) .state { color: var(--coral-t); }
 .narration { font-size: .8125rem; color: var(--muted-t); padding: 4px 0 4px 24px; }
+.step.notice { align-items: baseline; padding-block: 9px; color: var(--muted-t); }
+.step.notice > .icon { position: relative; top: 2px; }
+.step.notice .meta { white-space: normal; font: .75rem/1.45 var(--sans); color: var(--muted-t); }
+.stopped { display: flex; align-items: center; gap: 6px; padding: 4px 0 12px; color: var(--coral-t); font: .6875rem var(--mono); }
+.stopped .icon { width: .8125rem; height: .8125rem; }
+.chat-error { background: linear-gradient(var(--coral-d), var(--coral-d)) var(--pane); border-color: var(--coral-line); padding: 11px 12px 10px; margin: 6px 0 12px; display: grid; gap: 8px; }
+.chat-error .title { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: .8125rem; }
+.chat-error .title .icon { width: .9375rem; height: .9375rem; color: var(--coral-t); }
+.chat-error p:not(.title) { color: var(--muted-t); font-size: .78125rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .turn { display: grid; gap: 8px; }
 .turn-end { display: flex; align-items: center; gap: 6px; color: var(--muted-t); font-size: .8125rem; font-variant-numeric: tabular-nums; min-height: 36px; }
 .turn-end > .act:first-of-type { margin-left: 2px; }

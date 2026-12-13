@@ -173,6 +173,13 @@ fn transcript(now: i64) -> Vec<ChatItem> {
             json!({ "items": [] }),
             "Steps:\nS1 [done] Bound the refresh\nS2 [doing] Cover the failure paths\nS3 [todo] Document the timeout",
         ),
+        ChatItem {
+            role: "assistant".into(),
+            kind: "compact".into(),
+            text: "The session refresh gets a deadline.".into(),
+            tokens: 182_000,
+            ..Default::default()
+        },
         text(
             "assistant",
             "Session refresh now has an **eight-second timeout** and explicit error handling:\n\n- `refreshSession` takes a context with a deadline\n- a timeout returns `ErrSessionStalled`, not a hang\n\n```go\nctx, cancel := context.WithTimeout(ctx, refreshTimeout)\ndefer cancel()\n\nreq, err := http.NewRequestWithContext(ctx, http.MethodPost, sessionURL, nil)\n```\n\n| Case | Before | After |\n|---|---|---|\n| Provider stalls | hangs | error in 8s |\n\nSee [the context docs](https://pkg.go.dev/context).",

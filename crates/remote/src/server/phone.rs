@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use recur_agent::context_usage::format_tokens;
 use recur_agent_tools::display::permission_tools::permission_tool_label;
 use recur_domain::{
     Agent, ArtifactKind, CHAT_MODE_AGENT, CHAT_MODE_LOOP, ChatAttachment, ChatItem, Check,
@@ -22,8 +23,7 @@ use recur_domain::{
     UpdateWorkspaceResult, Workspace, WorkspaceBrief, WorkspaceChatTab, WorkspaceLandState,
     WorkspaceStart, effective_merge_method, effective_update_base_method, normalize_chat_mode,
 };
-use recur_engine::chat::procs::PROC_NOTICE_PREFIX;
-use recur_engine::chat::wakeups::WAKEUP_NOTICE_PREFIX;
+use recur_engine::view::chat::{AgentMsg, agent_error_detail, agent_error_title, map_chat_items};
 use recur_engine::view::loop_cockpit::{is_phase_kickoff_fact, specialist_mode, specialist_name};
 use recur_engine::view::loops::{default_loop_id, default_policy_id};
 use recur_engine::view::modes::{
@@ -108,10 +108,8 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const SETUP_POLL: Duration = Duration::from_secs(5);
 /// How often a send that went to another chat looks for its turn there.
 const STARTED_POLL: Duration = Duration::from_millis(200);
-/// The engine's markers: a message it injected into a live turn, and one it sends an agent
-/// itself.
+/// The engine's marker of a message it injected into a live turn.
 const INJECTED: &str = "\u{2060}inject";
-const HIDDEN: char = '\u{2064}';
 
 type Result<T> = std::result::Result<T, CallError>;
 
@@ -1044,21 +1042,23 @@ async fn chat(
         Some(from) => from.min(end).max(end.saturating_sub(MAX_ROWS)),
         None => end.saturating_sub(limit),
     };
+    let order = shown(&items, start, end);
     // A specialist's dispatch is one row holding its own.
-    let texts = items[start..end]
+    let texts = order
         .iter()
-        .flat_map(|i| {
+        .flat_map(|&i| {
+            let i = &items[i];
             std::iter::once(i).chain(if i.kind == "agent" {
                 &i.children[..]
             } else {
                 &[]
             })
         })
-        .filter(|i| i.role == "assistant" && i.kind == "text")
-        .map(|i| i.text.clone())
+        .filter_map(reply)
         .collect();
     let mut html = render(texts).await.into_iter();
-    let rows: Vec<Value> = (start..end)
+    let rows: Vec<Value> = order
+        .into_iter()
         .filter_map(|i| {
             let mut row = row(&items[i], &w.worktree_path, &mut html)?;
             if row["k"] == "turn" {
@@ -1202,60 +1202,137 @@ fn filed(items: &[ChatItem], root: &str) -> Vec<Value> {
         .collect()
 }
 
+/// A stored row as the desktop reads it (`map_chat_items`); tools and a workflow's rows are
+/// read as they are.
+fn msg(i: &ChatItem) -> Option<AgentMsg> {
+    match i.kind.as_str() {
+        "tool" | "agent" | "fact" | "fanout" => None,
+        _ => map_chat_items(std::slice::from_ref(i)).pop(),
+    }
+}
+
+/// The items of `[start, end)` in the order the desktop shows them (`collapse_agent_error_dupes`):
+/// an error drops the provider's echo of it and a repeat of the error before it, and goes ahead
+/// of its turn's footer. Two items either side of the window catch a pair split across pages.
+fn shown(items: &[ChatItem], start: usize, end: usize) -> Vec<usize> {
+    let same = |a: &AgentMsg, b: &AgentMsg| {
+        agent_error_detail(&a.body).to_lowercase() == agent_error_detail(&b.body).to_lowercase()
+    };
+    let mut out: Vec<(usize, Option<AgentMsg>)> = Vec::new();
+    let from = start.saturating_sub(2);
+    for (n, i) in items.iter().enumerate().take(end + 2).skip(from) {
+        let m = msg(i);
+        if m.is_none() && !matches!(i.kind.as_str(), "tool" | "agent" | "fact" | "fanout") {
+            continue;
+        }
+        let Some(err) = m.as_ref().filter(|m| m.error) else {
+            out.push((n, m));
+            continue;
+        };
+        let footer = matches!(out.last(), Some((_, Some(l))) if l.turn_end);
+        let footer = footer.then(|| out.pop()).flatten();
+        if let Some((_, Some(last))) = out.last() {
+            if last.error && same(last, err) {
+                out.extend(footer);
+                continue;
+            }
+            if !(last.me || last.thinking || last.turn_end || last.error || last.body.is_empty())
+                && same(last, err)
+            {
+                out.pop();
+            }
+        }
+        out.push((n, m));
+        out.extend(footer);
+    }
+    out.into_iter()
+        .map(|(n, _)| n)
+        .filter(|n| (start..end).contains(n))
+        .collect()
+}
+
+/// The markdown of an agent's reply.
+fn reply(i: &ChatItem) -> Option<String> {
+    msg(i)
+        .filter(|m| {
+            !(m.me
+                || m.note
+                || m.stopped
+                || m.error
+                || m.thinking
+                || m.compact
+                || m.fallback
+                || m.turn_end
+                || m.body.trim().is_empty())
+        })
+        .map(|m| m.body)
+}
+
 fn row(i: &ChatItem, root: &str, html: &mut impl Iterator<Item = String>) -> Option<Value> {
-    Some(match (i.role.as_str(), i.kind.as_str()) {
-        ("assistant", "text") => {
-            json!({ "k": "text", "html": html.next().unwrap_or_default(), "ts": i.ts })
+    match i.kind.as_str() {
+        "tool" => {
+            let step = Step::new(i, root);
+            return (!step.launches_subagent()).then(|| step.row());
         }
-        ("user", "text") => {
-            if let Some(note) = i.text.strip_prefix(HIDDEN) {
-                let note = note.trim();
-                let sub = !note.starts_with(PROC_NOTICE_PREFIX)
-                    && !note.starts_with(WAKEUP_NOTICE_PREFIX);
-                return (!note.is_empty())
-                    .then(|| json!({ "k": "note", "text": note, "sub": sub }));
-            }
-            let text = without_markers(&i.text);
-            if text.trim_matches(['\u{2060}', ' ', '\n']).is_empty() && i.attachments.is_empty() {
-                return None;
-            }
-            let images: Vec<_> = i
-                .attachments
-                .iter()
-                .map(|a| json!({ "file": a.url.rsplit('/').next(), "name": a.name }))
-                .collect();
-            json!({ "k": "user", "text": text.trim(), "images": images, "ts": i.ts })
+        "agent" => {
+            return Some(json!({
+                "k": "agent",
+                "name": i.text,
+                "mode": specialist_mode(&i.description),
+                "rows": i.children.iter().filter_map(|c| row(c, root, html)).collect::<Vec<_>>(),
+            }));
         }
-        (_, "thinking") if !i.text.trim().is_empty() => {
-            json!({ "k": "think", "text": clip(i.text.trim(), MAX_THINKING) })
+        "fact" => {
+            return Some(json!({ "k": "fact", "html": markdown::sanitize(&i.text), "ts": i.ts }));
         }
-        (_, "tool") if Step::new(i, root).is_subagent_create() => return None,
-        (_, "tool") => Step::new(i, root).row(),
-        (_, "turn") => json!({
-            "k": "turn",
-            "ms": i.duration_ms,
-            "id": i.message_id,
-            "files": i.checkpoint,
-        }),
-        (_, "agent") => json!({
-            "k": "agent",
-            "name": i.text,
-            "mode": specialist_mode(&i.description),
-            "rows": i.children.iter().filter_map(|c| row(c, root, html)).collect::<Vec<_>>(),
-        }),
-        (_, "fact") => json!({ "k": "fact", "html": markdown::sanitize(&i.text), "ts": i.ts }),
-        (_, "fanout") => json!({
-            "k": "fanout",
-            "wave": serde_json::from_str::<Value>(&i.input).ok().filter(|w| w["children"].is_array()),
-            "html": markdown::sanitize(&i.text),
-            "ts": i.ts,
-        }),
-        (_, "compact") => json!({ "k": "note", "text": "Context summarized" }),
-        (_, "fallback") => json!({
-            "k": "note",
-            "text": format!("{} declined, {} continued", i.description, i.text),
-        }),
-        _ => return None,
+        "fanout" => {
+            return Some(json!({
+                "k": "fanout",
+                "wave": serde_json::from_str::<Value>(&i.input).ok().filter(|w| w["children"].is_array()),
+                "html": markdown::sanitize(&i.text),
+                "ts": i.ts,
+            }));
+        }
+        _ => {}
+    }
+    let m = msg(i)?;
+    Some(if m.me {
+        let text = without_markers(&m.body);
+        if text.trim_matches(['\u{2060}', ' ', '\n']).is_empty() && i.attachments.is_empty() {
+            return None;
+        }
+        let images: Vec<_> = i
+            .attachments
+            .iter()
+            .map(|a| json!({ "file": a.url.rsplit('/').next(), "name": a.name }))
+            .collect();
+        json!({ "k": "user", "text": text.trim(), "images": images, "ts": i.ts })
+    } else if m.note {
+        json!({ "k": "note", "label": m.note_label, "text": m.body })
+    } else if m.stopped {
+        json!({ "k": "stopped", "text": m.body })
+    } else if m.error {
+        let (title, detail) = (agent_error_title(&m.body), agent_error_detail(&m.body));
+        json!({ "k": "error", "title": title, "text": if detail == title { "" } else { &detail } })
+    } else if m.thinking {
+        json!({ "k": "think", "text": clip(m.body.trim(), MAX_THINKING), "tokens": m.tokens })
+    } else if m.compact {
+        let was = (m.tokens > 0).then(|| format!("was {}", format_tokens(m.tokens)));
+        json!({ "k": "compact", "label": "Context compacted", "meta": was })
+    } else if m.fallback {
+        let to = if m.body.is_empty() {
+            "another model"
+        } else {
+            &m.body
+        };
+        let from = (!m.description.is_empty()).then(|| format!("from {}", m.description));
+        json!({ "k": "fallback", "label": format!("Fell back to {to}"), "meta": from })
+    } else if m.turn_end {
+        json!({ "k": "turn", "ms": i.duration_ms, "id": i.message_id, "files": i.checkpoint })
+    } else if m.body.trim().is_empty() {
+        return None;
+    } else {
+        json!({ "k": "text", "html": html.next().unwrap_or_default(), "ts": i.ts })
     })
 }
 
@@ -1976,6 +2053,74 @@ mod tests {
             "note"
         );
         assert_eq!(row(&item("hi"), "", none).unwrap()["k"], "user");
+    }
+
+    #[test]
+    fn rows_are_read_as_on_the_desktop() {
+        let at = |role: &str, kind: &str, text: &str| ChatItem {
+            role: role.into(),
+            kind: kind.into(),
+            text: text.into(),
+            ..Default::default()
+        };
+        let k =
+            |i: &ChatItem| row(i, "", &mut std::iter::once(String::new())).map(|r| r["k"].clone());
+        assert_eq!(
+            k(&at("assistant", "text", "Stopped by user")),
+            Some(json!("stopped"))
+        );
+        let error = row(
+            &at("assistant", "text", "Agent error: rate limit hit"),
+            "",
+            &mut std::iter::empty(),
+        );
+        assert_eq!(error.unwrap()["title"], "Rate limit");
+        assert_eq!(
+            k(&at("assistant", "compact", "summary")),
+            Some(json!("compact"))
+        );
+        assert_eq!(
+            k(&at("assistant", "fallback", "Sonnet")),
+            Some(json!("fallback"))
+        );
+        assert_eq!(
+            k(&at("user", "text", "Switched to Agent: continuing")),
+            None
+        );
+        assert_eq!(reply(&at("assistant", "text", "Stopped by user")), None);
+        let launch = ChatItem {
+            tool: "mcp__recur__create_workspace".into(),
+            result: "Created subagent".into(),
+            ..at("assistant", "tool", "")
+        };
+        assert_eq!(k(&launch), None);
+    }
+
+    #[test]
+    fn an_error_card_replaces_the_providers_echo_of_it() {
+        let at = |role: &str, kind: &str, text: &str| ChatItem {
+            role: role.into(),
+            kind: kind.into(),
+            text: text.into(),
+            ..Default::default()
+        };
+        let limit = "You've hit your usage limit";
+        let items = [
+            at("user", "text", "hi"),
+            at("assistant", "text", limit),
+            at("assistant", "turn", ""),
+            at("assistant", "text", &format!("Agent error: {limit}")),
+            at("assistant", "text", &format!("Agent error: {limit}")),
+        ];
+        assert_eq!(shown(&items, 0, 5), [0, 3, 2]);
+        assert_eq!(shown(&items, 0, 2), [0]);
+        assert_eq!(shown(&items, 4, 5), Vec::<usize>::new());
+        let tool = ChatItem {
+            tool: "Bash".into(),
+            ..at("assistant", "tool", "")
+        };
+        let kept = [at("assistant", "text", limit), tool, items[3].clone()];
+        assert_eq!(shown(&kept, 0, 3), [0, 1, 2]);
     }
 
     #[test]

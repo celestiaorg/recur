@@ -231,7 +231,7 @@ try {
   await expect(at(".turn-end").first()).toContainText("completed in 42s");
   await expect(at(".findings").first()).toContainText("session.go:37–41");
   await expect(at(".card .file")).toHaveCount(3);
-  await expect(at(".steps-head").first()).toHaveText("7 tool calls · 1 thought · 2 files· 1 failed");
+  await expect(at(".steps-head").first()).toHaveText("7 tool calls · 1 thought · 2 files · compaction");
   await shot("05-chat");
   await at(".turn-end").first().getByRole("button", { name: "Fork" }).click();
   await expect(sheet.locator(".menu button")).toHaveText(["Fork chat", "Fork to new workspace"]);
@@ -248,6 +248,10 @@ try {
   await at(".chat-tabs button").filter({ hasText: "Session refresh" }).click();
   await expect(at(".md strong").first()).toHaveText("eight-second timeout");
   await at(".steps-head").first().click();
+  const compacted = at(".step").filter({ hasText: "Context compacted" });
+  await expect(compacted).toContainText("was 182");
+  await compacted.scrollIntoViewIfNeeded();
+  await shot("05b-steps-open");
   await at(".step").filter({ hasText: "Edited main.go" }).click();
   await expect(sheet.locator(".dl.add").first()).toContainText("context.WithTimeout");
   await expect(sheet.locator(".loc")).toHaveText("src/main.go");
@@ -1165,7 +1169,7 @@ try {
   await shot("23-hostile-diff");
   await go("#/ws/LOOP-2231/PA");
   await at(".steps-head").click();
-  for (const step of await at(".step:not(.think)").all()) {
+  for (const step of await at("button.step:not(.think)").all()) {
     await step.click();
     await expect(sheet).toContainText("onerror");
     await inert();

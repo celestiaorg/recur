@@ -727,8 +727,12 @@ class Chat {
         return fanout(r);
       case "fact":
         return html(h("div.note.left"), r.html);
+      case "stopped":
+        return h("p.stopped", null, icon("octagon-x"), r.text || "Stopped by user");
+      case "error":
+        return h("div.card.chat-error", { role: "alert" }, h("p.title", null, icon("circle-alert"), r.title), r.text && h("p", null, r.text));
       default:
-        return h("p.note", null, r.text);
+        return notice(r);
     }
   }
 
@@ -836,12 +840,11 @@ class Chat {
     const on = this.openGroups.get(id) || false;
     const tail = live && !on ? rows.at(-1) : null;
     const head = tail ? rows.slice(0, -1) : rows;
-    const failed = head.filter((r) => r.err).length;
     return h("div.steps", null,
       h("button.steps-head", { "aria-expanded": String(on), onclick: () => {
         this.openGroups.set(id, !on);
         this.draw();
-      } }, icon("chevron-right"), summary(head, rows), failed > 0 && h("span.bad", null, `· ${failed} failed`)),
+      } }, icon("chevron-right"), summary(head, rows)),
       (on ? rows : tail ? [tail] : []).map((r) => this.step(r)));
   }
 
@@ -856,11 +859,13 @@ class Chat {
       const el = h("button.step.think", { "aria-expanded": "false", onclick: () => {
         const on = el.getAttribute("aria-expanded") !== "true";
         el.setAttribute("aria-expanded", String(on));
-      } }, icon("lightbulb"), h("span.label", null, "Thought"), h("span.meta", null, r.text));
+      } }, icon("lightbulb"), h("span.label", null, "Thought"), h("span.meta", null, r.text || (r.tokens ? `~${r.tokens} tokens` : "")));
       return el;
     }
     if (r.k === "text") return html(h("div.md.narration"), r.html);
-    return h("p.note.left", null, r.text);
+    if (r.k === "compact") return flat("minimize", r.label, r.meta);
+    if (r.k === "fallback") return flat("replace", r.label, r.meta);
+    return notice(r);
   }
 
   async detail(r) {
@@ -1375,15 +1380,18 @@ class Chat {
 
 // ---- the transcript's structure, as crates/panes/chat/src/blocks.rs groups it ----
 
-/** A step of the turn that is followed by another tool or thought. */
+const STEPS = ["tool", "think", "compact", "fallback"];
+
+/** A row of the turn that is followed by a tool, thought or fallback. */
 function later(rows, at) {
   for (let n = at + 1; n < rows.length; n++) {
     if (["user", "turn", "agent", "fact", "fanout"].includes(rows[n].k)) return false;
-    if (rows[n].k === "tool" || rows[n].k === "think") return true;
+    if (["tool", "think", "fallback"].includes(rows[n].k)) return true;
   }
   return false;
 }
 
+/** The desktop's blocks (`group_blocks`): narration and subagent notices fold into the steps. */
 function group(rows) {
   const out = [];
   rows.forEach((r, n) => {
@@ -1393,7 +1401,8 @@ function group(rows) {
       return;
     }
     const run = out.at(-1)?.steps ? out.at(-1) : null;
-    const step = r.k === "tool" || r.k === "think" || (run && r.k === "text" && later(rows, n)) || (r.sub && later(rows, n));
+    const step = STEPS.includes(r.k) || (r.k === "note" && r.label === "Subagent" && later(rows, n)) ||
+      (run && r.k === "text" && later(rows, n));
     if (!step) out.push({ rows: [r] });
     else if (run) run.rows.push(r);
     else out.push({ steps: true, rows: [r] });
@@ -1401,15 +1410,22 @@ function group(rows) {
   return out;
 }
 
-/** `3 tool calls · 1 thought · 2 files`. */
+/** `3 tool calls · 1 thought · 2 files · compaction`. */
 function summary(head, rows) {
-  const tools = head.filter((r) => r.k === "tool").length;
-  const thoughts = head.filter((r) => r.k === "think").length;
+  const count = (k) => head.filter((r) => r.k === k).length;
+  const [tools, thoughts, compacts, fallbacks] = ["tool", "think", "compact", "fallback"].map(count);
   const files = new Set(rows.map((r) => r.file).filter(Boolean)).size;
   return [
     tools && plural(tools, "tool call"), thoughts && plural(thoughts, "thought"), files && plural(files, "file"),
+    compacts && (compacts === 1 ? "compaction" : `${compacts} compactions`),
+    fallbacks && (fallbacks === 1 ? "model fallback" : `${fallbacks} model fallbacks`),
   ].filter(Boolean).join(" · ") || "steps";
 }
+
+const flat = (name, label, meta) => h("div.step", null, icon(name), h("span.label", null, label), meta && h("span.meta", null, meta));
+
+/** The desktop's notice row: what sent it, and what it said. */
+const notice = (r) => h("div.step.notice", null, icon("activity"), h("span.label", null, r.label || "Notice"), h("span.meta", null, r.text));
 
 /** A child workspace's state, as the desktop's fan-out row words it (`cards/fanout.rs`). */
 function childState(c) {

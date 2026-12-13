@@ -45,16 +45,16 @@ macro_rules! icons {
 
 /// The desktop's icons the page draws, by file. Their last path part names them.
 const ICONS: &[(&str, &str)] = icons! {
-    "app/align-left" "app/arrow-right-left" "app/arrow-up" "app/bot" "app/box" "app/check" "app/chevron-down" "app/chevron-left"
+    "app/activity" "app/align-left" "app/arrow-right-left" "app/arrow-up" "app/bot" "app/box" "app/check" "app/chevron-down" "app/chevron-left"
     "app/chevron-right" "app/chevrons-right" "app/chevrons-up-down" "app/circle-alert" "app/circle-check"
     "app/circle-dot" "app/circle-fading-check" "app/circle-slash" "app/copy" "app/ellipsis" "app/eye" "app/eye-off" "app/file"
     "app/feather" "app/folder" "app/file-diff" "app/git-branch" "app/git-commit" "app/git-compare" "app/git-fork" "app/git-merge" "app/git-merge-queued"
     "app/git-pull-request" "app/git-pull-request-closed" "app/git-pull-request-draft"
     "app/github" "app/globe" "app/grid" "app/hard-drive" "app/hat-glasses" "app/house"
     "app/inbox" "app/inbox-empty" "app/layout-list" "app/lightbulb" "app/list-todo" "app/loader"
-    "app/message" "app/message-code" "app/message-question" "app/message-square" "app/monitor" "app/notebook"
+    "app/minimize" "app/message" "app/message-code" "app/message-question" "app/message-square" "app/monitor" "app/notebook"
     "app/notebook-pen" "app/octagon-x" "app/moon" "app/pause" "app/pencil" "app/play" "app/plug" "app/plus" "app/prompt"
-    "app/pocket-knife" "app/queue-pop-out" "app/refresh-cw" "app/search" "app/send"
+    "app/pocket-knife" "app/queue-pop-out" "app/refresh-cw" "app/replace" "app/search" "app/send"
     "app/server" "app/server-off" "app/settings" "app/sev-critical" "app/sev-high" "app/sev-info" "app/sev-low"
     "app/sev-medium" "app/shield" "app/slash" "app/sliders-horizontal" "app/split" "app/trash" "app/triangle-alert" "app/undo" "app/upload"
     "app/x"

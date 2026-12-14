@@ -241,7 +241,11 @@ function start() {
       whole = true;
       app.models.clear();
     }
-    if (name.startsWith("pr.")) loadPrs();
+    if (name.startsWith("pr.")) {
+      // A row's PR chip and status come with the workspace list.
+      if (name !== "pr.comment" && !data?.pendingOnly) whole = true;
+      loadPrs();
+    }
     if (!name.startsWith("session.")) refresh();
   });
   nav.reset();
@@ -312,6 +316,7 @@ function patch(name, d) {
   if (d.short) w.title = d.short;
   if (d.branch) w.branch = d.branch;
   if (d.diff) w.diff = d.diff;
+  if (d.state) w.state = d.state;
 }
 
 async function loadPrs() {

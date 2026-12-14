@@ -93,7 +93,11 @@ page.on("console", (m) => {
   if (m.type() === "error" && !/ERR_CONNECTION_REFUSED|ERR_INTERNET_DISCONNECTED|ERR_FAILED|Could not connect|Refused to apply a stylesheet/.test(m.text())) errors.push(m.text());
 });
 page.on("request", (r) => requests.push(r.url()));
-page.on("websocket", (w) => sockets.push(w.url()));
+const frames = [];
+page.on("websocket", (w) => {
+  sockets.push(w.url());
+  w.on("framesent", (f) => frames.push(f.payload));
+});
 
 async function shot(name) {
   if (!shots) return;
@@ -192,6 +196,14 @@ try {
   await expect(at(".group-head")).toHaveText(statuses);
   await expect(at(".ws")).toHaveCount(9);
   await shot("03-workspaces-by-status");
+  // A merge moves its row to Done, and news of a PR brings its chip.
+  const href = await at(".group-of").first().locator(".ws").first().getAttribute("href");
+  await cmd("emit", { name: "workspace.updated", data: { workspaceId: decodeURIComponent(href.split("/")[2]), state: "merged" } });
+  await expect(at(".group-head")).toHaveText(["In progress6", "In review2", "Done3", "Working copies3"]);
+  const homes = () => frames.filter((f) => f.includes('"phone.home"')).length;
+  const asked = homes();
+  await cmd("emit", { name: "pr.updated", data: { prId: "7" } });
+  await expect.poll(homes).toBeGreaterThan(asked);
   await page.reload();
   await expect(at(".group-head")).toHaveText(statuses);
   await view("Group by project");

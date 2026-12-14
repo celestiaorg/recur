@@ -33,7 +33,7 @@ export RECUR_GATE="${HTTPS_PROXY:-}"
 export HTTPS_PROXY=http://127.0.0.1:7392 https_proxy=http://127.0.0.1:7392
 export HTTP_PROXY=http://127.0.0.1:7392 http_proxy=http://127.0.0.1:7392
 export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
-export NODE_EXTRA_CA_CERTS="$HOME/.recur-model-ca.pem" PATH="$HOME/.recur-bin:$PATH"
+export NODE_EXTRA_CA_CERTS="$HOME/.recur-model-ca.pem" PATH="$HOME/.recur-bin:$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
 export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_0=git@github.com: GIT_CONFIG_KEY_1=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_1=ssh://git@github.com/
 for c in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
   [ -f "$c" ] && cat "$c" "$NODE_EXTRA_CA_CERTS" > "$HOME/.recur-certs.pem" 2>/dev/null     && export SSL_CERT_FILE="$HOME/.recur-certs.pem" GIT_SSL_CAINFO="$HOME/.recur-certs.pem" && break
@@ -209,7 +209,7 @@ if [ -n "$remote" ]; then git remote set-url origin "$remote"; else git remote r
 if [ -n "$setup" ]; then
   wt="$HOME/.recur/prepare"
   rm -rf "$wt" && mkdir -p "$HOME/.recur" && git worktree add -q --detach "$wt" "$branch" || exit 1
-  (cd "$wt" && RECUR_WORKTREE="$wt" RECUR_ROOT="$HOME/Recur/$folder" timeout 480 sh -c "$setup") </dev/null >/dev/null 2>&1
+  (cd "$wt" && export RECUR_SANDBOX=1 PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH" && RECUR_WORKTREE="$wt" RECUR_ROOT="$HOME/Recur/$folder" timeout 480 sh -c "$setup") </dev/null >/dev/null 2>&1
   git worktree remove --force "$wt" 2>/dev/null || rm -rf "$wt"
 fi
 : > "$(git rev-parse --git-dir)/$prepared"

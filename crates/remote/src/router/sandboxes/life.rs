@@ -541,7 +541,15 @@ impl Router {
             .as_ref()
             .map_or_else(|| rec.title.clone(), super::super::moves::title);
         let title = line(&title);
-        let tree = |w: Option<&Workspace>| w.map(|w| w.worktree_path.clone());
+        let tree = |w: Option<&Workspace>| {
+            w.map(|w| {
+                (
+                    w.worktree_path.clone(),
+                    w.phase.clone(),
+                    w.last_error.clone(),
+                )
+            })
+        };
         if all != rec.workspaces && !all.is_empty()
             || questions != rec.questions
             || title != rec.title
@@ -709,6 +717,11 @@ impl Router {
             let saved = tokio::time::timeout(SAVING, self.save_box(rec)).await;
             unsaved = held.is_err() || !matches!(saved, Ok(Ok(_)));
             if let Ok(s) = self.of(&rec.key()) {
+                // What it shows asleep is its last word, not the last lazy read of its rows.
+                if let Some(r) = self.remote(&rec.key()) {
+                    let rows = r.fetch(&s, super::super::rows::Lists::WORKSPACES);
+                    let _ = tokio::time::timeout(ASK, rows).await;
+                }
                 self.refresh_box(rec, &s).await?;
             }
             self.fault("sbx:saved").await;

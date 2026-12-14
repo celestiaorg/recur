@@ -881,6 +881,9 @@ async fn forward(
 /// The Dockerfile's step that installs Antigravity.
 const AGY_INSTALL: &str = r#"case "$(uname -m)" in x86_64|amd64) a=linux-x64/cli_linux_x64 s=$AGY_X64_SHA512;; *) a=linux-arm/cli_linux_arm64 s=$AGY_ARM64_SHA512;; esac && curl -fsSL -o /tmp/agy.tgz "https://storage.googleapis.com/antigravity-public/antigravity-cli/$AGY/$a.tar.gz" && echo "$s  /tmp/agy.tgz" | sha512sum -c - >/dev/null && tar -xzf /tmp/agy.tgz -C /tmp && install -m 755 /tmp/antigravity /usr/local/bin/agy && rm -f /tmp/agy.tgz /tmp/antigravity"#;
 
+/// The Dockerfile's step that installs mise.
+const MISE_INSTALL: &str = r#"case "$(uname -m)" in x86_64|amd64) a=x64 s=$MISE_X64_SHA256;; *) a=arm64 s=$MISE_ARM64_SHA256;; esac && curl -fsSL -o /tmp/mise "https://github.com/jdx/mise/releases/download/v$MISE/mise-v$MISE-linux-$a" && echo "$s  /tmp/mise" | sha256sum -c - >/dev/null && install -m 755 /tmp/mise /usr/local/bin/mise && rm -f /tmp/mise"#;
+
 /// What Recur's template is made of: the image of its Docker boxes without their gate, as E2B
 /// keeps the network outside the box, and with the same agent CLIs.
 fn recipe() -> (String, Value) {
@@ -916,6 +919,13 @@ fn recipe() -> (String, Value) {
             arg("AGY_ARM64_SHA512"),
             arg("AGY_X64_SHA512"),
             AGY_INSTALL
+        )),
+        root(format!(
+            "MISE={} MISE_ARM64_SHA256={} MISE_X64_SHA256={}; {}",
+            arg("MISE"),
+            arg("MISE_ARM64_SHA256"),
+            arg("MISE_X64_SHA256"),
+            MISE_INSTALL
         )),
         { "type": "ENV", "args": ["DISABLE_AUTOUPDATER", "1"] },
         { "type": "USER", "args": ["user"] },

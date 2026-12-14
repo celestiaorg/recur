@@ -3,6 +3,12 @@
 setup_cmd = """
 set -e
 # install tools (node, pnpm, nfpm, dmgbuild)
+if [ -n "${RECUR_SANDBOX:-}" ]; then
+  # Recur's image ships mise; Sprites and Vercel boxes do not. A fresh box trusts no mise.toml.
+  command -v mise >/dev/null 2>&1 || curl -fsSL https://mise.run | sh
+  export PATH="$HOME/.local/bin:$PATH"
+  mise trust
+fi
 mise install
 
 if command -v sqlite3 >/dev/null 2>&1; then

@@ -1581,3 +1581,26 @@ fn clients_of_a_manager_see_and_wake_its_sandboxes() {
         .unwrap();
     rt.shutdown_background();
 }
+
+#[test]
+fn a_setup_that_fails_in_the_box_says_why_after_it_sleeps() {
+    let w = World::new();
+    let repo = w.m.repo.clone();
+    std::fs::create_dir_all(repo.join(".recur")).unwrap();
+    let toml = "setup_cmd = \"echo 'mise: not found' >&2; exit 127\"\n";
+    std::fs::write(repo.join(".recur/project.toml"), toml).unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "setup"]);
+    let id = w.start("do the work");
+    w.is(&id, SandboxState::Finished);
+    until("asleep", || w.cloud.running().is_empty());
+    until("its rows say why", || {
+        let row = w.list().into_iter().find(|x| x.id == id);
+        let shown = w.sandbox(&id).and_then(|b| b.row);
+        LAST.set(format!("{row:?} {shown:?}"));
+        [row, shown].iter().all(|r| {
+            r.as_ref()
+                .is_some_and(|r| r.last_error.contains("mise: not found"))
+        })
+    });
+}

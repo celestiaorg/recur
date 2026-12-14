@@ -188,6 +188,24 @@ If the managing machine is unreachable, an agent in the sandbox stops with a mes
 
 Cost estimates are the provider's documented prices times the running time, so they're an upper bound.
 
+### Tools and the setup command
+
+A sandbox starts from Recur's image: Debian with Node.js, git, gh, Python, a C toolchain, `mise` and the agent CLIs, and nothing of your project's. Sprites and Vercel use their provider's own image, without `mise`. The project's setup command runs in the sandbox for each new workspace, as it does on your Mac, so it must install what the project needs there, such as a language toolchain. A fresh sandbox trusts no `mise.toml`, so run `mise trust` before `mise install`. In a sandbox, `RECUR_SANDBOX=1` is set, so one setup command can do only what's missing:
+
+```toml
+setup_cmd = """
+set -e
+if [ -n "${RECUR_SANDBOX:-}" ]; then
+  command -v mise >/dev/null 2>&1 || curl -fsSL https://mise.run | sh
+  export PATH="$HOME/.local/bin:$PATH"
+  mise trust
+fi
+mise install
+"""
+```
+
+Agents in a sandbox find programs in `~/.local/bin` and mise's shims. Install elsewhere, and link the program into `~/.local/bin`. The setup command's network is the profile's, and **Default** allows the usual installers. Turn on [Start ready](#start-ready) so the setup runs once per base branch instead of once per workspace.
+
 ### Custom images
 
 A custom image uses the provider's own format and needs a shell, apt and git.
@@ -280,7 +298,7 @@ A process in a sprite can keep it awake past its end time while Recur isn't runn
 
 - **Pricing** (E2B, as of 2026-12-04, same rates on every plan): $0.000014 per vCPU-second ($0.0504 per vCPU-hour) and $0.0000045 per GiB-second ($0.0162 per GiB-hour) while running. Disk is included, and E2B lists no charge for paused sandboxes or template builds. Hobby is free with a one-time $100 usage credit. Pro is $150 a month plus usage.
 - **Run time**: at most 1 hour at a stretch on Hobby, 24 hours on Pro. Pausing and resuming resets the clock. When the time runs out, the sandbox pauses on its own, and a paused sandbox is kept until it's deleted. Hobby allows 10 sandboxes at once with a 10 GiB disk, Pro 100 with 20 GiB.
-- **Image**: the first sandbox of each size builds Recur's template on your account from the same recipe as Recur's Docker image (Debian with Node.js, git, gh and the agent CLIs). This takes a few minutes, once, and the template is kept. Each size gets its own template. A profile's image can name one of your own templates instead. Region is ignored.
+- **Image**: the first sandbox of each size builds Recur's template on your account from the same recipe as Recur's Docker image (Debian with Node.js, git, gh, mise and the agent CLIs). This takes a few minutes, once, and the template is kept. Each size gets its own template. A profile's image can name one of your own templates instead. Region is ignored.
 - **Network**: the profile's rule becomes the sandbox's egress rule. Allowed domains are matched by name over HTTP and TLS, and every other address is refused. Whenever any domain is allowed, E2B also lets the sandbox reach its name server (8.8.8.8), for any traffic. Rule changes apply immediately.
 - **Access**: the sandbox's port address rejects requests without its traffic token. Recur adds the token on your computer, so the token and the address stay with Recur.
 - **Start ready** works: a project's snapshot is a template of a sandbox's disk.

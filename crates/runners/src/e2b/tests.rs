@@ -664,4 +664,6 @@ fn the_template_is_the_dockerfiles() {
         assert!(text.contains(&format!("@{v}")), "{arg}");
     }
     assert!(!text.contains("@latest"));
+    let mise = DOCKERFILE.lines().find_map(|l| l.strip_prefix("ARG MISE="));
+    assert!(text.contains(&format!("MISE={} ", mise.unwrap())));
 }

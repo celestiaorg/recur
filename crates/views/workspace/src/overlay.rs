@@ -113,7 +113,10 @@ impl MainOverlay {
             .px(px(24.))
             .text_color(hsla(t.muted));
         if !ws.last_error.is_empty() {
-            let body = if setup_failed {
+            let in_box = self.state.read(cx).sandbox(&self.ws_id).is_some();
+            let body = if setup_failed && in_box {
+                "The project's setup command exited non-zero in the sandbox, which starts without your project's tools. Install them in the setup command when RECUR_SANDBOX is set, then remove this workspace and create it again."
+            } else if setup_failed {
                 "The project's setup command exited non-zero. Fix it in the project settings, then remove this workspace and create it again."
             } else {
                 "Remove this workspace and create it again."

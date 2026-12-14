@@ -1,6 +1,7 @@
 //! Workspaces in sandboxes, as their rows, strips and panel say it (`docs/places.md`, Sandboxes).
 
 use gpui_kit::{App, Context};
+use recur_domain::Workspace;
 pub use recur_services::api::span_words;
 use recur_services::api::{
     Sandbox, SandboxAction, SandboxChoice, SandboxKind, SandboxStart, SandboxState, Sandboxes,
@@ -114,7 +115,7 @@ pub fn state_word(s: SandboxState) -> &'static str {
 }
 
 impl AppState {
-    /// True when a row came or went by this alone.
+    /// True when a row came, went or changed by this alone.
     pub(crate) fn read_sandboxes(&mut self) -> bool {
         let now = self.services.machines.sandboxes();
         let before = std::mem::replace(&mut self.sandboxes, now);
@@ -137,9 +138,10 @@ impl AppState {
         self.waking = waking
             .map(|b| (b.workspace_id.clone(), since(&b.workspace_id)))
             .collect();
-        let rows = |s: &Sandboxes| -> Vec<String> {
-            let rows = s.boxes.iter().filter(|b| b.row.is_some());
-            rows.map(|b| b.workspace_id.clone()).collect()
+        let rows = |s: &Sandboxes| -> Vec<(String, Workspace)> {
+            let rows = s.boxes.iter();
+            rows.filter_map(|b| Some((b.workspace_id.clone(), b.row.clone()?)))
+                .collect()
         };
         rows(&before) != rows(&self.sandboxes)
     }

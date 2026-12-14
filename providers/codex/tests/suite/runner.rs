@@ -257,7 +257,8 @@ while next; do :; done
 async fn failed_turn_returns_error_result_without_turn_end_duration() {
     let dir = tempfile::tempdir().unwrap();
     let body = format!(
-        r#"{THREAD_START}echo '{{"method":"turn/completed","params":{{"turn":{{"id":"turn-1","status":"failed","error":{{"message":"quota exceeded"}}}}}}}}'
+        r#"{THREAD_START}echo 'ERROR codex_app_server: Codex is ignoring 1 unrecognized configuration setting.' >&2
+echo '{{"method":"turn/completed","params":{{"turn":{{"id":"turn-1","status":"failed","error":{{"message":"quota exceeded"}}}}}}}}'
 while next; do :; done
 "#
     );
@@ -275,6 +276,10 @@ while next; do :; done
         (res.subtype.as_str(), res.text.as_str()),
         ("error_during_execution", "quota exceeded")
     );
+    assert_eq!(
+        recur_agent::error::failure_reason(None, &res),
+        "quota exceeded"
+    );
     assert!(res.duration_ms >= 1);
     let Some(AgentEvent::TurnEnd(frame)) = rec.take().pop() else {
         panic!("no result frame")
@@ -284,6 +289,29 @@ while next; do :; done
         "no session.turn_end for an error frame"
     );
     assert!(frame.is_error);
+}
+
+#[tokio::test]
+async fn failed_turn_keeps_login_expired_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = format!(
+        r#"echo 'ERROR codex_login::auth::manager - Failed to refresh token: 401 Unauthorized' >&2
+{THREAD_START}echo '{{"method":"turn/completed","params":{{"turn":{{"id":"turn-1","status":"failed","error":{{"message":"Your access token could not be refreshed."}}}}}}}}'
+while next; do :; done
+"#
+    );
+    let bin = fake(dir.path(), &body);
+    let cx = TurnContext::new(CancellationToken::new(), Arc::new(EventRecorder::default()));
+    let req = TurnRequest {
+        prompt: "x".into(),
+        worktree: dir.path().into(),
+        ..Default::default()
+    };
+    let res = run(rc(dir.path(), &bin), req, cx).await.unwrap();
+    assert_eq!(
+        recur_agent::error::classify(None, &res),
+        (recur_agent::error::CODEX_LOGIN_EXPIRED.to_owned(), true)
+    );
 }
 
 #[tokio::test]

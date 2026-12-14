@@ -80,7 +80,6 @@ pub fn config_overrides(servers: &[McpServer]) -> Vec<String> {
             r#"sandbox_mode="workspace-write""#,
             // Readable reasoning summaries stream as thinking blocks.
             r#"model_reasoning_summary="auto""#,
-            "model_supports_reasoning_summaries=true",
             // Recur owns the skill catalog and activation over MCP. The
             // isolated CODEX_HOME already drops ~/.codex/skills;
             // include_instructions=false drops the ## Skills catalog that
@@ -147,7 +146,6 @@ mod tests {
             r#"mcp_servers.recur.default_tools_approval_mode="approve""#,
             r#"approval_policy="never""#,
             r#"model_reasoning_summary="auto""#,
-            "model_supports_reasoning_summaries=true",
             "skills.bundled.enabled=false",
             "skills.include_instructions=false",
             "features.skip_host_skill_discovery=true",

@@ -527,8 +527,14 @@ async fn consume_turn(
     if !status.is_empty() && status != "completed" && status != "success" {
         res.is_error = true;
         res.subtype = "error_during_execution".into();
+        // Codex's own turn error beats the stderr tail, which failure_reason
+        // would otherwise show first (it is often an unrelated log warning),
+        // unless stderr carries an error Recur recognizes (expired login).
         if !done.error.is_empty() {
             res.text = done.error;
+            if recur_agent::error::known_agent_error(&res.stderr).is_empty() {
+                res.stderr.clear();
+            }
         }
     }
     res.duration_ms = elapsed_ms(started);

@@ -141,7 +141,9 @@ impl AcpProvider {
             "",
         )?;
         let p = agent::probe(self.agent, &launch, &data_dir).await?;
-        if let Ok(info) = &p.session {
+        if let Ok(info) = &p.session
+            && !info.model_options().is_empty()
+        {
             *self.last_models.lock() = Some((Instant::now(), info.choices(self.agent)));
         }
         Ok(p)

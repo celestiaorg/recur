@@ -66,6 +66,14 @@ fn a_chat_offers_its_own_machines_models(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_new_chat_asks_its_machine_for_models_again(cx: &mut TestAppContext) {
+    let (mut h, key, _) = on_mini(cx, Overrides::default());
+    h.fake.machines().known_refreshed.lock().clear();
+    h.click("wsv-chat-new");
+    assert_eq!(*h.fake.machines().known_refreshed.lock(), [key]);
+}
+
+#[gpui::test]
 fn an_offline_chat_keeps_the_draft_and_sends_nothing(cx: &mut TestAppContext) {
     let sent = Arc::new(Mutex::new(0));
     let s = Arc::clone(&sent);

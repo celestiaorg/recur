@@ -30,6 +30,8 @@ pub struct FakeMachines {
     pub add_error: Mutex<Option<String>>,
     /// The machines asked to retry.
     pub retried: Mutex<Vec<String>>,
+    /// The machines asked for their models again.
+    pub known_refreshed: Mutex<Vec<String>>,
     pub manager: Mutex<Option<Manager>>,
     pub moves: Mutex<Vec<WorkspaceMove>>,
     pub sandboxes: Mutex<Sandboxes>,
@@ -299,7 +301,9 @@ impl MachinesService for FakeMachines {
         self.known.lock().get(key).cloned()
     }
 
-    fn refresh_known(&self, _: &str) {}
+    fn refresh_known(&self, key: &str) {
+        self.known_refreshed.lock().push(key.to_owned());
+    }
 
     async fn upload(&self, _: &str, name: &str, _: Vec<u8>) -> Result<String> {
         Ok(format!("/uploads/{name}"))

@@ -83,6 +83,10 @@ pub trait TerminalService: Send + Sync {
     /// target the wrong branch.
     async fn open_terminal(&self, workspace_id: &str, cols: i64, rows: i64) -> Result<TermInfo>;
 
+    /// ReadTerminal returns the session's last `tail_lines` lines of output as plain text
+    /// (0 for the default), without attaching to it.
+    async fn read_terminal(&self, id: &str, tail_lines: i64) -> Result<String>;
+
     /// ReorderTerminals persists a new dock tab-strip order. ids must be a
     /// permutation of the workspace's current session ids.
     async fn reorder_terminals(&self, workspace_id: &str, ids: &[String]) -> Result<()>;

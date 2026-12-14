@@ -316,6 +316,7 @@ terminal.list_terminal_dock_chrome desktop custom
 terminal.list_ports desktop
 terminal.list_terminals desktop
 terminal.open_terminal desktop
+terminal.read_terminal desktop
 terminal.reorder_terminals desktop
 terminal.resize_terminal desktop
 terminal.restore_workspace_terminals desktop

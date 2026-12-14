@@ -293,6 +293,11 @@ impl TerminalService for AppServices {
         own!(self[workspace_id], workspace_id, cols, rows => |s| s.open_terminal_sync(&workspace_id, cols, rows))
     }
 
+    async fn read_terminal(&self, id: &str, tail_lines: i64) -> Result<String> {
+        let n = usize::try_from(tail_lines).unwrap_or(0);
+        rt!(self, id => |s| s.term.read_plain(&id, n).map_err(err))
+    }
+
     async fn reorder_terminals(&self, workspace_id: &str, ids: &[String]) -> Result<()> {
         rt!(self, workspace_id, ids => |s| s.term.reorder(&workspace_id, &ids).map_err(err))
     }

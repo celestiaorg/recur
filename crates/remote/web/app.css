@@ -438,6 +438,8 @@ img.whole { display: block; max-width: 100%; margin: 0 auto; }
 .git[data-s="a"], .git[data-s="u"] { color: var(--git-a-t); } .git[data-s="d"] { color: var(--git-d-t); } .git[data-s="r"] { color: var(--cyan-t); }
 .git i { position: absolute; left: 50%; bottom: -6px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--amber); }
 .working { display: flex; align-items: center; gap: 9px; color: var(--faint-t); font: .75rem/1.5 var(--mono); min-height: 28px; }
+.working .proc { display: inline-flex; align-items: center; min-height: 40px; margin-block: -6px; vertical-align: middle; color: var(--cyan-t); font: inherit; }
+.step-now { margin: -10px 0 0 24px; padding-left: 10px; border-left: 1px solid var(--line); color: var(--faint-t); font: .75rem/1.8 var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dots { display: flex; gap: 4px; }
 .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); animation: bounce 1.2s infinite; }
 .dots i:nth-child(2) { animation-delay: .15s; } .dots i:nth-child(3) { animation-delay: .3s; }

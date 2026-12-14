@@ -9,7 +9,11 @@ use recur_agent_tools::display::plan_tools::{
     parse_edit_plan, parse_submit_plan_body, parse_submit_plan_steps, parse_update_plan_step_title,
     submit_plan_label,
 };
+use recur_agent_tools::display::schedule_tools::{is_schedule_tool, schedule_tool_label};
 use recur_domain::ChatItem;
+use recur_engine::view::subagent::{
+    is_subagent_launch_ack, parse_subagent_args, subagent_meta, subagent_pending_label,
+};
 use recur_textmate::{DiffKind, diff_lines, looks_like_unified_diff, parse_unified_diff};
 use serde_json::{Value, json};
 
@@ -115,6 +119,7 @@ impl<'a> Step<'a> {
             "WebFetch" | "WebSearch" => "globe",
             "Task" | "task" | "Agent" | "SendMessage" | "ListAgents" | "TaskCreate"
             | "TaskUpdate" | "TaskGet" | "TaskList" => "bot",
+            _ if is_schedule_tool(&self.i.tool) => "clock",
             "ToolSearch" => "pocket-knife",
             _ => "plug",
         }
@@ -146,7 +151,13 @@ impl<'a> Step<'a> {
             "LSP" => "Queried language server".into(),
             "WebFetch" => verb("Fetching page", "Fetched a page"),
             "WebSearch" => verb("Searching the web", "Searched the web"),
-            "Task" | "task" | "Agent" => verb("Running a subagent", "Ran a subagent"),
+            "Task" | "task" | "Agent" if doing || self.launched() => {
+                let a = parse_subagent_args(self.input.as_object());
+                let label =
+                    subagent_pending_label(&a.subagent_type, a.background || self.launched());
+                label.trim_end_matches('…').to_owned()
+            }
+            "Task" | "task" | "Agent" => "Ran a subagent".into(),
             "NotebookEdit" => "Edited notebook".into(),
             "TaskStop" | "KillShell" => verb("Stopping task", "Stopped task"),
             "CreatePlan" | "createPlan" => verb("Writing plan", "Wrote plan"),
@@ -182,6 +193,9 @@ impl<'a> Step<'a> {
             "list_artifacts" => verb("Listing artifacts", "Listed artifacts"),
             "create_workspace" => verb("Creating workspace", "Created workspace"),
             "" => "Tool".into(),
+            _ if is_schedule_tool(&i.tool) => {
+                schedule_tool_label(&i.tool, &self.input, &i.result, doing, i.result_error)
+            }
             _ => line(&permission_tool_label(&i.tool)),
         }
     }
@@ -203,7 +217,16 @@ impl<'a> Step<'a> {
             "report_finding" => line(self.arg("message")),
             "ask_user" => line(self.arg("question")),
             "done" => line(self.arg("summary")),
-            "Task" | "task" | "Agent" | "switch_mode" => String::new(),
+            "Task" | "task" | "Agent" => {
+                let a = parse_subagent_args(self.input.as_object());
+                let meta = subagent_meta(&a.subagent_type, &a.model);
+                match (a.background || self.launched(), meta.is_empty()) {
+                    (false, _) => line(&meta),
+                    (true, true) => "background".into(),
+                    (true, false) => line(&format!("{meta} · background")),
+                }
+            }
+            "switch_mode" => String::new(),
             // A description took the label: the desktop shows the command dim beside it.
             "Bash" | "run_background" => line(self.arg("command")),
             "Read" | "Edit" | "Write" | "Delete" | "NotebookEdit" => {
@@ -227,6 +250,11 @@ impl<'a> Step<'a> {
             _ if self.i.tool_input.trim_start().starts_with('{') => String::new(),
             _ => line(relative(self.root, &self.i.tool_input)),
         }
+    }
+
+    /// A Task the agent left running in the background.
+    fn launched(&self) -> bool {
+        !self.i.result_error && is_subagent_launch_ack(&self.i.result)
     }
 
     /// `Edit` without a diff and with a body is a new file.
@@ -273,6 +301,11 @@ impl<'a> Step<'a> {
             "err": i.result_error,
             "pending": i.result_pending,
             "steps": i.children.len(),
+            // While a subagent runs, its newest step, as the desktop's open card shows it.
+            "now": i.result_pending.then(|| {
+                let c = i.children.iter().rfind(|c| c.kind == "tool")?;
+                Some(Step::new(c, self.root).label())
+            }).flatten(),
         })
     }
 
@@ -441,6 +474,31 @@ mod tests {
             "Ran command"
         );
         assert_eq!(label(&item("mcp__x__do_it", json!({}))), "Do it");
+        let mut task = item(
+            "Task",
+            json!({ "subagent_type": "Explore", "model": "haiku", "run_in_background": true }),
+        );
+        task.result_pending = true;
+        task.children = vec![item("Read", json!({ "file_path": "/wt/a.rs" }))];
+        let row = Step::new(&task, "/wt").row();
+        assert_eq!(row["label"], "Exploring in the background");
+        assert_eq!(row["meta"], "Explore · haiku · background");
+        assert_eq!(row["now"], "Read a.rs");
+        let wake = item(
+            "mcp__recur__schedule_wakeup",
+            json!({ "delay_seconds": 600, "reason": "CI run" }),
+        );
+        assert_eq!(label(&wake), "Check back in 10 min · CI run");
+        task.result_pending = false;
+        task.result = "done".into();
+        assert_eq!(label(&task), "Ran a subagent");
+        let create = item("mcp__recur__create_workspace", json!({ "task": "x" }));
+        assert!(Step::new(&create, "").launches_subagent());
+        let alone = item(
+            "mcp__recur__create_workspace",
+            json!({ "standalone": true }),
+        );
+        assert!(!Step::new(&alone, "").launches_subagent());
         let grep = item("Grep", json!({ "pattern": "x", "path": "/wt/src" }));
         assert_eq!(Step::new(&grep, "/wt").row()["meta"], "\"x\" in src");
     }

@@ -85,6 +85,21 @@ pub fn is_subagent_launch_ack(result: &str) -> bool {
     js::trim(result).starts_with("Async agent launched successfully")
 }
 
+/// What a running Task/Agent row says, by its subagent type.
+pub fn subagent_pending_label(r#type: &str, background: bool) -> &'static str {
+    match r#type.to_lowercase().as_str() {
+        "explore" if background => "Exploring in the background…",
+        "explore" => "Exploring…",
+        "shell" if background => "Running shell agent in the background…",
+        "shell" => "Running shell agent…",
+        "browser-use" if background => "Browsing in the background…",
+        "browser-use" => "Browsing…",
+        "best-of-n-runner" => "Running parallel attempt…",
+        _ if background => "Running a subagent in the background…",
+        _ => "Running subagent…",
+    }
+}
+
 /// The collapsed row's meta: type (and model). Never JSON or the
 /// description.
 pub fn subagent_meta(r#type: &str, model: &str) -> String {

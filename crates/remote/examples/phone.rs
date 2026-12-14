@@ -212,6 +212,50 @@ fn transcript(now: i64) -> Vec<ChatItem> {
             json!({ "severity": "low", "file": "src/session.go", "line": 21, "message": "attempts keeps an entry for every key it has seen. Drop keys whose window is empty." }),
             "{}",
         ),
+        ChatItem {
+            children: vec![
+                tool(
+                    "t11a",
+                    "Grep",
+                    "",
+                    json!({ "pattern": "clientKey" }),
+                    "src/session.go:12",
+                ),
+                tool(
+                    "t11b",
+                    "Read",
+                    "",
+                    json!({ "file_path": "/mock/wt/src/session.go" }),
+                    "package main",
+                ),
+            ],
+            ..tool(
+                "t11",
+                "Agent",
+                "",
+                json!({ "subagent_type": "Explore", "model": "haiku", "prompt": "Find every caller of clientKey." }),
+                "Two callers, both in src/session.go.",
+            )
+        },
+        tool(
+            "t12",
+            "mcp__recur__run_background",
+            "Start the preview server",
+            json!({ "command": "pnpm dev", "title": "preview" }),
+            "Started background process term-1 (preview).",
+        ),
+        tool(
+            "t13",
+            "mcp__recur__schedule_wakeup",
+            "",
+            json!({ "reason": "check the preview build", "delay_seconds": 3600 }),
+            &format!(
+                "Wakeup scheduled (in 1h, due {})",
+                chrono::DateTime::from_timestamp_millis(now + 3_600_000)
+                    .unwrap_or_default()
+                    .to_rfc3339()
+            ),
+        ),
         text(
             "assistant",
             "The timeout is sound and the test covers the stall. Two findings, neither blocks the PR:\n\n1. `clientKey` trusts a header the client controls\n2. `attempts` is never pruned",
@@ -680,6 +724,22 @@ fn overrides(
         })
         .workspace_chat_items(move |_, (ws, code)| {
             Ok(g.lock().items.get(&(ws, code)).cloned().unwrap_or_default())
+        })
+        .list_terminals(|_, ws| {
+            Ok((ws == RUNNING)
+                .then(|| recur_services::api::TermInfo {
+                    id: "term-1".into(),
+                    workspace_id: ws,
+                    title: "preview".into(),
+                    background: true,
+                    started_by: "PA".into(),
+                    ..Default::default()
+                })
+                .into_iter()
+                .collect())
+        })
+        .read_terminal(|_, _| {
+            Ok("> storefront@1.0.0 dev\n> vite\n\n  VITE v7.1.2  ready in 412 ms\n\n  ➜  Local:   http://localhost:5173/\n".to_owned())
         })
         .workspace_facts({
             let st = at(st);

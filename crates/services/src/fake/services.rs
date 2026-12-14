@@ -2983,6 +2983,10 @@ fake_services! {
             unanswered()
         }
 
+        async fn read_terminal(&self, id: &str, tail_lines: i64) -> Result<String> {
+            Ok(String::new())
+        }
+
         async fn reorder_terminals(&self, workspace_id: &str, ids: &[String]) -> Result<()> {
             Ok(())
         }

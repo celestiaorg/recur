@@ -279,6 +279,20 @@ try {
   await expect(sheet.locator(".plan li")).toHaveCount(3);
   await shot("07-workspace-sheet");
   await page.goBack();
+  // What an idle chat waits on, a subagent as the desktop words it, and a process's output.
+  await expect(at(".working")).toContainText("Running in background: preview · Waiting for 1 subagent… · Checking back in");
+  await expect(at(".working")).toContainText("check the preview build");
+  await at(".steps-head").nth(1).click();
+  await expect(at(".step").filter({ hasText: "Ran a subagent" })).toContainText("Explore · haiku");
+  await expect(at(".step").filter({ hasText: "Check back in 1 h · check the preview build" })).toHaveCount(1);
+  await at(".working").scrollIntoViewIfNeeded();
+  await shot("07a-waits");
+  await at(".working .proc").click();
+  await expect(sheet).toContainText("http://localhost:5173/");
+  await expect(sheet.locator(".loc")).toHaveText("Running");
+  await shot("07a-background-output");
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
 
   // The last turn's context fill, as the desktop's composer ring.
   await at(".meter").click();

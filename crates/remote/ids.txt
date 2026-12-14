@@ -66,6 +66,7 @@ terminal.detach_terminal.id id
 terminal.hide_terminal.id id
 terminal.interrupt_terminal.id id
 Info.id id
+terminal.read_terminal.id id
 terminal.reorder_terminals.ids id
 terminal.resize_terminal.id id
 terminal.set_active_terminal.id id

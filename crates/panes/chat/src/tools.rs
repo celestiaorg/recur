@@ -48,7 +48,7 @@ use serde_json::Value;
 use recur_engine::view::subagent::{
     ListAgentsView, SubagentArgs, is_send_message_tool, is_subagent_launch_ack, is_subagent_tool,
     parse_list_agents, parse_send_message_args, parse_subagent_args, send_message_label,
-    send_message_meta,
+    send_message_meta, subagent_pending_label,
 };
 use recur_services::machines::IdKind;
 use recur_view_widgets::findings_ui::{
@@ -1893,18 +1893,7 @@ impl<'a> ToolView<'a> {
             "ListAgents" => return "Listing agents…".into(),
             "Task" | "task" | "Agent" => {
                 let bg = self.task_background();
-                return match self.subagent().subagent_type.to_lowercase().as_str() {
-                    "explore" if bg => "Exploring in the background…",
-                    "explore" => "Exploring…",
-                    "shell" if bg => "Running shell agent in the background…",
-                    "shell" => "Running shell agent…",
-                    "browser-use" if bg => "Browsing in the background…",
-                    "browser-use" => "Browsing…",
-                    "best-of-n-runner" => "Running parallel attempt…",
-                    _ if bg => "Running a subagent in the background…",
-                    _ => "Running subagent…",
-                }
-                .into();
+                return subagent_pending_label(&self.subagent().subagent_type, bg).into();
             }
             "CreatePlan" | "createPlan" => return "Writing plan…".into(),
             "readLints" | "ReadLints" => return "Reading lints…".into(),

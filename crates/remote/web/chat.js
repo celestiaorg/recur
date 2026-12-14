@@ -18,6 +18,8 @@ const RENDER_GAP = 150;
 /** Longer live text shows unrendered until its block is done. */
 const MAX_LIVE = 24_000;
 const NEAR_BOTTOM = 80;
+/** How often an open sheet on a running step or process refreshes. */
+const LIVE_POLL = 2000;
 /** How long typing pauses before an action's args are completed. */
 const COMPLETE_DELAY = 200;
 const DRAFTS = "recur.drafts";
@@ -310,6 +312,8 @@ class Chat {
     this.total = 0;
     this.loaded = false;
     this.running = false;
+    this.background = [];
+    this.wakeup = null;
     this.pick = null;
     this.notes = [];
     this.live = null;
@@ -526,7 +530,10 @@ class Chat {
     this.context = page.context;
     this.drawMeter();
     this.settle();
+    this.background = page.background || [];
+    this.wakeup = page.wakeup || null;
     this.setRunning(page.running);
+    this.tick();
     if (this.live?.done || !page.running) this.live = null;
     this.draw();
     if (fresh) this.land();
@@ -650,8 +657,7 @@ class Chat {
   setRunning(on) {
     if (this.running === on) return;
     this.running = on;
-    clearInterval(this.clock);
-    if (on) this.clock = setInterval(() => this.drawClock(), 1000);
+    this.tick();
     this.drawTail();
     this.drawButtons();
   }
@@ -855,10 +861,11 @@ class Chat {
 
   step(r) {
     if (r.k === "tool") {
-      return h("button.step", { "data-state": r.err ? "err" : undefined, onclick: () => this.detail(r) },
+      const el = h("button.step", { "data-state": r.err ? "err" : undefined, onclick: () => this.detail(r) },
         icon(r.icon), h("span.label", null, r.label), r.meta && r.meta !== r.label && h("span.meta", null, r.meta),
         r.err && h("span.ck.check-fail", { role: "img", "aria-label": "failed" }, icon("x")),
         r.pending && h("span.sr", null, " running"));
+      return r.now ? h("div", null, el, h("p.step-now", null, r.now)) : el;
     }
     if (r.k === "think") {
       const el = h("button.step.think", { "aria-expanded": "false", onclick: () => {
@@ -873,28 +880,64 @@ class Chat {
     return notice(r);
   }
 
-  async detail(r) {
+  /** A step's sheet, refreshed while the step runs. */
+  detail(r) {
     const body = h("div.detail", null, ...skeleton(3));
-    nav.sheet({ title: r.label, body });
-    try {
+    live(body, r.label, async () => {
       const s = await app.call("phone.step", { workspace_id: this.ws, code: this.code, tool_id: r.id });
       body.replaceChildren(...detail(s, (c) => this.detail(c)));
-    } catch (e) {
-      body.replaceChildren(h("p.note", null, e.message));
-    }
+      return s.pending;
+    });
+  }
+
+  /** A background process's output, as its terminal tab on the desktop, until it exits. */
+  output(p) {
+    const body = h("div.detail", null, ...skeleton(3));
+    live(body, p.title, async () => {
+      const t = await app.call("phone.terminal", { workspace_id: this.ws, id: p.id });
+      const box = body.parentElement;
+      const stick = !box || box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_BOTTOM;
+      body.replaceChildren(
+        h("p.loc", null, t.exited ? `Exited${t.code == null ? "" : ` (${t.code})`}` : "Running"),
+        t.text.trim() ? pre(t.text, "Copy output") : h("p.note", null, "No output yet."));
+      if (stick && box) box.scrollTop = box.scrollHeight;
+      if (t.exited) this.drop(p);
+      return !t.exited;
+    });
+  }
+
+  /** A process that exited, or was stopped, leaves the status line. */
+  drop(p) {
+    this.background = this.background.filter((b) => b.id !== p.id);
+    this.drawTail();
+  }
+
+  /** Ticks the turn's clock and the wakeup's countdown. */
+  tick() {
+    clearInterval(this.clock);
+    if (this.running || this.wakeup) this.clock = setInterval(() => this.drawClock(), 1000);
   }
 
   drawClock() {
     const el = this.tail.querySelector(".clock");
     if (el) el.textContent = this.elapsed();
+    if (this.wakeup && this.wakeup.at <= Date.now()) {
+      this.wakeup = null;
+      this.tick();
+      this.drawTail();
+    }
+    const wake = this.tail.querySelector(".wake");
+    if (wake) wake.textContent = this.wakeText();
   }
 
   elapsed() {
     const ts = this.rows.findLast((r) => r.k === "user")?.ts;
-    const s = ts ? Math.max(0, Math.round((Date.now() - ts) / 1000)) : 0;
-    if (s < 60) return `${s}s`;
-    const m = Math.floor(s / 60);
-    return m < 60 ? `${m}m ${String(s % 60).padStart(2, "0")}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+    return hms(ts ? (Date.now() - ts) / 1000 : 0);
+  }
+
+  wakeText() {
+    const left = `Checking back in ${hms((this.wakeup.at - Date.now()) / 1000)}`;
+    return this.wakeup.reason ? `${left} · ${this.wakeup.reason}` : left;
   }
 
   /** What the chat waits for. */
@@ -904,7 +947,10 @@ class Chat {
     if (app.runsNothing(this.listed)) return null;
     if (this.running) return working(h("span.clock", null, this.elapsed()));
     const kids = app.home?.workspaces.filter((w) => w.parent === this.ws && w.reports === this.code).length;
-    if (kids) return working(`Waiting for ${plural(kids, "subagent")}…`);
+    const procs = this.background.length > 0 && ["Running in background: ", ...this.background.flatMap((p, n) =>
+      [n ? ", " : "", h("button.proc", { onclick: () => this.output(p) }, p.title)])];
+    const waits = [procs, kids && `Waiting for ${plural(kids, "subagent")}…`, this.wakeup && h("span.wake", null, this.wakeText())].filter(Boolean);
+    if (waits.length) return working(h("span", null, ...waits.flatMap((w, n) => [n ? " · " : "", w].flat())));
     const state = this.info?.state;
     return this.info?.ran && ["queued", "planning", "coding", "reviewing", "verifying"].includes(state) ? working(`Workflow ${state}`) : null;
   }
@@ -1545,6 +1591,27 @@ export function findings(list) {
     return el;
   }));
 }
+
+/** A sheet whose body `draw` fills, again every LIVE_POLL while it says the thing still runs. */
+function live(body, title, draw) {
+  let open = true;
+  nav.sheet({ title, body, onclose: () => { open = false; } });
+  (async () => {
+    try {
+      while (open && await draw()) await new Promise((done) => setTimeout(done, LIVE_POLL));
+    } catch (e) {
+      if (open) body.replaceChildren(h("p.note", null, e.message));
+    }
+  })();
+}
+
+/** Whole seconds, as the turn's clock counts. */
+const hms = (sec) => {
+  const s = Math.max(0, Math.round(sec));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m}m ${String(s % 60).padStart(2, "0")}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+};
 
 /** A step's sheet: never its raw input when there is a better form. */
 function detail(s, openChild) {

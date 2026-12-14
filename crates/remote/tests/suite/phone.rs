@@ -14,7 +14,7 @@ use recur_domain::{
     WorkspaceChatTab, WorkspaceLandState,
 };
 use recur_remote::{DeviceKind, METHODS, PHONE_METHODS, Scope};
-use recur_services::api::WorkspaceChatSelection;
+use recur_services::api::{TermInfo, WorkspaceChatSelection};
 use recur_services::fake::{Fake, Overrides};
 use recur_services::{AppEvent, Services};
 use serde_json::{Value, json};
@@ -993,6 +993,62 @@ fn item(role: &str, kind: &str, text: &str) -> ChatItem {
         text: text.into(),
         ..Default::default()
     }
+}
+
+#[tokio::test]
+async fn a_chat_names_what_it_waits_on_and_shows_its_processes_output() {
+    let due = chrono::Utc::now() + chrono::Duration::hours(1);
+    let overrides = Overrides::default()
+        .workspace_chat_items(move |_, _| {
+            Ok(vec![ChatItem {
+                tool: "mcp__recur__schedule_wakeup".into(),
+                input: json!({ "reason": "check CI" }).to_string(),
+                result: format!("Wakeup scheduled (in 1h, due {})", due.to_rfc3339()),
+                ..item("assistant", "tool", "")
+            }])
+        })
+        .read_terminal(|_, (id, _)| Ok(format!("output of {id}")))
+        .list_terminals(|_, _| {
+            let bg = |id: &str, by: &str, exited| TermInfo {
+                id: id.into(),
+                title: id.into(),
+                background: true,
+                started_by: by.into(),
+                exited,
+                ..Default::default()
+            };
+            let shell = TermInfo {
+                id: "shell".into(),
+                title: "shell".into(),
+                ..Default::default()
+            };
+            Ok(vec![
+                bg("web", "PA", false),
+                bg("done", "PA", true),
+                bg("other", "C2", false),
+                shell,
+            ])
+        });
+    let host = Host::start(Fake::fresh(overrides).services()).await;
+    let mut raw = phone(&host).await;
+    let args = json!({ "workspace_id": "LOOP-2231", "code": "PA" });
+    let f = raw.call(1, "phone.chat", args).await;
+    assert_eq!(
+        f["ok"]["background"],
+        json!([{ "id": "web", "title": "web" }]),
+        "{f}"
+    );
+    let wakeup = json!({ "at": due.timestamp_millis(), "reason": "check CI" });
+    assert_eq!(f["ok"]["wakeup"], wakeup);
+    let out = |id: &str| json!({ "workspace_id": "LOOP-2231", "id": id });
+    let f = raw.call(2, "phone.terminal", out("web")).await;
+    assert_eq!(f["ok"]["text"], "output of web", "{f}");
+    assert_eq!(f["ok"]["exited"], false);
+    let f = raw.call(3, "phone.terminal", out("shell")).await;
+    assert!(
+        f["ok"].is_null(),
+        "the user's own shell stays off the phone: {f}"
+    );
 }
 
 #[tokio::test]

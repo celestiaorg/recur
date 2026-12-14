@@ -46,7 +46,7 @@ macro_rules! icons {
 /// The desktop's icons the page draws, by file. Their last path part names them.
 const ICONS: &[(&str, &str)] = icons! {
     "app/activity" "app/align-left" "app/arrow-right-left" "app/arrow-up" "app/bot" "app/box" "app/check" "app/chevron-down" "app/chevron-left"
-    "app/chevron-right" "app/chevrons-right" "app/chevrons-up-down" "app/circle-alert" "app/circle-check"
+    "app/chevron-right" "app/chevrons-right" "app/chevrons-up-down" "app/circle-alert" "app/circle-check" "app/clock"
     "app/circle-dot" "app/circle-fading-check" "app/circle-slash" "app/copy" "app/ellipsis" "app/eye" "app/eye-off" "app/file"
     "app/feather" "app/folder" "app/file-diff" "app/git-branch" "app/git-commit" "app/git-compare" "app/git-fork" "app/git-merge" "app/git-merge-queued"
     "app/git-pull-request" "app/git-pull-request-closed" "app/git-pull-request-draft"

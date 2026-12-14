@@ -23,6 +23,7 @@ use recur_domain::{
     UpdateWorkspaceResult, Workspace, WorkspaceBrief, WorkspaceChatTab, WorkspaceLandState,
     WorkspaceStart, effective_merge_method, effective_update_base_method, normalize_chat_mode,
 };
+use recur_engine::chat::wakeups::{WAKEUP_NOTICE_PREFIX, wakeup_due};
 use recur_engine::view::chat::{AgentMsg, agent_error_detail, agent_error_title, map_chat_items};
 use recur_engine::view::loop_cockpit::{is_phase_kickoff_fact, specialist_mode, specialist_name};
 use recur_engine::view::loops::{default_loop_id, default_policy_id};
@@ -80,6 +81,7 @@ pub const METHODS: &[&str] = &[
     "phone.sandbox",
     "phone.send",
     "phone.step",
+    "phone.terminal",
     "phone.usage",
     "phone.workspace",
 ];
@@ -107,8 +109,12 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const SETUP_POLL: Duration = Duration::from_secs(5);
 /// How often a send that went to another chat looks for its turn there.
 const STARTED_POLL: Duration = Duration::from_millis(200);
-/// The engine's marker of a message it injected into a live turn.
+/// The engine's markers: a message it injected into a live turn, and one it sends an agent
+/// itself.
 const INJECTED: &str = "\u{2060}inject";
+const HIDDEN: char = '\u{2064}';
+/// The most of a process's output tail a phone gets.
+const MAX_OUTPUT: usize = 64 * 1024;
 
 type Result<T> = std::result::Result<T, CallError>;
 
@@ -173,6 +179,7 @@ pub(super) async fn run(hub: &Hub, device: &str, method: &str, mut args: Args) -
             chat(s, ws, code, before, from, limit).await
         }
         "phone.step" => step(s, &args).await,
+        "phone.terminal" => terminal(s, args.str("workspace_id"), args.str("id")).await,
         "phone.commands" => commands(s, args.str("workspace_id")).await,
         "phone.complete" => complete(s, &args).await,
         "phone.changes" => changes::list(s, &args).await,
@@ -1028,13 +1035,20 @@ async fn chat(
     from: Option<usize>,
     limit: usize,
 ) -> Result<Value> {
-    let (items, agents, w, chosen, tabs) = tokio::try_join!(
+    let (items, agents, w, chosen, tabs, terms) = tokio::try_join!(
         transcript(s, ws, code),
         s.agents.list_loop_agents(ws),
         s.workspaces.get_workspace(ws),
         s.workspaces.workspace_chat_selection(ws, code),
         s.workspaces.list_workspace_chats(ws),
+        async { Ok(s.terminal.list_terminals(ws).await.unwrap_or_default()) },
     )?;
+    // The running background processes this chat started, as the desktop's status row names them.
+    let background: Vec<Value> = terms
+        .iter()
+        .filter(|t| t.background && !t.exited && t.started_by == code)
+        .map(|t| json!({ "id": t.id, "title": t.title }))
+        .collect();
     let context = from_chat_items(&items).map(|u| {
         let (used, limit) = (u.used_tokens(), u.context_window);
         json!({
@@ -1088,9 +1102,49 @@ async fn chat(
         "total": total,
         "rows": rows,
         "running": busy(&agents, code),
+        "background": background,
+        "wakeup": wakeup(&items, chrono::Utc::now().timestamp_millis()),
         "context": context,
         "pick": pick_json(&chosen, tabs.iter().find(|t| t.code == code), &w),
     }))
+}
+
+/// The chat's pending schedule_wakeup (due unix ms, reason) until its notice arrives, as the
+/// desktop counts down to it (`pending_wakeup`).
+fn wakeup(items: &[ChatItem], now: i64) -> Option<Value> {
+    for i in items.iter().rev() {
+        let note = i.role == "user"
+            && i.text
+                .strip_prefix(HIDDEN)
+                .is_some_and(|t| t.trim_start().starts_with(WAKEUP_NOTICE_PREFIX));
+        if note {
+            return None;
+        }
+        if i.kind == "tool"
+            && i.tool.ends_with("schedule_wakeup")
+            && !i.result_pending
+            && !i.result_error
+        {
+            let at = wakeup_due(&i.result)?.timestamp_millis();
+            let input: Value = serde_json::from_str(&i.input).unwrap_or(Value::Null);
+            let reason = input["reason"].as_str().unwrap_or("").trim();
+            return (at > now).then(|| json!({ "at": at, "reason": clip(reason, 240) }));
+        }
+    }
+    None
+}
+
+/// The output of a background process an agent started in the workspace. Other terminals are
+/// the user's own and stay off the phone.
+async fn terminal(s: &Services, ws: &str, id: &str) -> Result<Value> {
+    let list = s.terminal.list_terminals(ws).await?;
+    let t = list
+        .iter()
+        .find(|t| t.id == id && t.background && !t.started_by.is_empty())
+        .ok_or_else(|| CallError::new(ErrorCode::Service, "this process is gone"))?;
+    let text = s.terminal.read_terminal(id, 0).await?;
+    let tail = &text[text.floor_char_boundary(text.len().saturating_sub(MAX_OUTPUT))..];
+    Ok(json!({ "title": t.title, "text": tail, "exited": t.exited, "code": t.exit_code }))
 }
 
 /// A chat's transcript as the desktop shows it: a workflow's chat interleaves its specialists'

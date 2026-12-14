@@ -215,22 +215,90 @@ fi
 : > "$(git rev-parse --git-dir)/$prepared"
 "#;
 
-/// Wakes a sleeping box and starts its host again. The address may be another one than before.
-pub async fn wake(driver: &dyn Driver, id: &str, run: Duration) -> Result<Dial> {
-    raise(driver, id, run, START).await
+/// Wakes a sleeping box and starts its host again, `artifact`'s where it has another (see
+/// [`update`]). The address may be another one than before.
+pub async fn wake(
+    driver: &dyn Driver,
+    id: &str,
+    run: Duration,
+    artifact: Option<&Artifact>,
+) -> Result<Dial> {
+    raise(driver, id, run, artifact, START).await
 }
 
 /// [`wake`] with a host that begins nothing by itself: no chat goes on and no schedule runs.
-pub async fn wake_quietly(driver: &dyn Driver, id: &str, run: Duration) -> Result<Dial> {
+pub async fn wake_quietly(
+    driver: &dyn Driver,
+    id: &str,
+    run: Duration,
+    artifact: Option<&Artifact>,
+) -> Result<Dial> {
     let quiet = format!("export RECUR_SANDBOX_QUIET=1\n{START}");
-    raise(driver, id, run, &quiet).await
+    raise(driver, id, run, artifact, &quiet).await
 }
 
-async fn raise(driver: &dyn Driver, id: &str, run: Duration, start: &str) -> Result<Dial> {
+async fn raise(
+    driver: &dyn Driver,
+    id: &str,
+    run: Duration,
+    artifact: Option<&Artifact>,
+    start: &str,
+) -> Result<Dial> {
     retrying(|| driver.wake(id, run)).await?;
     running(driver, id).await?;
+    if let Some(a) = artifact
+        && let Err(e) = update(driver, id, a, &|_| {}).await
+    {
+        tracing::info!("runners: {id} keeps its host: {e}");
+    }
+    begin(driver, id, start).await
+}
+
+/// Has a box that runs run `artifact`'s host when its own is older, and says whether it was
+/// replaced: then [`restart`] starts it. The host there stops only when no agent works, and its
+/// terminals go on in the new one. The network rule stays as it is, so packages that a newer host
+/// needs and the rule keeps out fail it, and the old host runs on.
+pub async fn update(
+    driver: &dyn Driver,
+    id: &str,
+    artifact: &Artifact,
+    progress: &(dyn Fn(&str) + Send + Sync),
+) -> Result<bool> {
+    // Says the version there when it is another one.
+    let ask = format!(
+        r#"[ -n "$host" ] || exit 1
+v=$("$host/recur-host" --version 2>/dev/null) || exit 1
+[ "$v" = {} ] || {{ echo "$v"; exit 1; }}"#,
+        shell::quote(&artifact.version)
+    );
+    let out = retrying(|| sh(driver, id, &ask, false)).await?;
+    // An older host can't open the store of a newer one.
+    if out.code == 0 || !recur_platform::updater::is_newer(&artifact.version, out.text.trim()) {
+        return Ok(false);
+    }
+    install(driver, id, artifact, progress).await?;
+    Ok(true)
+}
+
+/// Starts the host of a box that runs, after [`update`].
+pub async fn restart(driver: &dyn Driver, id: &str) -> Result<Dial> {
+    begin(driver, id, START).await
+}
+
+async fn begin(driver: &dyn Driver, id: &str, start: &str) -> Result<Dial> {
+    let env = [env_file()];
+    retrying(|| driver.put(id, &env)).await?;
     must(driver, id, start, false).await?;
     answers(driver, id).await
+}
+
+/// [`BOX_ENV`], which a newer Manager may have changed.
+pub fn env_file() -> File {
+    File {
+        path: ".recur-env".into(),
+        content: BOX_ENV.as_bytes().to_vec(),
+        mode: 0o600,
+    }
 }
 
 /// Ends the host, so that everything is on disk, and puts the box to sleep.
@@ -338,6 +406,8 @@ async fn must(driver: &dyn Driver, id: &str, script: &str, root: bool) -> Result
     let out = retrying(|| sh(driver, id, script, root)).await?;
     match out.code {
         0 => Ok(()),
+        // EX_TEMPFAIL
+        75 => Err(Error::transient(out.text.trim())),
         _ if out.text.contains("No space left") => Err(Error::quota(out.text.trim())),
         _ => Err(Error::Rejected(out.text.trim().to_owned())),
     }
@@ -375,7 +445,9 @@ cd "$HOME" && rm -rf .recur-host.new && mkdir .recur-host.new || exit 1
 [ "$(sha512sum < .recur-host.tar.gz | cut -d ' ' -f 1)" = {sha} ] || {{ echo "the copy is not whole"; exit 1; }}
 tar -xzf .recur-host.tar.gz -C .recur-host.new --strip-components=1 || exit 1
 [ "$(.recur-host.new/recur-host --version)" = {version} ] || exit 1
-[ -n "$host" ] && "$host/recur-cli" host stop >/dev/null 2>&1
+if [ -n "$host" ] && "$host/recur-cli" host status --json >/dev/null 2>&1; then
+  out=$("$host/recur-cli" host stop --if-idle 2>&1) || {{ echo "$out"; exit 75; }}
+fi
 rm -rf .recur-host .recur-host.tar.gz && mv .recur-host.new .recur-host
 "#,
         sha = shell::quote(&artifact.sha512),

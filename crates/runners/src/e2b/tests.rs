@@ -124,7 +124,7 @@ async fn a_sandbox_from_nothing_to_deleted() {
     fake.one(|b| assert_eq!((b.pauses, b.resumes, b.started), (1, 0, false)));
 
     // A wake resumes it for its time, and starts the host.
-    provision::wake(&e, "one", Duration::from_secs(900))
+    provision::wake(&e, "one", Duration::from_secs(900), None)
         .await
         .unwrap();
     fake.one(|b| {

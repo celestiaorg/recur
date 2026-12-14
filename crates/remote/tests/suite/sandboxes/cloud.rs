@@ -31,7 +31,14 @@ pub struct Box_ {
     /// Taken over, it says that nothing was ever installed in it.
     pub says_new: bool,
     labels: Vec<(String, String)>,
-    installed: bool,
+    /// Its host is the Manager's version.
+    pub installed: bool,
+    /// Whether its host ran, at each install.
+    pub installs: Vec<bool>,
+    /// Its host is of a newer Manager.
+    pub newer: bool,
+    /// Its rule keeps out a package that a host needs.
+    pub blocks: bool,
     dir: PathBuf,
 }
 
@@ -147,6 +154,23 @@ impl Cloud {
         drop(node);
     }
 
+    /// Its host ends as `host stop --if-idle` ends it, and says whether it did.
+    fn stop_host(&self, name: &str) -> bool {
+        let node = {
+            let mut boxes = self.boxes.lock();
+            let Some(b) = boxes.get_mut(name) else {
+                return true;
+            };
+            let busy = |n: &Node| n.engine().governor().agents_running() > 0;
+            if b.node.as_ref().is_some_and(busy) {
+                return false;
+            }
+            b.node.take()
+        };
+        drop(node);
+        true
+    }
+
     /// The provider loses it, or only its machine.
     pub fn lose(&self, name: &str) {
         // Not a moment there without its host.
@@ -218,6 +242,9 @@ impl Cloud {
             says_new: false,
             labels: Vec::new(),
             installed: true,
+            installs: Vec::new(),
+            newer: false,
+            blocks: false,
             dir: self.tmp.path().join(name),
         });
         b.state = State::Running;
@@ -342,6 +369,9 @@ impl Driver for Fake {
                 says_new: false,
                 labels: spec.labels.clone(),
                 installed,
+                installs: Vec::new(),
+                newer: false,
+                blocks: false,
                 dir,
             });
             b.state = State::Running;
@@ -495,6 +525,24 @@ impl Driver for Fake {
                 .unwrap();
             return ok(0);
         }
+        let installs = s.contains("tar -xzf .recur-host.tar.gz");
+        let mut ran = false;
+        if installs {
+            ran = self
+                .0
+                .boxes
+                .lock()
+                .get(id)
+                .is_some_and(|b| b.node.is_some());
+            let (cloud, name) = (Arc::clone(&self.0), id.to_owned());
+            let stopped = tokio::task::spawn_blocking(move || cloud.stop_host(&name));
+            if !stopped.await.unwrap() {
+                return Ok(Output {
+                    code: 75,
+                    text: "1 agents are working".into(),
+                });
+            }
+        }
         let mut boxes = self.0.boxes.lock();
         let b = boxes.get_mut(id).ok_or_else(|| gone(id))?;
         if b.state != State::Running {
@@ -504,8 +552,21 @@ impl Driver for Fake {
         if b.says_new && asked {
             return ok(1);
         }
-        if s.contains("tar -xzf .recur-host.tar.gz") {
+        if b.newer && asked && !s.contains("remote.json") {
+            return Ok(Output {
+                code: 1,
+                text: "2.0.0".into(),
+            });
+        }
+        if b.blocks && s.contains("apt-get") {
+            return Ok(Output {
+                code: 100,
+                text: "E: Unable to locate package libjavascriptcoregtk-6.0-1".into(),
+            });
+        }
+        if installs {
             b.installed = true;
+            b.installs.push(ran);
         } else if s.contains("rm -rf \"$data\"") {
             b.files.remove(".recur-identity");
         } else if s.contains("remote.json") {

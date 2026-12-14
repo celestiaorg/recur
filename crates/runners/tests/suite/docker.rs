@@ -209,7 +209,7 @@ async fn a_box_from_nothing_to_deleted() {
     provision::sleep(&d, "one").await.unwrap();
 
     let t = Instant::now();
-    let dial = provision::wake(&d, "one", Duration::from_secs(600))
+    let dial = provision::wake(&d, "one", Duration::from_secs(600), None)
         .await
         .unwrap();
     took("wake", t);
@@ -424,7 +424,7 @@ async fn a_box_reaches_what_it_may() {
     assert_eq!(code("https://api.github.com/zen").await, "000");
     // It holds after a sleep.
     provision::sleep(&d, "one").await.unwrap();
-    provision::wake(&d, "one", Duration::from_secs(300))
+    provision::wake(&d, "one", Duration::from_secs(300), None)
         .await
         .unwrap();
     assert_eq!(code("https://api.github.com/zen").await, "000");
@@ -490,7 +490,7 @@ async fn what_goes_wrong() {
     took("a box of 60 seconds", t);
     assert_eq!(docker(&["inspect", "-f", "{{.State.ExitCode}}", &bx]), "0");
     assert_eq!(d.describe("short").await.unwrap().state, State::Asleep);
-    let dial = provision::wake(&d, "short", Duration::from_secs(300))
+    let dial = provision::wake(&d, "short", Duration::from_secs(300), None)
         .await
         .unwrap();
     Desk::with(&recur_runners::Runner {
@@ -622,7 +622,7 @@ async fn an_engine_that_comes_and_goes() {
     let (_, r) = make(&d, &spec("one"), &a).await;
     Desk::with(&r).await;
     retrying(|| provision::sleep(&d, "one")).await.unwrap();
-    let dial = retrying(|| provision::wake(&d, "one", Duration::from_secs(300)));
+    let dial = retrying(|| provision::wake(&d, "one", Duration::from_secs(300), None));
     Desk::with(&recur_runners::Runner {
         address: dial.await.unwrap().address,
         ..r

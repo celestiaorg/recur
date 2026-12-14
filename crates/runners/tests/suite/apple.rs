@@ -370,7 +370,7 @@ async fn a_box_from_nothing_to_deleted() {
         Err(Error::Transient { .. })
     ));
     let t = Instant::now();
-    let dial = provision::wake(&d, "one", Duration::from_secs(600))
+    let dial = provision::wake(&d, "one", Duration::from_secs(600), None)
         .await
         .unwrap();
     took("wake", t);

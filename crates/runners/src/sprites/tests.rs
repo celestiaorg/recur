@@ -121,7 +121,7 @@ async fn a_sprite_from_nothing_to_deleted() {
     assert_eq!(fake.state.lock().sprites[ONE].wakes, 0);
 
     // A wake starts the keeper again for its time, and the host.
-    provision::wake(&s, "one", Duration::from_secs(900))
+    provision::wake(&s, "one", Duration::from_secs(900), None)
         .await
         .unwrap();
     {
@@ -162,7 +162,7 @@ async fn a_host_that_is_done_lets_it_pause() {
     }
     assert_eq!(state, State::Asleep);
     // Its end came while it worked.
-    provision::wake(&s, "one", Duration::from_secs(60))
+    provision::wake(&s, "one", Duration::from_secs(60), None)
         .await
         .unwrap();
     fake.one(|b| b.until = now() - 1);

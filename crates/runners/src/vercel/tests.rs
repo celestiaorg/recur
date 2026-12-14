@@ -119,7 +119,7 @@ async fn a_box_from_nothing_to_deleted() {
     assert_eq!(fake.state.lock().boxes["recur-mgr1-one"].sessions, 1);
 
     // A wake is another session, and the host is started again.
-    provision::wake(&v, "one", Duration::from_secs(900))
+    provision::wake(&v, "one", Duration::from_secs(900), None)
         .await
         .unwrap();
     {
@@ -130,7 +130,7 @@ async fn a_box_from_nothing_to_deleted() {
             (2, true, &json!(900_000))
         );
     }
-    provision::wake(&v, "one", Duration::from_secs(900))
+    provision::wake(&v, "one", Duration::from_secs(900), None)
         .await
         .unwrap();
     assert_eq!(fake.state.lock().boxes["recur-mgr1-one"].sessions, 2);
@@ -207,7 +207,7 @@ async fn failures_duplicates_and_delays() {
     v.sleep("two").await.unwrap();
     // A wake while it stops waits; its session is another.
     fake.state.lock().stop("recur-mgr1-one");
-    provision::wake(&v, "one", Duration::from_secs(300))
+    provision::wake(&v, "one", Duration::from_secs(300), None)
         .await
         .unwrap();
 

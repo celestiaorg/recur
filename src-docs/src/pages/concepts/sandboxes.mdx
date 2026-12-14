@@ -244,6 +244,8 @@ With the laptop closed and no Manager, a Docker, Incus, Apple container or Firec
 
 A forwarded dev server port doesn't keep a sandbox awake. Opening one wakes it.
 
+After you update Recur, sandboxes update themselves. A sleeping one gets the new version when it wakes. A running one gets it once no agent is working there, and its terminals and the programs in them keep running. If an update needs a package the profile's network rule blocks, the sandbox keeps its older version and says so: use **Move to…** to continue in a new sandbox.
+
 On a [phone](/concepts/phone) you can start a workspace in a sandbox, see each sandbox's state, wake it and put it to sleep. Profiles and limits are desktop-only. Removing a sandbox's workspace from the phone deletes the sandbox.
 
 ## Cleanup

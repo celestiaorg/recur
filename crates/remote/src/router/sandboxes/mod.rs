@@ -336,6 +336,8 @@ struct Job {
     /// Ends what it does now, which is undone.
     cancel: CancellationToken,
     running: bool,
+    /// Its host was found to be this Manager's, or couldn't be made so, since this process began.
+    updated: bool,
 }
 
 /// See the module.
@@ -346,6 +348,8 @@ pub(super) struct Boxes {
     /// The Manager's.
     told: Mutex<Sandboxes>,
     drivers: OnceLock<Arc<dyn Drivers>>,
+    /// The host of this version for each provider's boxes, once found.
+    hosts: Mutex<HashMap<String, Artifact>>,
     /// The engine that runs the boxes' agents' turns.
     pub(super) agents: OnceLock<Arc<recur_engine::Engine>>,
     /// What signs the model requests of the boxes' native CLIs.
@@ -480,6 +484,7 @@ impl Boxes {
             jobs: Mutex::default(),
             told: Mutex::default(),
             drivers: OnceLock::new(),
+            hosts: Mutex::default(),
             agents: OnceLock::new(),
             model: OnceLock::new(),
             secrets: Mutex::default(),
@@ -988,6 +993,7 @@ impl Router {
                         wake: Arc::default(),
                         cancel: CancellationToken::new(),
                         running: false,
+                        updated: false,
                     };
                     let id = job.record.workspace.clone();
                     self.boxes.jobs.lock().insert(id, job);

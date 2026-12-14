@@ -8,6 +8,7 @@ mod hostile;
 mod model;
 mod sprites;
 mod trust;
+mod update;
 mod vercel;
 
 use std::sync::Arc;

@@ -289,8 +289,85 @@ impl Router {
         if rec.phase != Phase::Up {
             return Ok(Some(Duration::ZERO));
         }
+        if !(a.working || a.holding) && self.update_box(&rec, &*d).await? {
+            return Ok(Some(Duration::ZERO));
+        }
         self.judge(&rec, &*d, &a, now).await?;
         Ok(Some(pace.look))
+    }
+
+    /// Has a box whose agents are idle run this Manager's host, once a process: a Manager that
+    /// was updated finds it so. Says whether its host started again.
+    async fn update_box(&self, rec: &Record, d: &dyn Driver) -> Stepped<bool> {
+        let id = rec.workspace.as_str();
+        if self.boxes.jobs.lock().get(id).is_none_or(|j| j.updated) {
+            return Ok(false);
+        }
+        let done = || {
+            if let Some(j) = self.boxes.jobs.lock().get_mut(id) {
+                j.updated = true;
+            }
+        };
+        let Some(artifact) = self.box_artifact(rec, d).await else {
+            return Ok(false);
+        };
+        let say = |s: &str| self.boxes.say(id, s);
+        let updated = provision::update(d, &rec.name, &artifact, &say).await;
+        self.boxes.say(id, "");
+        match updated {
+            Ok(false) => done(),
+            Ok(true) => {
+                done();
+                self.boxes.say(id, "Connecting");
+                // One that doesn't start is woken again once it is silent.
+                let started = provision::restart(d, &rec.name).await;
+                self.boxes.say(id, "");
+                match started {
+                    Ok(dial) => {
+                        self.open_box(rec, &dial.address)?;
+                        self.box_connects(rec, 60).await?;
+                        return Ok(true);
+                    }
+                    Err(e) => tracing::info!("sandbox {id}: its new host didn't start: {e}"),
+                }
+            }
+            // Its old host runs on: refused, or because a package it needs is kept out.
+            Err(e @ driver::Error::Rejected(_)) => {
+                tracing::info!("sandbox {id}: not updated: {e}");
+                done();
+                let why = format!(
+                    "Recur couldn't update this sandbox: {}. Move it to a new sandbox to update it.",
+                    line(&e.to_string())
+                );
+                self.boxes.waits(id, &why);
+            }
+            // An agent that began meanwhile, or what may work later: tried again at a later look.
+            Err(e) => tracing::info!("sandbox {id}: not updated yet: {e}"),
+        }
+        Ok(false)
+    }
+
+    /// The host that boxes of this record's provider are to run, when this Recur has one. Found
+    /// once a process; what fails is asked again the next time.
+    pub(super) async fn box_artifact(&self, rec: &Record, d: &dyn Driver) -> Option<Artifact> {
+        if let Some(a) = self.boxes.hosts.lock().get(&rec.provider) {
+            return Some(a.clone());
+        }
+        let found = match d.check().await {
+            Ok(account) => self.boxes.drivers.get()?.artifact(account.arch).await,
+            Err(e) => Err(e.to_string()),
+        };
+        match found {
+            Ok(a) => {
+                let mut hosts = self.boxes.hosts.lock();
+                hosts.insert(rec.provider.clone(), a.clone());
+                Some(a)
+            }
+            Err(e) => {
+                tracing::info!("sandboxes: no host to update boxes to: {e}");
+                None
+            }
+        }
     }
 
     /// Decides what comes next for a box that answers. What it says about itself keeps it awake
@@ -422,7 +499,8 @@ impl Router {
         if silent > SILENT.min(pace.minute * 2) {
             self.boxes.heard(id);
             let run = Duration::from_millis((rec.ends - now).max(60_000) as u64);
-            match provision::wake(d, &rec.name, run).await {
+            let artifact = self.box_artifact(rec, d).await;
+            match provision::wake(d, &rec.name, run, artifact.as_ref()).await {
                 Ok(dial) => self.open_box(rec, &dial.address)?,
                 Err(e) => tracing::info!("sandbox {id}: {e}"),
             }
@@ -959,9 +1037,11 @@ impl Router {
         let run = self.run_time(rec);
         self.counting(rec).await?;
         self.fault("sbx:wake").await;
+        let artifact = self.box_artifact(rec, &*d).await;
+        let artifact = artifact.as_ref();
         let woken = match rec.collecting {
-            true => provision::wake_quietly(&*d, &rec.name, run).await,
-            false => provision::wake(&*d, &rec.name, run).await,
+            true => provision::wake_quietly(&*d, &rec.name, run, artifact).await,
+            false => provision::wake(&*d, &rec.name, run, artifact).await,
         };
         let dial = match woken {
             Err(driver::Error::Gone(_)) => return self.box_lost(rec, &provider).await,
@@ -1148,7 +1228,9 @@ impl Router {
                     self.counting(rec).await?;
                     self.boxes.write(id, |r| r.collecting = true).await?;
                     let run = Duration::from_secs(600);
-                    let woken = provision::wake_quietly(&*d, &rec.name, run).await;
+                    let artifact = self.box_artifact(rec, &*d).await;
+                    let woken =
+                        provision::wake_quietly(&*d, &rec.name, run, artifact.as_ref()).await;
                     let dial = Self::sorted(woken, &provider)?;
                     self.open_box(rec, &dial.address)?;
                 }

@@ -124,6 +124,7 @@ impl Router {
             wake: Arc::default(),
             cancel: CancellationToken::new(),
             running: false,
+            updated: false,
         };
         self.boxes.jobs.lock().insert(id, job);
         self.boxes.changed();
@@ -410,8 +411,8 @@ impl Router {
         self.set_box_up(rec).await
     }
 
-    /// A box that has its host and its keys: nothing in it is asked whether it has, since a host
-    /// that is missing is installed with the network open.
+    /// A box that has its host and its keys. Waking it may replace an older host, always behind
+    /// its rule: the network is never opened for a box that holds a person's things.
     async fn reach_again(
         self: &Arc<Self>,
         rec: &Record,
@@ -421,7 +422,9 @@ impl Router {
         let id = rec.workspace.as_str();
         self.boxes.say(id, "Connecting");
         self.counting(rec).await?;
-        let woken = provision::wake(d, &rec.name, self.run_time(rec)).await;
+        let artifact = self.box_artifact(rec, d).await;
+        let run = self.run_time(rec);
+        let woken = provision::wake(d, &rec.name, run, artifact.as_ref()).await;
         let dial = match woken {
             Err(driver::Error::NotFound(_) | driver::Error::Gone(_)) => {
                 self.boxes.write(id, |r| r.reached.clear()).await?;
@@ -451,12 +454,7 @@ impl Router {
                 }
             },
         };
-        let file = |path: &str, text: String| File {
-            path: path.into(),
-            content: text.into_bytes(),
-            mode: 0o600,
-        };
-        let mut files = vec![file(".recur-env", provision::BOX_ENV.to_owned())];
+        let mut files = vec![provision::env_file()];
         files.extend(self.stand_ins(rec).await);
         let mut vars = Vec::new();
         if caps.stops_when_done {

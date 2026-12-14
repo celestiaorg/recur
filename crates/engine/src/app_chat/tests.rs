@@ -216,6 +216,21 @@ async fn cancel_app_message_interrupts_a_live_turn() {
 }
 
 #[tokio::test]
+async fn a_tab_says_while_its_turn_is_live() {
+    let te = TestEngine::new(None);
+    let eng = &te.engine;
+    let running = |eng: &crate::Engine| eng.list_app_chats()[0].running;
+    assert!(!running(eng));
+    let turn = eng
+        .register_chat_turn("", APP_AGENT_CODE, CancellationToken::new())
+        .expect("live turn");
+    assert!(running(eng));
+    eng.unregister_chat_turn("", APP_AGENT_CODE, &turn);
+    assert!(!running(eng));
+    te.close().await;
+}
+
+#[tokio::test]
 async fn a_notice_never_displaces_a_live_turn() {
     let te = TestEngine::new(None);
     let eng = &te.engine;

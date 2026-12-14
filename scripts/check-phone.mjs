@@ -167,6 +167,54 @@ try {
   await expect.poll(kept).toContain("Add Apple");
   assert.ok(!/paused on a decision|now"|permissions|questions|escalat.*question/.test(await kept()), await kept());
 
+  // ---- Ask Recur ----
+  await tab("recur");
+  await expect(page.getByRole("heading", { name: "Ask Recur" })).toBeVisible();
+  await expect(at(".transcript .empty")).toContainText("start a workspace");
+  await shot("02a-ask-recur");
+  // Ask Recur is always Ask: a model and effort, no mode or Simplify.
+  await at(".pick.choices").click();
+  await expect(sheet.locator("h2")).toHaveText("Select model");
+  await expect(sheet.locator(".pick.model")).toBeVisible();
+  await expect(sheet.locator(".pick.mode, .pick.simplify")).toHaveCount(0);
+  await shot("02b-ask-recur-model");
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  // Another of its chats opens in the same tab.
+  await at(".bar button[aria-label='New chat']").click();
+  const switcher = at(".bar button.heading");
+  await expect(switcher).toContainText("New chat");
+  await expect(at(".chat-tabs")).toHaveCount(0);
+  await expect(page.locator("#tabs [data-tab=recur][aria-current]")).toHaveCount(1);
+  await shot("02c-ask-recur-title");
+  await switcher.click();
+  await expect(sheet.locator("h2")).toHaveText("Chats");
+  await expect(sheet.locator(".chats [aria-current]")).toHaveText("New chat");
+  await expect(sheet.locator(".chats .close")).toHaveCount(2);
+  await shot("02d-ask-recur-chats");
+  await sheet.getByRole("button", { name: "Ask Recur", exact: true }).click();
+  await expect(switcher).toHaveText("Ask Recur");
+  await switcher.click();
+  await sheet.getByRole("button", { name: "New chat", exact: true }).click();
+  await expect(switcher).toContainText("New chat");
+  // Its events carry no workspace, and still stream.
+  await expect(async () => {
+    await cmd("emit", { name: "session.delta", data: { code: "AP2", text: "Streaming answer", replace: true } });
+    await expect(at(".md.live")).toContainText("Streaming answer", { timeout: 500 });
+  }).toPass({ timeout: 5000 });
+  await switcher.click();
+  await sheet.getByRole("button", { name: "Close New chat" }).click();
+  await expect(switcher).toHaveCount(0);
+  await expect(at(".md.live")).toHaveCount(0);
+  await at(".bar button[aria-label='New chat']").click();
+  await expect(switcher).toContainText("New chat");
+  await switcher.click();
+  await sheet.getByRole("button", { name: "Ask Recur", exact: true }).click();
+  await expect(switcher).toHaveText("Ask Recur");
+  await switcher.click();
+  await sheet.getByRole("button", { name: "Close New chat" }).click();
+  await expect(switcher).toHaveCount(0);
+
   // ---- workspaces ----
   await tab("workspaces");
   const ws = (title) => at(".ws", { hasText: title });
@@ -236,15 +284,27 @@ try {
   await expect(at(".bar h1")).toHaveText("Workspaces");
 
   // ---- chat ----
+  await cmd("unseen", { ws: "LOOP-2231", code: "PA2" });
   await at(".ws").filter({ hasText: "Add Apple" }).click();
   await expect(at(".md strong").first()).toHaveText("eight-second timeout");
   await expect.poll(() => cmd("focus")).toEqual(["LOOP-2231", "PA"]);
-  await expect(at(".chat-tabs button")).toHaveText(["Workflow", "Session refresh", "Review", "Plan the rollout to every region", ""]);
+  const workspaceActions = at(".bar button[aria-label='Workspace actions']");
+  await expect(at(".chat-tabs")).toHaveCount(0);
+  await expect(switcher).toContainText("Session refresh");
+  await expect(switcher.locator(".new")).toBeVisible();
   await expect(at(".turn-end").first()).toContainText("completed in 42s");
   await expect(at(".findings").first()).toContainText("session.go:37–41");
   await expect(at(".card .file")).toHaveCount(3);
   await expect(at(".steps-head").first()).toHaveText("7 tool calls · 1 thought · 2 files · compaction");
   await shot("05-chat");
+  await switcher.click();
+  await expect(sheet.locator(".chat button:first-child")).toHaveText(["Workflow", "Session refresh", "Review", "Plan the rollout to every region"]);
+  await expect(sheet.locator(".chats [aria-current]")).toHaveText("Session refresh");
+  await expect(sheet.locator(".chat:has(.new)")).toHaveText("Review");
+  await expect(sheet.locator(".facts")).toHaveCount(0);
+  await shot("05a-workspace-chats");
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
   await at(".turn-end").first().getByRole("button", { name: "Fork" }).click();
   await expect(sheet.locator(".menu button")).toHaveText(["Fork chat", "Fork to new workspace"]);
   await page.keyboard.press("Escape");
@@ -255,9 +315,11 @@ try {
   await at(".turn-end").first().getByRole("button", { name: "Fork" }).click();
   await sheet.getByRole("button", { name: "Fork chat" }).click();
   await expect.poll(async () => (await calls("fork_workspace_chat")).map((c) => [c.ws, c.code])).toEqual([["LOOP-2231", "PA"]]);
-  await expect(at(".chat-tabs button")).toHaveCount(6);
-  await expect(at(".chat-tabs [aria-current]")).toHaveText("New chat");
-  await at(".chat-tabs button").filter({ hasText: "Session refresh" }).click();
+  await expect(switcher).toContainText("New chat");
+  await switcher.click();
+  await expect(sheet.locator(".chat")).toHaveCount(5);
+  await expect(sheet.locator(".chats [aria-current]")).toHaveText("New chat");
+  await sheet.getByRole("button", { name: "Session refresh", exact: true }).click();
   await expect(at(".md strong").first()).toHaveText("eight-second timeout");
   await at(".steps-head").first().click();
   const compacted = at(".step").filter({ hasText: "Context compacted" });
@@ -274,8 +336,9 @@ try {
   assert.ok(!(await sheet.textContent()).includes("{"), "no raw input");
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
-  await at(".heading").click();
+  await workspaceActions.click();
   await expect(sheet).toContainText("recur/oauth-checkout");
+  await expect(sheet.locator(".chats")).toHaveCount(0);
   await expect(sheet.locator(".plan li")).toHaveCount(3);
   await shot("07-workspace-sheet");
   await page.goBack();
@@ -512,7 +575,7 @@ try {
     { role: "assistant", kind: "turn", messageId: "u", durationMs: 1000 },
   ] });
   await go("#/ws/LOOP-2231/PA2");
-  await expect(at(".chat-tabs")).toBeVisible();
+  await expect(switcher).toContainText("Review");
   await expect(at(".user").last()).toBeInViewport();
   const gap = await at(".user").last().evaluate((el) => el.getBoundingClientRect().top - el.closest(".body").getBoundingClientRect().top);
   assert.ok(Math.abs(gap - 12) < 2, `the unseen turn lands at the top, not ${gap}px down`);
@@ -757,38 +820,45 @@ try {
   await keys.click({ button: "right" });
   await sheet.getByRole("button", { name: "Retry" }).click();
   await expect.poll(() => calls("retry_loop")).toEqual([{ ws: keysId }]);
-  // Another chat, from the workspace's sheet while it has one chat and no strip of them.
   await keys.click();
-  await expect(at(".chat-tabs")).toBeHidden();
-  await at(".heading").click();
-  await sheet.locator(".chats button").last().click();
-  await expect(at(".chat-tabs button")).toHaveCount(3);
-  await expect(at(".chat-tabs [aria-current]")).toHaveText("New chat");
+  await switcher.click();
+  await expect(sheet.locator(".chat")).toHaveCount(1);
+  await expect(sheet.locator(".chats .close")).toHaveCount(0);
+  const newChat = sheet.locator(".sheet-foot").getByRole("button", { name: "New chat" });
+  await newChat.click();
+  await expect(switcher).toContainText("New chat");
+  await switcher.click();
+  await expect(sheet.locator(".chat")).toHaveCount(2);
   const firstChat = page.url();
   await shot("20c-new-chat");
-  await at(".chat-tabs button").last().click();
-  await expect(at(".chat-tabs button")).toHaveCount(4);
-  // Closing the shown one from the sheet hands the screen to its neighbour.
+  await newChat.click();
+  await expect.poll(() => page.url()).not.toBe(firstChat);
+  await switcher.click();
+  await expect(sheet.locator(".chat")).toHaveCount(3);
   const shownChat = decodeURIComponent(page.url().split("/").pop());
-  await at(".heading").click();
-  await sheet.getByRole("button", { name: "Close New chat" }).last().click();
+  await sheet.locator(".chat:has([aria-current]) .close").click();
   await expect.poll(() => calls("close_workspace_chat")).toEqual([{ ws: keysId, code: shownChat }]);
-  await expect(at(".chat-tabs button")).toHaveCount(3);
   await expect.poll(() => page.url()).toBe(firstChat);
-  await expect(at(".chat-tabs [aria-current]")).toHaveCount(1);
+  await switcher.click();
+  await expect(sheet.locator(".chat")).toHaveCount(2);
+  await expect(sheet.locator(".chats [aria-current]")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
   // The target branch changes from the sheet, as the desktop's picker does.
-  await at(".heading").click();
+  await workspaceActions.click();
   await expect(chip(sheet, "Target branch")).toHaveAttribute("value", "main");
   await choose(chip(sheet, "Target branch"), "develop");
   await expect(page.locator(".toast").last()).toHaveText("Target branch is now develop");
   await expect(chip(sheet, "Target branch")).toBeEnabled();
   await page.keyboard.press("Escape");
-  await at(".heading").click();
+  await workspaceActions.click();
   await expect(chip(sheet, "Target branch")).toHaveAttribute("value", "develop");
   await page.keyboard.press("Escape");
   await back();
   // Swiping a row left shows Remove, which asks the same.
   const swiped = at(".ws").filter({ hasText: "Investigate why" });
+  const swipeRow = at(".swipe").filter({ hasText: "Investigate why" });
+  await expect(swipeRow).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   const rect = await swiped.boundingBox();
   await page.mouse.move(rect.x + rect.width - 20, rect.y + rect.height / 2);
   await page.mouse.down();
@@ -796,7 +866,8 @@ try {
   await page.mouse.up();
   await expect(sheet).toHaveCount(0);
   await shot("20c-swipe");
-  await at(".swipe").filter({ hasText: "Investigate why" }).locator(".swipe-act").click();
+  await expect(swipeRow).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await swipeRow.locator(".swipe-act").click();
   await expect(sheet.getByRole("heading")).toContainText("Remove Investigate why");
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
@@ -814,6 +885,7 @@ try {
       await expect(swiped).toHaveCSS("transform", "matrix(1, 0, 0, 1, -88, 0)");
       await page.touchscreen.tap(rect.x + 40, y);
       await expect(swiped).toHaveCSS("transform", "none");
+      await expect(swipeRow).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
       assert.equal(page.url(), here);
     }
   }
@@ -874,7 +946,7 @@ try {
     await shot("26a-model-groups");
   });
   await page.keyboard.press("Escape");
-  await at(".heading").click();
+  await workspaceActions.click();
   await expect(sheet).toContainText("big box");
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
@@ -905,7 +977,7 @@ try {
 
   // Move: where to, then what is left to decide; a line and Cancel while it is under way.
   await go("#/ws/LOOP-2231/PA");
-  await at(".heading").click();
+  await workspaceActions.click();
   await sheet.getByRole("button", { name: "Move to…" }).click();
   await expect(sheet).toContainText("big box");
   await shot("31-move-to");
@@ -942,7 +1014,7 @@ try {
   await shot("29-saved-chat");
   await message.fill("");
   // It goes on from its save, once a person knows what that leaves behind.
-  await at(".heading").click();
+  await workspaceActions.click();
   await sheet.getByRole("button", { name: "Continue elsewhere…" }).click();
   await sheet.getByRole("button", { name: "mini" }).click();
   await expect(sheet).toContainText("What was done on big box after that is only there.");
@@ -980,7 +1052,7 @@ try {
   await shot("35-sandbox-row");
   await go("#/ws/LOOP-2231/PA");
   await expect(at(".away-note")).toContainText("Finished and asleep.");
-  await at(".heading").click();
+  await workspaceActions.click();
   await expect(sheet.locator(".facts dd").last()).toHaveText("Small sandbox on Docker");
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
@@ -995,7 +1067,7 @@ try {
   await expect(at(".away-note")).toContainText("Waking.");
   await boxes([{ ...asleep, state: "running", since: Date.now() - 60000, ends: Date.now() + 3600000 }]);
   await expect(at(".away-note")).toBeHidden();
-  await at(".heading").click();
+  await workspaceActions.click();
   await shot("37-sandbox-sheet");
   await sheet.getByRole("button", { name: "Sleep now" }).click();
   await expect.poll(async () => (await calls("sandbox_action")).length).toBe(2);
@@ -1229,7 +1301,7 @@ try {
   await at(".finding").first().click();
   await inert();
   await page.keyboard.press("Escape");
-  await at(".heading").click();
+  await workspaceActions.click();
   await expect(sheet).toContainText("onerror");
   await inert();
   await page.keyboard.press("Escape");

@@ -16,17 +16,17 @@ artifacts.reveal_artifact desktop here
 assets.fetch_asset desktop custom
 briefing.app_chat_items desktop
 briefing.app_chat_selection desktop
-briefing.cancel_app_message desktop
-briefing.close_app_chat desktop custom
+briefing.cancel_app_message phone
+briefing.close_app_chat phone custom
 briefing.get_briefing desktop custom
 briefing.list_app_chats desktop custom
 briefing.mark_app_chat_seen desktop
 briefing.mark_workspace_viewed phone
 briefing.mark_workspace_unread phone
-briefing.new_app_chat desktop local
+briefing.new_app_chat phone local
 briefing.remember_app_chat_selection desktop
 briefing.send_app_message desktop custom
-briefing.set_app_chat_focus desktop custom
+briefing.set_app_chat_focus phone custom
 briefing.message_workspace desktop
 briefing.workspace_overview desktop
 briefing.workspace_changes desktop

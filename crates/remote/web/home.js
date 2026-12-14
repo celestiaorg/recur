@@ -302,6 +302,7 @@ function swipeable(w, el) {
   } }, icon("trash"), "Remove"), el);
   const isOpen = () => swiped?.id === w.id;
   const slide = (px, ease) => {
+    box.classList.toggle("revealed", px !== 0);
     el.style.transition = ease ? "" : "none";
     el.style.transform = px ? `translateX(${px}px)` : "";
   };

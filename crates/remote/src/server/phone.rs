@@ -4,7 +4,8 @@
 //! offers. A phone may attach images to a message or a new workspace, and
 //! cannot pass display text or a fresh session, or start Autopilot. On a pull request it may
 //! approve, comment in the conversation, and merge the way the project's settings say. On a workspace it may run the git actions the
-//! desktop's titlebar offers it then, the same way.
+//! desktop's titlebar offers it then, the same way. Ask Recur's chats are the workspace reads
+//! and sends with no workspace id.
 
 mod changes;
 mod steps;
@@ -23,6 +24,7 @@ use recur_domain::{
     UpdateWorkspaceResult, Workspace, WorkspaceBrief, WorkspaceChatTab, WorkspaceLandState,
     WorkspaceStart, effective_merge_method, effective_update_base_method, normalize_chat_mode,
 };
+use recur_engine::app_chat::APP_CHAT_ATTACHMENTS_ID;
 use recur_engine::chat::wakeups::{WAKEUP_NOTICE_PREFIX, wakeup_due};
 use recur_engine::view::chat::{AgentMsg, agent_error_detail, agent_error_title, map_chat_items};
 use recur_engine::view::loop_cockpit::{is_phase_kickoff_fact, specialist_mode, specialist_name};
@@ -161,7 +163,10 @@ pub(super) async fn run(hub: &Hub, device: &str, method: &str, mut args: Args) -
             s.manager.cancel_move(id).await?;
             Ok(Value::Null)
         }
-        "phone.workspace" => workspace(s, args.str("workspace_id")).await,
+        "phone.workspace" => match args.str("workspace_id") {
+            "" => ask_recur(s).await,
+            id => workspace(s, id).await,
+        },
         "phone.git" => git(s, args.str("workspace_id"), args.str("action")).await,
         "phone.git_actions" => {
             let (.., offered) = git_state(s, args.str("workspace_id")).await?;
@@ -663,6 +668,7 @@ async fn inbox(s: &Services) -> Result<Value> {
         json!({
             "briefs": briefs.iter().map(brief).collect::<Vec<_>>(),
             "unseen": counts.by_workspace,
+            "askUnseen": counts.app_unseen,
             "permissions": permissions.iter().map(|p| {
                 let mut out = json!(p);
                 out["label"] = json!(permission_tool_label(&p.tool));
@@ -1035,14 +1041,28 @@ async fn chat(
     from: Option<usize>,
     limit: usize,
 ) -> Result<Value> {
-    let (items, agents, w, chosen, tabs, terms) = tokio::try_join!(
-        transcript(s, ws, code),
-        s.agents.list_loop_agents(ws),
-        s.workspaces.get_workspace(ws),
-        s.workspaces.workspace_chat_selection(ws, code),
-        s.workspaces.list_workspace_chats(ws),
-        async { Ok(s.terminal.list_terminals(ws).await.unwrap_or_default()) },
-    )?;
+    let (items, root, agents, running, pick, terms) = if ws.is_empty() {
+        let (items, tabs, chosen) = tokio::try_join!(
+            transcript(s, ws, code),
+            s.briefing.list_app_chats(),
+            s.briefing.app_chat_selection(code),
+        )?;
+        let running = tabs.iter().any(|t| t.code == code && t.running);
+        let pick = json!({ "mode": "ask", "model": chosen.model, "flags": chosen.flags });
+        (items, String::new(), Vec::new(), running, pick, Vec::new())
+    } else {
+        let (items, agents, w, chosen, tabs, terms) = tokio::try_join!(
+            transcript(s, ws, code),
+            s.agents.list_loop_agents(ws),
+            s.workspaces.get_workspace(ws),
+            s.workspaces.workspace_chat_selection(ws, code),
+            s.workspaces.list_workspace_chats(ws),
+            async { Ok(s.terminal.list_terminals(ws).await.unwrap_or_default()) },
+        )?;
+        let pick = pick_json(&chosen, tabs.iter().find(|t| t.code == code), &w);
+        let running = busy(&agents, code);
+        (items, w.worktree_path, agents, running, pick, terms)
+    };
     // The running background processes this chat started, as the desktop's status row names them.
     let background: Vec<Value> = terms
         .iter()
@@ -1082,9 +1102,13 @@ async fn chat(
     let rows: Vec<Value> = order
         .into_iter()
         .filter_map(|i| {
-            let mut row = row(&items[i], &w.worktree_path, &mut html)?;
-            if row["k"] == "turn" {
-                row["findings"] = filed(&items[..i], &w.worktree_path).into();
+            let mut row = row(&items[i], &root, &mut html)?;
+            if row["k"] == "turn" && ws.is_empty() {
+                // Ask Recur changes no files and cannot fork or reset.
+                row["id"] = Value::Null;
+                row["files"] = Value::Null;
+            } else if row["k"] == "turn" {
+                row["findings"] = filed(&items[..i], &root).into();
             }
             if row["k"] == "agent" {
                 let code = &items[i].description;
@@ -1101,11 +1125,27 @@ async fn chat(
         "start": start,
         "total": total,
         "rows": rows,
-        "running": busy(&agents, code),
+        "running": running,
         "background": background,
         "wakeup": wakeup(&items, chrono::Utc::now().timestamp_millis()),
         "context": context,
-        "pick": pick_json(&chosen, tabs.iter().find(|t| t.code == code), &w),
+        "pick": pick,
+    }))
+}
+
+/// Ask Recur's tabs, as a workspace with no id, so the chat screen shows them.
+async fn ask_recur(s: &Services) -> Result<Value> {
+    let tabs = s.briefing.list_app_chats().await?;
+    Ok(json!({
+        "id": "",
+        "title": "Ask Recur",
+        "tabs": tabs.iter().map(|t| json!({
+            "code": t.code,
+            "title": t.title,
+            "mode": t.mode,
+            "unseen": t.unseen,
+            "running": t.running,
+        })).collect::<Vec<_>>(),
     }))
 }
 
@@ -1150,6 +1190,9 @@ async fn terminal(s: &Services, ws: &str, id: &str) -> Result<Value> {
 /// A chat's transcript as the desktop shows it: a workflow's chat interleaves its specialists'
 /// turns and the workflow's milestones (`merge_loop_cockpit`); any other, its child workspaces' cards.
 async fn transcript(s: &Services, ws: &str, code: &str) -> recur_services::Result<Vec<ChatItem>> {
+    if ws.is_empty() {
+        return s.briefing.app_chat_items(code).await;
+    }
     let (items, tabs, mut facts) = tokio::try_join!(
         s.workspaces.workspace_chat_items(ws, code),
         s.workspaces.list_workspace_chats(ws),
@@ -1415,16 +1458,17 @@ fn without_markers(text: &str) -> String {
 
 async fn step(s: &Services, args: &Args) -> Result<Value> {
     let ws = args.str("workspace_id");
-    let (items, w) = tokio::try_join!(
-        transcript(s, ws, args.str("code")),
-        s.workspaces.get_workspace(ws),
-    )?;
+    let items = transcript(s, ws, args.str("code")).await?;
+    let root = match ws {
+        "" => String::new(),
+        ws => s.workspaces.get_workspace(ws).await?.worktree_path,
+    };
     let id = args.str("tool_id").to_owned();
     blocking(move || {
         (!id.is_empty())
             .then(|| steps::find(&items, &id))
             .flatten()
-            .map(|i| Step::new(i, &w.worktree_path).detail())
+            .map(|i| Step::new(i, &root).detail())
     })
     .await?
     .ok_or_else(|| CallError::new(ErrorCode::Service, "this step is gone"))
@@ -1620,6 +1664,10 @@ fn plain(s: &str) -> bool {
 
 /// An image a user message carries, as a `data:` URL.
 async fn image(s: &Services, ws: &str, file: &str) -> Result<Value> {
+    let ws = match ws {
+        "" => APP_CHAT_ATTACHMENTS_ID,
+        ws => ws,
+    };
     if !plain(ws) || !plain(file) {
         return Err(bad("no such image"));
     }
@@ -1689,6 +1737,9 @@ async fn send(s: &Services, args: &mut Args) -> Result<Value> {
     let (ws, code, text) = (args.str("workspace_id"), args.str("code"), args.str("text"));
     if text.trim().is_empty() && images.is_empty() {
         return Err(CallError::new(ErrorCode::BadArgs, "the message is empty"));
+    }
+    if ws.is_empty() {
+        return send_app(s, code, text, args.str("model"), &wanted, &images).await;
     }
     let tabs = s.workspaces.list_workspace_chats(ws).await?;
     // The engine sends what it does not know to the first chat, whose mode was not looked at.
@@ -1804,7 +1855,7 @@ async fn send(s: &Services, args: &mut Args) -> Result<Value> {
         let note = if reply.is_empty() || reply == INJECTED {
             Value::Null
         } else {
-            said_elsewhere(s, ws, code, reply).await?
+            said_elsewhere(&s.workspaces.workspace_chat_items(ws, code).await?, reply)
         };
         Ok::<_, CallError>((note, gone))
     };
@@ -1836,19 +1887,61 @@ async fn send(s: &Services, args: &mut Args) -> Result<Value> {
     }
 }
 
+/// A message to an Ask Recur tab, in a model and effort the catalog offers, else the tab's own.
+async fn send_app(
+    s: &Services,
+    code: &str,
+    text: &str,
+    model: &str,
+    wanted: &Flags,
+    images: &[ChatAttachment],
+) -> Result<Value> {
+    if !s
+        .briefing
+        .list_app_chats()
+        .await?
+        .iter()
+        .any(|t| t.code == code)
+    {
+        return Err(CallError::new(ErrorCode::Service, "this chat is gone"));
+    }
+    let chosen = s.briefing.app_chat_selection(code).await?;
+    let mut pick = (chosen.model.clone(), chosen.flags.clone());
+    if !model.is_empty() || !wanted.is_empty() {
+        let model = if model.is_empty() {
+            &chosen.model
+        } else {
+            model
+        };
+        let m = offered(s, "", model).await?;
+        pick = (m.model_ref.clone(), flags(&m, &chosen.flags, wanted)?);
+    }
+    let reply = s
+        .briefing
+        .send_app_message(code, text, &pick.0, &pick.1, "", images)
+        .await?;
+    let reply = reply.trim();
+    if reply.is_empty() {
+        return Ok(Value::Null);
+    }
+    Ok(said_elsewhere(
+        &s.briefing.app_chat_items(code).await?,
+        reply,
+    ))
+}
+
 /// A reply that is not in the transcript is the engine saying why no turn ran.
-async fn said_elsewhere(s: &Services, ws: &str, code: &str, reply: &str) -> Result<Value> {
-    let items = s.workspaces.workspace_chat_items(ws, code).await?;
+fn said_elsewhere(items: &[ChatItem], reply: &str) -> Value {
     let said = items
         .iter()
         .rev()
         .find(|i| i.role == "assistant" && i.kind == "text")
         .is_some_and(|i| i.text.trim().ends_with(reply) || reply.ends_with(i.text.trim()));
-    Ok(if said {
+    if said {
         Value::Null
     } else {
         json!(clip(reply, MAX_THINKING))
-    })
+    }
 }
 
 async fn create(s: &Services, args: &mut Args) -> Result<Value> {

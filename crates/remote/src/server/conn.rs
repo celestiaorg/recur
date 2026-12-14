@@ -1025,6 +1025,15 @@ async fn client_op(hub: &Hub, conn: &Conn, op: Op) -> Result<String, CallError> 
         }
         "briefing.set_app_chat_focus" => {
             let visible = args.take("visible")?;
+            if viewer.is_none() {
+                // An Ask Recur tab streams as a chat of no workspace.
+                let mut chat = conn.chat.lock();
+                if visible {
+                    *chat = Some((String::new(), args.str("code").to_owned()));
+                } else if chat.as_ref().is_some_and(|(ws, _)| ws.is_empty()) {
+                    *chat = None;
+                }
+            }
             hooks
                 .set_app_chat_focus(me, visible, args.str("code"))
                 .await?;

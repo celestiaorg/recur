@@ -74,6 +74,8 @@ const seen = new IntersectionObserver((entries) => {
 /** First messages the host sends once their worktree is ready. */
 const first = new Map();
 const keyOf = (ws, code) => `${ws}/${code}`;
+/** The `agent.updated` id of a chat; one with no workspace is an Ask Recur tab. */
+const agentOf = (ws, code) => (ws ? `${ws}-${code}` : `app-${code}`);
 
 function draft(key, text) {
   drafts.delete(key);
@@ -209,7 +211,7 @@ export function event(name, data) {
     // What waits goes along, and is sent where it is then.
     const moving = app.move(ws);
     if (moving && !moving.over && (moving.held || moving.step === "turn")) continue;
-    if (data.agentId === `${ws}-${code}` && list.length) flush(ws, code);
+    if (data.agentId === agentOf(ws, code) && list.length) flush(ws, code);
   }
 }
 
@@ -218,7 +220,12 @@ export function event(name, data) {
 export function settled(id) {
   for (const [key, list] of queued) {
     const [ws, code] = key.split("/");
-    if ((!id || ws === id) && list.length && !app.running(app.workspace(ws) || { id: ws })) flush(ws, code);
+    if (!(!id || ws === id) || !list.length) continue;
+    // Ask Recur is no workspace: its tab says whether it runs.
+    if (!ws) {
+      app.call("phone.workspace", { workspace_id: "" })
+        .then((info) => info.tabs.find((t) => t.code === code)?.running || flush(ws, code), () => {});
+    } else if (!app.running(app.workspace(ws) || { id: ws })) flush(ws, code);
   }
 }
 
@@ -325,13 +332,11 @@ class Chat {
     this.older = h("div.older", { hidden: true }, h("span.spinner"));
     this.list = h("div.transcript");
     this.tail = h("div.transcript");
-    this.tabs = h("nav.chat-tabs", { "aria-label": "Chats", hidden: true });
     this.scroller = frame.body;
     this.scroller.setAttribute("role", "log");
     this.scroller.setAttribute("aria-label", "Transcript");
     this.scroller.tabIndex = 0;
     this.scroller.append(this.older, this.list, this.tail);
-    frame.el.querySelector("header").append(this.tabs);
 
     this.latest = h("button.latest", { hidden: true, "aria-label": "Jump to latest", onclick: () => this.toBottom(true) }, icon("chevron-down"), h("b"));
     this.away = h("p.away-note", { role: "status", hidden: true });
@@ -382,6 +387,11 @@ class Chat {
     return keyOf(this.ws, this.code);
   }
 
+  /** Ask Recur: a chat of no workspace. */
+  get app() {
+    return !this.ws;
+  }
+
   get listed() {
     return app.workspace(this.ws);
   }
@@ -403,15 +413,28 @@ class Chat {
   }
 
   get title() {
+    if (this.app) return "Ask Recur";
     const w = this.info || app.workspace(this.ws);
     return w?.main ? "Working copy" : w?.title || "Workspace";
   }
 
   drawTop() {
-    this.frame.title(
-      h("button.heading.more-of", { onclick: () => this.sheet() }, h("h1", null, this.title), icon("chevron-down")),
+    const tabs = this.info?.tabs || [];
+    const tab = tabs.find((t) => t.code === this.code);
+    const name = tab && this.tabLabel(tab);
+    const unseen = tabs.some((t) => t.code !== this.code && t.unseen);
+    const heading = h("div.heading", null, h("h1", null, this.title),
+      name && name !== this.title && h("span.chat-title", null, name));
+    const switchable = tabs.length > 1 || (tab && !this.app && !this.closed);
+    this.frame.title(switchable ? h("button.heading.more-of", {
+      "aria-haspopup": "dialog", "aria-label": `Switch chats, current chat: ${name}${unseen ? ", unread chats" : ""}`,
+      onclick: () => this.chats(),
+    }, heading, icon("chevron-down"), unseen && h("i.new")) : heading,
+    this.app ? h("button.ib", { "aria-label": "New chat", onclick: () => this.newChat() }, icon("plus")) : [
       placeIcon(this.listed || {}),
-      h("a.changes", { href: nav.path("changes", this.ws), "aria-label": "Changes" }, icon("file-diff")));
+      h("a.ib.changes", { href: nav.path("changes", this.ws), "aria-label": "Changes" }, icon("file-diff")),
+      h("button.ib", { "aria-label": "Workspace actions", "aria-haspopup": "dialog", onclick: () => this.sheet() }, icon("ellipsis")),
+    ]);
   }
 
   show() {
@@ -487,7 +510,6 @@ class Chat {
     this.info = info;
     this.setRunning(info.tabs.find((t) => t.code === this.code)?.running || false);
     this.drawTop();
-    this.drawTabs();
     this.drawCards();
     this.drawTail();
     this.drawComposer();
@@ -594,12 +616,13 @@ class Chat {
     if (name === "agent.updated") {
       // A workflow's specialists write into its chat.
       if (this.walks && d.agentId?.startsWith(`${this.ws}-`)) this.tailSoon();
-      if (d.agentId !== `${this.ws}-${this.code}`) return;
+      if (d.agentId !== agentOf(this.ws, this.code)) return;
       this.setRunning(d.status !== "idle");
       this.tailSoon();
       return;
     }
-    if (d.workspaceId !== this.ws) return;
+    // Ask Recur's events carry no workspace.
+    if ((d.workspaceId || "") !== this.ws) return;
     if (name === "workspace.deleted" || name === "workspace.removed") {
       toast("This workspace was removed.");
       if (nav.top() === this) nav.back();
@@ -715,8 +738,9 @@ class Chat {
       at = next;
     }
     if (!els.length && this.loaded && !this.sending.length) {
-      this.list.append(h("div.empty", null, h("p", null, this.code === "MA"
-        ? "Ask where this workflow stands, or steer it."
+      this.list.append(h("div.empty", null, h("p", null, this.app
+        ? "Ask what needs you or how a task is going, start a workspace, or pass instructions to an agent."
+        : this.code === "MA" ? "Ask where this workflow stands, or steer it."
         : "Ask the agent, or tell it what to change: the mode below decides whether it may edit.")));
     }
     this.drawTail();
@@ -1019,31 +1043,35 @@ class Chat {
     return t.running ? h("span.dot", { "aria-hidden": "true" }) : modeIcon(t.code === "MA" ? "loop" : t.mode);
   }
 
-  drawTabs() {
-    const { tabs } = this.info;
-    this.tabs.hidden = tabs.length < 2;
-    this.frame.el.classList.toggle("tabbed", tabs.length > 1);
-    const json = JSON.stringify([tabs, this.code, Boolean(this.closed)]);
-    if (json === this.drawnTabs || tabs.length < 2) return;
-    this.drawnTabs = json;
-    this.tabs.replaceChildren(...tabs.map((t) => h("button", {
-      "aria-current": t.code === this.code ? "page" : undefined,
-      onclick: () => this.openTab(t.code),
-    }, this.tabIcon(t), h("span", null, this.tabLabel(t)),
-    t.unseen && t.code !== this.code && h("i.new", { role: "img", "aria-label": "unseen" }))),
-    !this.closed && h("button", { "aria-label": "New chat", onclick: () => this.newChat() }, icon("plus")));
-    this.tabs.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }
-
   openTab(code) {
     if (code === this.code) return this.toBottom(true);
+    if (this.app) return this.retab(code);
     nav.replace(nav.path("ws", this.ws, code));
+  }
+
+  /** Ask Recur's screen stays in the tab bar: another of its chats opens in it. */
+  retab(code) {
+    Object.assign(this, {
+      code, info: null, rows: [], start: 0, total: 0, loaded: false, pick: null, notes: [], live: null, unread: 0,
+      blocks: new Map(), openGroups: new Map(), sending: [], docked: undefined,
+    });
+    this.list.replaceChildren(...skeleton(4, "div.skel.prose"));
+    this.setRunning(false);
+    this.drawAttached();
+    this.reload();
+  }
+
+  /** Its tab tapped again: the latest. */
+  rest() {
+    return this.scroller.scrollHeight;
   }
 
   async newChat() {
     try {
-      const tab = await app.call("workspaces.create_workspace_chat", { workspace_id: this.ws });
+      const tab = this.app ? await app.call("briefing.new_app_chat")
+        : await app.call("workspaces.create_workspace_chat", { workspace_id: this.ws });
       if (!tab.code) throw new Error("This workspace cannot take another chat now.");
+      if (this.app) return this.retab(tab.code);
       nav.replace(nav.path("ws", this.ws, tab.code));
     } catch (e) {
       toast(e.message, true);
@@ -1054,15 +1082,34 @@ class Chat {
   async closeChat(code) {
     const at = this.info.tabs.findIndex((t) => t.code === code);
     try {
-      const tabs = await app.call("workspaces.close_workspace_chat", { workspace_id: this.ws, code });
-      if (code === this.code && tabs.length) nav.replace(nav.path("ws", this.ws, tabs[Math.min(at, tabs.length - 1)].code));
-      else this.loadInfo();
+      const tabs = this.app ? await app.call("briefing.close_app_chat", { code })
+        : await app.call("workspaces.close_workspace_chat", { workspace_id: this.ws, code });
+      const next = tabs[Math.min(at, tabs.length - 1)]?.code;
+      if (code === this.code && next) return this.app ? this.retab(next) : nav.replace(nav.path("ws", this.ws, next));
+      this.loadInfo();
     } catch (e) {
       toast(e.message, true);
     }
   }
 
-  /** The workspace: where it is, its chats, findings and plan, and what may be done. */
+  chats() {
+    if (!this.info) return;
+    const { tabs } = this.info;
+    const body = h("div.menu.chats", null, tabs.map((t) => h("div.chat", null,
+      h("button", {
+        "aria-current": t.code === this.code ? "true" : undefined,
+        onclick: () => box.close().then(() => this.openTab(t.code)),
+      }, this.tabIcon(t), h("span", null, this.tabLabel(t)),
+      t.unseen && h("i.new", { role: "img", "aria-label": "unseen" }),
+      t.code === this.code && icon("check")),
+      tabs.length > 1 && !this.closed && h("button.close", {
+        "aria-label": `Close ${this.tabLabel(t)}`, onclick: () => box.close().then(() => this.closeChat(t.code)),
+      }, icon("x")))));
+    const foot = !this.app && !this.closed && h("div.menu", null,
+      h("button", { onclick: () => box.close().then(() => this.newChat()) }, icon("plus"), h("span", null, "New chat")));
+    const box = nav.sheet({ title: "Chats", body, foot });
+  }
+
   async sheet() {
     if (!this.info || this.opening) return;
     // Asked when the sheet opens, so the transcript never waits on git.
@@ -1074,16 +1121,11 @@ class Chat {
     const { info } = this;
     const project = app.project(info.project);
     const where = app.sandbox(this.ws)?.name || app.machine(this.listed?.place)?.name;
-    let box;
-    const goTab = async (code) => {
-      await box.close();
-      this.openTab(code);
-    };
     const git = offered.map(({ action, label }) => {
       const run = () => this.git(action, label);
       return [GIT[action], label, CONFIRM_GIT.includes(action) ? () => menu(`${label}?`, [[GIT[action], label, run]]) : run];
     });
-    box = actions({ ...w, ...info, pr: info.pr || w.pr }, h("div.about", null,
+    const box = actions({ ...w, ...info, pr: info.pr || w.pr }, h("div.about", null,
       h("dl.facts", null,
         project && [h("dt", null, "Project"), h("dd", null, pic(project), h("span", null, project.name))],
         info.branch && [h("dt", null, "Branch"), h("dd", null, h("span.branch.plain", null, visible(info.branch)))],
@@ -1092,13 +1134,6 @@ class Chat {
         where && [h("dt", null, "Runs on"), h("dd", null, placeIcon(this.listed || w), h("span", null, where))]),
       info.ran && h("p.faint", null, `Workflow ${info.state}`)),
     h("div.about", null,
-      h("h3", null, "Chats"), h("div.menu.chats", null, info.tabs.map((t) => h("div.chat", null,
-        h("button", { "aria-current": t.code === this.code ? "true" : undefined, onclick: () => goTab(t.code) },
-          this.tabIcon(t), h("span", null, this.tabLabel(t)), t.unseen && h("i.new", { role: "img", "aria-label": "unseen" })),
-        info.tabs.length > 1 && !this.closed && h("button.close", {
-          "aria-label": `Close ${this.tabLabel(t)}`, onclick: () => box.close().then(() => this.closeChat(t.code)),
-        }, icon("x")))),
-      !this.closed && h("button", { onclick: () => box.close().then(() => this.newChat()) }, icon("plus"), h("span", null, "New chat"))),
       info.plan && [h("h3", null, "Plan"), info.plan.summary && h("p.plan-sum", null, info.plan.summary), planSteps(info.plan.steps)],
       info.findings?.length > 0 && [h("h3", null, plural(info.findings.length, "finding")), findings(info.findings)],
       info.artifacts?.length > 0 && [h("h3", null, "Artifacts"), h("div.menu", null, info.artifacts.map((a) =>
@@ -1191,6 +1226,7 @@ class Chat {
 
   /** The `/` menu's commands, asked for once. */
   loadCommands() {
+    if (this.app) return Promise.resolve(null);
     this.commands ??= app.call("phone.commands", { workspace_id: this.ws })
       .then((list) => (this.known = list))
       .catch(() => (this.commands = null));
@@ -1204,7 +1240,7 @@ class Chat {
 
   /** A message may go into the running turn. */
   get steers() {
-    return this.running && !this.walks;
+    return this.running && !this.walks && !this.app;
   }
 
   get steersFirst() {
@@ -1257,7 +1293,7 @@ class Chat {
       this.drawPicks();
     };
     const machine = this.listed?.place || "";
-    const state = { ...mine, machine, fixed: this.walks, autopilot: true, set };
+    const state = { ...mine, machine, fixed: this.walks, autopilot: !this.app, app: this.app, set };
     const load = !app.models.has(machine) && app.online() && !this.asking && app.loadModels(machine);
     this.choices ||= choices();
     this.choices.fill(state);
@@ -1296,7 +1332,8 @@ class Chat {
     this.text.placeholder = app.online() && this.closed ? (app.sandbox(this.ws)?.closed ? app.sandbox(this.ws).closed : app.away(this.listed) ? `${app.away(this.listed).name} is offline` : "Read-only") : !online ? `${app.name()} is offline`
       : this.steersFirst ? "Steer the agent…"
         : this.running ? "Add a follow-up…"
-          : this.code === "MA" ? "Ask where things stand, or steer the workflow…" : "Message the agent…";
+          : this.code === "MA" ? "Ask where things stand, or steer the workflow…"
+            : this.app ? "Ask about your work, or start some…" : "Message the agent…";
     const label = queues || (this.running && !this.steersFirst) ? "Queue" : !this.running ? "Send" : "Steer";
     this.attach.disabled = Boolean(this.closed);
     // Rebuilt buttons flash as they repaint, so typing keeps the ones already there.
@@ -1481,7 +1518,8 @@ class Chat {
       this.drawQueue();
       this.drawAttached();
     }
-    return act(button, () => app.call("workspaces.cancel_workspace_message", { workspace_id: this.ws, code: this.code }));
+    return act(button, () => this.app ? app.call("briefing.cancel_app_message", { code: this.code })
+      : app.call("workspaces.cancel_workspace_message", { workspace_id: this.ws, code: this.code }));
   }
 }
 
@@ -1650,7 +1688,7 @@ function simplifyPick(simplify, machine, set) {
 }
 
 /** The mode, model and flag chips of a composer, with what each shows; in Autopilot, its workflow and policy. */
-function parts({ mode, model, flags, effort, workflow, policy, machine = "", fixed, autopilot, set }) {
+function parts({ mode, model, flags, effort, workflow, policy, machine = "", fixed, autopilot, app: ask, set }) {
   if (fixed) return { mode: "loop", rows: [["Mode", h("span.pick.fixed", null, h("span.face", null, modeIcon("loop"), modeLabel("loop")))]] };
   const offered = autopilot ? [...MODES, "loop"] : MODES;
   const now = offered.includes(mode) ? mode : "agent";
@@ -1661,7 +1699,7 @@ function parts({ mode, model, flags, effort, workflow, policy, machine = "", fix
     onchange: (m) => set({ mode: m }),
   });
   const offers = app.models.get(machine);
-  if (!offers) return { mode: now, loading: app.asking.has(machine), rows: [["Mode", modes]] };
+  if (!offers) return { mode: now, loading: app.asking.has(machine), rows: ask ? [] : [["Mode", modes]] };
   if (now === "loop") {
     // As the desktop dock: the conductor's model is the host's setting.
     const named = (label, list, at, key) => {
@@ -1693,7 +1731,8 @@ function parts({ mode, model, flags, effort, workflow, policy, machine = "", fix
     onchange: (m) => set({ model: m, flags: shown(all.find((x) => x.ref === m), picked) }),
   });
   const said = { name: known?.label || groups[0][1][0][1] };
-  const rows = [["Mode", modes], ["Model", models]];
+  // Ask Recur is always Ask.
+  const rows = ask ? [["Model", models]] : [["Mode", modes], ["Model", models]];
   const tokens = [];
   for (const d of known?.flags || []) {
     if (!d.options.length) continue;
@@ -1720,18 +1759,19 @@ export function choices() {
   const body = h("div.card");
   const el = h("button.pick.choices", {
     "aria-haspopup": "dialog",
-    onclick: () => nav.sheet({ title: "Select mode and model", body: h("div.settings", null, body) }),
+    onclick: () => nav.sheet({ title: el.app ? "Select model" : "Select mode and model", body: h("div.settings", null, body) }),
   }, face, icon("chevron-down"));
   el.fill = (state) => {
     const { mode, name, effort, loading, rows } = parts(state);
     const simplify = simplifyPick(state.simplify, state.machine || "", state.set);
-    const on = simplify.getAttribute("aria-pressed") === "true";
-    rows.push(["Simplify", simplify]);
+    const on = !state.app && simplify.getAttribute("aria-pressed") === "true";
+    el.app = state.app;
+    if (!state.app) rows.push(["Simplify", simplify]);
     body.replaceChildren(...rows.map(([label, control]) => h("div.setting", null, h("span", null, label), control)));
-    face.replaceChildren(...[modeIcon(mode), state.fixed && h("span", null, modeLabel(mode)), on && h("span.simplify", { title: "Simplify is on" }, icon("feather")),
+    face.replaceChildren(...[!state.app && modeIcon(mode), state.fixed && h("span", null, modeLabel(mode)), on && h("span.simplify", { title: "Simplify is on" }, icon("feather")),
       name && h("span", null, name), effort && h("span.effort", null, effort),
       loading && h("span.wait", { "aria-hidden": "true" }, h("b"), h("b"))].filter(Boolean));
-    el.setAttribute("aria-label", [modeLabel(mode), on && "Simplify on", name, effort, loading && "loading models"].filter(Boolean).join(", "));
+    el.setAttribute("aria-label", [!state.app && modeLabel(mode), on && "Simplify on", name, effort, loading && "loading models"].filter(Boolean).join(", "));
   };
   return el;
 }

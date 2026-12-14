@@ -187,6 +187,9 @@ impl Engine {
                 ..WorkspaceChatTab::default()
             });
         }
+        for t in &mut tabs {
+            t.running = self.live_chat_turn("", &t.code).is_some();
+        }
         tabs
     }
 

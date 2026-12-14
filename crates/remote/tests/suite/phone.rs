@@ -382,6 +382,71 @@ async fn a_send_uses_the_tabs_own_model_and_flags() {
 }
 
 #[tokio::test]
+async fn a_phone_reads_and_sends_to_ask_recur_as_a_chat_of_no_workspace() {
+    let fake = Fake::fresh(Overrides::default());
+    fake.with_seed(|s| {
+        s.app_chats.push(WorkspaceChatTab {
+            code: "AP2".into(),
+            title: "Deploys".into(),
+            running: true,
+            ..Default::default()
+        });
+    });
+    let host = Host::start(fake.services()).await;
+    let mut raw = phone(&host).await;
+    let f = raw
+        .call(1, "phone.workspace", json!({ "workspace_id": "" }))
+        .await;
+    assert_eq!(f["ok"]["title"], "Ask Recur");
+    let tabs = &f["ok"]["tabs"];
+    assert_eq!(
+        (&tabs[0]["code"], &tabs[0]["running"]),
+        (&json!("APP"), &json!(false))
+    );
+    assert_eq!(
+        (&tabs[1]["code"], &tabs[1]["running"]),
+        (&json!("AP2"), &json!(true))
+    );
+    let chat = |code: &str| json!({ "workspace_id": "", "code": code });
+    let f = raw.call(2, "phone.chat", chat("APP")).await;
+    assert_eq!(
+        (&f["ok"]["total"], &f["ok"]["running"]),
+        (&json!(0), &json!(false))
+    );
+    assert_eq!(f["ok"]["pick"]["mode"], "ask", "{f}");
+    let f = raw.call(3, "phone.chat", chat("AP2")).await;
+    assert_eq!(f["ok"]["running"], true);
+
+    let f = raw.call(4, "phone.models", json!({})).await;
+    let model = f["ok"]["groups"][0]["models"][0]["ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let send = |code: &str, model: &str, effort: &str| {
+        let flags = if effort.is_empty() {
+            json!({})
+        } else {
+            json!({ "effort": effort })
+        };
+        json!({ "workspace_id": "", "code": code, "text": "what needs me?", "model": model, "flags": flags })
+    };
+    let f = raw.call(5, "phone.send", send("APP", "", "")).await;
+    assert!(f["error"].is_null() && f["ok"].is_null(), "{f}");
+    let f = raw.call(6, "phone.send", send("APP", &model, "")).await;
+    assert!(f["error"].is_null(), "{f}");
+    let f = raw
+        .call(7, "phone.send", send("APP", "not.offered", ""))
+        .await;
+    assert!(f["error"].is_object(), "{f}");
+    let f = raw
+        .call(8, "phone.send", send("APP", &model, "ludicrous"))
+        .await;
+    assert_eq!(f["error"]["code"], "badArgs", "{f}");
+    let f = raw.call(9, "phone.send", send("AP9", "", "")).await;
+    assert_eq!(f["error"]["message"], "this chat is gone");
+}
+
+#[tokio::test]
 async fn a_phone_sees_a_messages_images_and_nothing_else() {
     use recur_domain::ChatImageRef;
     use recur_services::api::{Asset, AssetError};

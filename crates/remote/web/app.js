@@ -251,9 +251,9 @@ function start() {
   nav.reset();
   nav.configure({
     screens: {
-      inbox, workspaces: home, prs, ask, ws: chat, changes: diff, diff, turn: diff, pr: prs, settings,
+      inbox, workspaces: home, prs, recur: chat, ask, ws: chat, changes: diff, diff, turn: diff, pr: prs, settings,
     },
-    roots: ["inbox", "workspaces", "prs"],
+    roots: ["inbox", "workspaces", "recur", "prs"],
     changed: (entry) => {
       document.body.dataset.screen = entry.name;
       document.body.classList.toggle("pushed", !entry.root);
@@ -394,10 +394,10 @@ function reportFocus() {
   const shown = document.visibilityState === "visible";
   const quiet = () => {};
   app.call("client.set_app_focused", { focused: shown }).catch(quiet);
-  app.call("workspaces.set_workspace_chat_focus", {
-    workspace_id: shown ? focused.ws : "",
-    code: shown ? focused.code : "",
-  }).catch(quiet);
+  const [ws, code] = shown ? [focused.ws, focused.code] : ["", ""];
+  // A chat of no workspace is an Ask Recur tab.
+  if (!ws && code) app.call("briefing.set_app_chat_focus", { visible: true, code }).catch(quiet);
+  else app.call("workspaces.set_workspace_chat_focus", { workspace_id: ws, code }).catch(quiet);
 }
 
 document.addEventListener("visibilitychange", () => {
@@ -473,19 +473,21 @@ const TABS = [
   ["inbox", "inbox", "Inbox"],
   ["workspaces", "layout-list", "Workspaces"],
   ["new", "plus", "New"],
+  ["recur", "message", "Ask Recur"],
   ["prs", "git-pull-request", "Pull requests"],
 ];
 
 function drawTabs() {
   const at = nav.current();
   const needs = app.inbox ? app.inbox.briefs.filter((b) => b.bucket === "needs").length : 0;
-  const counts = { inbox: needs };
+  const counts = { inbox: needs, recur: app.inbox?.askUnseen };
   tabs.replaceChildren(...TABS.map(([key, glyph, label]) => h("button.tab", {
     "data-tab": key,
     "aria-current": key === at ? "page" : undefined,
     onclick: () => (key === "new" ? create.open() : nav.tab(key)),
   },
-  h("span.glyph", null, icon(glyph), badge(counts[key], plural(counts[key] || 0, "workspace needs you", "workspaces need you"))),
+  h("span.glyph", null, icon(glyph), badge(counts[key], key === "recur" ? plural(counts[key] || 0, "unseen reply", "unseen replies")
+    : plural(counts[key] || 0, "workspace needs you", "workspaces need you"))),
   h("span", null, label))));
 }
 

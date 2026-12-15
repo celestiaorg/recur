@@ -73,7 +73,7 @@ impl Error {
         matches!(
             self,
             Error::Sql { source: rusqlite::Error::SqliteFailure(e, _), .. }
-                if e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                if e.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
         )
     }
 }

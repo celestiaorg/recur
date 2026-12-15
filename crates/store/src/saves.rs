@@ -205,7 +205,7 @@ fn rows(
 ) -> Result<()> {
     let ctx = || format!("save: {sql}");
     let mut stmt = c.prepare_cached(sql).ctx(ctx)?;
-    let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
     let mut q = stmt.query(args).ctx(ctx)?;
     while let Some(r) = q.next().ctx(ctx)? {
         let mut m = Map::new();

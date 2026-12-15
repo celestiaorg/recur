@@ -7,6 +7,48 @@ description: What changed in each Recur release
 
 Notable changes in each Recur release. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Downloads for every version are on [GitHub releases](https://github.com/celestiaorg/recur/releases).
 
+## [0.9.3](https://github.com/celestiaorg/recur/releases/tag/v0.9.3) - 2026-12-14
+
+### Added
+
+- Use Ask Recur on the phone to check on work, start workspaces and give agents instructions. Tap + to start a chat, or tap the title to switch or close chats.
+- The phone shows how full a chat's context is: a ring beside the model chip, with used and free space and the token count when tapped.
+- The phone's Settings show the host's plan usage for Claude Code, Codex, ChatGPT and Cursor, with each window's reset time.
+- The phone can change a workspace's target branch: tap the branch it merges into in the workspace sheet. An open PR is retargeted, as on the desktop.
+- The phone's Workspaces list has view options: group by status (In progress, In review, Done, Closed, Working copies) like the desktop sidebar, and show or hide hidden projects.
+- Recur's sandbox image includes `mise`, so a project's setup command can run `mise trust` and `mise install` there.
+
+### Changed
+
+- Switching models in a picker brings back the effort, context and Fast flags you last used with that model, instead of the provider's defaults.
+- Sandboxes update to the new Recur version on their own after you update: a sleeping one when it wakes, a running one once no agent is working. You no longer need to delete and recreate a sandbox after an update.
+- Agents in a sandbox find programs the setup command installs in `~/.local/bin` or with mise.
+- When a project's setup command fails in a sandbox, the error says the sandbox starts without your project's tools.
+- On the phone, tap the workspace title to switch, start or close chats. Workspace details and actions are under **⋯**.
+- The phone shows a chat's child workspaces as the desktop does: one card with each child's state, where a tap opens the child, instead of the calls that created them.
+- On the phone, a workflow's specialists are one row per run, with their mode, last line and state, and a tap opens what each did.
+- Phone chat transcripts match the desktop. A folded run of tool calls no longer adds a failed count, and its summary counts compactions and model fallbacks. Compactions, model fallbacks and subagent notices fold into the run of steps.
+- In the phone's Settings, Notifications is an on/off switch, like the desktop's, and sits with Theme in one card.
+
+### Fixed
+
+- Codex turn errors (such as a content policy block) show Codex's own message instead of an unrelated "unrecognized configuration setting" warning, and that warning no longer appears.
+- A new chat in a sandboxed workspace offers every model the sandbox has, such as Antigravity, even when the sandbox could not list them while it started.
+- A sandbox workspace whose setup command fails shows the error instead of spinning on "Setting up the worktree…" after its sandbox goes to sleep.
+- The phone shows what an idle agent is waiting on, as the desktop does: the background processes it started, its subagents, and when it will check back.
+- Tapping a background process on the phone shows its output, updating until it exits. A running step's sheet updates too.
+- Subagent steps on the phone are worded as on the desktop, with their type, model, whether they run in the background, and their newest step while they run. The phone no longer shows a separate row for launching a subagent.
+- The phone shows agent errors as error cards and stopped turns as a "Stopped by user" row, instead of plain replies.
+- The phone no longer shows engine messages as your messages: retries and "continuing" notes are hidden, and answers to the agent's questions show as the answer instead of the full prompt.
+- The phone's model picker shows and changes every option a model has, such as context size and speed, not just effort, and the composer chip shows what you picked.
+- The phone's workspace list shows a merged workspace as merged right away, instead of minutes later.
+- The phone no longer leaves a new workspace's first message marked "Sending…" after a long first turn.
+- On the phone, the chat composer's send button no longer flashes with every character you type, and it uses the same colors as the desktop chat's.
+- On the phone, tapping an attached image in the composer or a message you are sending opens it full size, as on the desktop.
+- The phone installed on an iPhone Home Screen no longer blurs its top bar under the status bar. Remove and re-add the Home Screen icon to pick up the fix.
+- In the phone's Settings, row labels no longer wrap, and the Theme row is the same height as the rest.
+- Removed thin red lines between workspace rows at some zoom levels on the phone.
+
 ## [0.9.2](https://github.com/celestiaorg/recur/releases/tag/v0.9.2) - 2026-12-12
 
 ### Added

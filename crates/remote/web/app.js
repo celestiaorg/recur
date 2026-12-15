@@ -421,18 +421,14 @@ addEventListener("online", () => app.host?.wake());
 // iOS draws :active only where something listens for touches.
 document.addEventListener("touchstart", () => {}, { passive: true });
 
-// The on-screen keyboard shrinks the visual viewport only. An iOS home screen app can report one
-// short by the status bar, which lifts the tabs off the bottom: full screen, the screen is the page.
+// The on-screen keyboard shrinks the visual viewport only.
 const full = () => document.documentElement.clientHeight;
-const screenHeight = () => {
-  if (!navigator.standalone) return 0;
-  if (innerWidth === screen.width) return screen.height;
-  return innerWidth === screen.height ? screen.width : 0;
-};
 const fit = () => {
   const { height, scale } = visualViewport;
   const typing = scale === 1 && height < full() - 120;
-  document.documentElement.style.setProperty("--vh", `${typing ? height : Math.max(height, screenHeight())}px`);
+  const root = document.documentElement.style;
+  if (typing) root.setProperty("--vh", `${height}px`);
+  else root.removeProperty("--vh");
   document.body.classList.toggle("typing", typing);
 };
 visualViewport?.addEventListener("resize", fit);

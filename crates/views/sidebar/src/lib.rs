@@ -1787,7 +1787,7 @@ impl Sidebar {
         let label: SharedString = "Add project".into();
         let state = self.state.clone();
         let add_project = self
-            .sec_button("sec-add-project", &label, IconName::HousePlus, window, cx)
+            .sec_button("sec-add-project", &label, IconName::Plus, window, cx)
             .on_click(move |_, _, cx| state.update(cx, |s, cx| s.open_project("", cx)));
         sa = sa.child(titled("sec-add-project-tip", label, add_project));
         div()

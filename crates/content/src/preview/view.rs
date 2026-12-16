@@ -606,8 +606,9 @@ impl FilePreview {
         }
     }
 
-    /// Restore on attach, retry while content grows, save the user's scrolling.
-    fn track_scroll(&mut self) {
+    /// Restore on attach, retry while content grows, save the user's scrolling. True when a
+    /// restore moved the offset, which this frame has already laid out at the old one.
+    fn track_scroll(&mut self) -> bool {
         let el = HandleScroller(&self.handle);
         let now = (el.top(), el.left());
         match &mut self.attachment {
@@ -633,6 +634,7 @@ impl FilePreview {
                 self.last_offset = (el.top(), el.left());
             }
         }
+        self.last_offset != now
     }
 }
 
@@ -651,8 +653,10 @@ impl FilePreview {
         let t = Theme::of(cx).tokens;
         let this = cx.entity().downgrade();
         let track = canvas(
-            move |_, _, cx| {
-                let _ = this.update(cx, |p, _| p.track_scroll());
+            move |_, window, cx| {
+                if this.update(cx, |p, _| p.track_scroll()).unwrap_or(false) {
+                    window.request_animation_frame();
+                }
             },
             |_, _, _, _| {},
         )

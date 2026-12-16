@@ -140,7 +140,7 @@ impl Sheet {
             class: MarkdownClass::MdDoc,
             size: 14.,
             leading: 1.65,
-            max_width: Some(46. * 14.),
+            max_width: Some(1024.),
             headings: [
                 h(1.7, 0., 0.5, false),
                 h(1.35, 1.25, 0.5, false),

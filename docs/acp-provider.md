@@ -132,7 +132,9 @@ Manager's model proxy (`providers/acp/src/sandbox.rs`, `Provider::login`).
   `loadCodeAssist`, `streamGenerateContent`, `fetchAvailableModels`,
   `fetchUserInfo` and `fetchAdminControls` of `daily-cloudcode-pa.googleapis.com`
   with the Manager's token, read from its keychain item `gemini` (account
-  `antigravity`) or token file at each request and refreshed by `agy models`
+  `antigravity`, or `antigravity-unified` for an agy 1.6 sign-in while
+  `~/.gemini/antigravity-unified-session` is there)
+  or token file at each request and refreshed by `agy models`
   when it has under five minutes left; it answers `GET
   www.googleapis.com/oauth2/v2/userinfo` itself with a stand-in, so the
   person's email and picture stay out of the box. Experiments, quota,

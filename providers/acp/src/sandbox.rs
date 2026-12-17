@@ -7,7 +7,7 @@
 //! the key in this machine's OpenCode `auth.json`. Antigravity's login is read from its own store
 //! each time and refreshed by Antigravity itself (`agy models`), never by the proxy.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -151,6 +151,20 @@ const AGY_NOT_SIGNED_IN: &str =
 /// Where Antigravity keeps its login in a file (Linux without a keyring), below its folder.
 const AGY_TOKEN: &str = "antigravity-cli/antigravity-oauth-token";
 
+/// Antigravity's two login slots, the one in use first: since 1.6 a sign-in goes to the
+/// `-unified` slot (keychain account `antigravity-unified`, or the token file's name with
+/// `-unified`), in use while its session flag is in the folder `dir`.
+fn agy_slots(dir: &Path) -> [&'static str; 2] {
+    let flags = [
+        "antigravity-unified-session".to_owned(),
+        format!("{AGY_TOKEN}-unified-session"),
+    ];
+    match flags.iter().any(|f| dir.join(f).exists()) {
+        true => ["-unified", ""],
+        false => ["", "-unified"],
+    }
+}
+
 pub(crate) struct AntigravityLogin {
     pub bin: Result<PathBuf, String>,
     /// Recur's gemini folder for Antigravity (`--gemini-dir`).
@@ -162,13 +176,23 @@ pub(crate) struct AntigravityLogin {
 impl AntigravityLogin {
     /// Antigravity's login: `{"token": {"access_token", "expiry", …}, …}`.
     async fn read(&self) -> Result<Value, String> {
+        let default = std::env::home_dir().unwrap_or_default().join(".gemini");
         let raw = match cfg!(target_os = "macos") {
-            true => keychain().await?,
-            false => {
-                let default = std::env::home_dir().unwrap_or_default().join(".gemini");
-                let files = [self.home.join(AGY_TOKEN), default.join(AGY_TOKEN)];
-                files.iter().find_map(|f| std::fs::read(f).ok())
+            true => {
+                let mut raw = None;
+                for slot in agy_slots(&default) {
+                    raw = keychain(&format!("antigravity{slot}")).await?;
+                    if raw.is_some() {
+                        break;
+                    }
+                }
+                raw
             }
+            false => [&self.home, &default].into_iter().find_map(|dir| {
+                agy_slots(dir)
+                    .iter()
+                    .find_map(|slot| std::fs::read(dir.join(format!("{AGY_TOKEN}{slot}"))).ok())
+            }),
         };
         let login: Value = raw
             .and_then(|r| serde_json::from_slice(&r).ok())
@@ -200,19 +224,12 @@ impl AntigravityLogin {
 }
 
 /// The keychain item Antigravity keeps its login in on macOS; `None` without one.
-async fn keychain() -> Result<Option<Vec<u8>>, String> {
+async fn keychain(account: &str) -> Result<Option<Vec<u8>>, String> {
     let mut cmd = tokio::process::Command::new("/usr/bin/security");
-    cmd.args([
-        "find-generic-password",
-        "-s",
-        "gemini",
-        "-a",
-        "antigravity",
-        "-w",
-    ])
-    .stdin(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null())
-    .kill_on_drop(true);
+    cmd.args(["find-generic-password", "-s", "gemini", "-a", account, "-w"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
     let out = match tokio::time::timeout(READ, cmd.output()).await {
         Ok(Ok(out)) if out.status.success() => out.stdout,
         Ok(Ok(_)) => return Ok(None),
@@ -319,6 +336,20 @@ mod tests {
         assert_eq!(s["auth_method"], "consumer");
         assert_eq!(expiry(&s), 4_102_444_800);
         assert_eq!(expiry(&real), 1_796_464_800);
+    }
+
+    #[test]
+    fn the_unified_antigravity_login_is_read_first_while_it_is_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(agy_slots(dir.path()), ["", "-unified"]);
+        let keychain = dir.path().join("antigravity-unified-session");
+        std::fs::write(&keychain, "").unwrap();
+        assert_eq!(agy_slots(dir.path()), ["-unified", ""]);
+        std::fs::remove_file(keychain).unwrap();
+        let file = dir.path().join(format!("{AGY_TOKEN}-unified-session"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(agy_slots(dir.path()), ["-unified", ""]);
     }
 
     #[tokio::test]

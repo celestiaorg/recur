@@ -128,7 +128,10 @@ Manager's model proxy (`providers/acp/src/sandbox.rs`, `Provider::login`).
 - **Antigravity**: `agy` is in the box image (its Linux build, pinned and
   checked by its sha512). The box has no D-Bus session, so it reads its login
   from `antigravity-oauth-token` (in Recur's gemini dir and in `~/.gemini`): a
-  stand-in bearer and refresh token with an expiry in 2100. The proxy forwards
+  stand-in bearer and refresh token with an expiry in 2100, and the real
+  login's `auth_method` and `unified` (agy 1.6 takes a login without `unified`
+  for an older one, and Google answers its model calls signed with a unified
+  login's token with 403 `PERMISSION_DENIED`). The proxy forwards
   `loadCodeAssist`, `streamGenerateContent`, `fetchAvailableModels`,
   `fetchUserInfo` and `fetchAdminControls` of `daily-cloudcode-pa.googleapis.com`
   with the Manager's token, read from its keychain item `gemini` (account

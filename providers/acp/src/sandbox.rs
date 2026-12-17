@@ -314,6 +314,7 @@ fn stand_in(real: &Value) -> Value {
             "expiry": NEVER,
         },
         "auth_method": real["auth_method"],
+        "unified": real["unified"],
         "id_token_email": "standin@example.com",
     })
 }
@@ -326,14 +327,26 @@ mod tests {
 
     #[test]
     fn an_antigravity_stand_in_keeps_its_kind_and_none_of_the_secrets() {
+        // An agy 1.6 sign-in. A field the stand-in drops changes how agy calls Google: without
+        // `unified`, its model calls with the real token get 403.
         let real = json!({
-            "token": {"access_token": "ya29.real", "refresh_token": "1//real", "expiry": "2026-12-05T10:00:00Z"},
-            "auth_method": "consumer", "id_token_email": "me@example.com",
+            "token": {"access_token": "ya29.real", "token_type": "Bearer", "refresh_token": "1//real", "expiry": "2026-12-05T10:00:00Z"},
+            "auth_method": "consumer", "unified": true, "id_token_email": "me@example.com",
         });
         let s = stand_in(&real);
         let text = s.to_string();
         assert!(!text.contains("real") && !text.contains("me@"), "{text}");
+        let keys = |v: &Value| {
+            v.as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(keys(&s), keys(&real));
+        assert_eq!(keys(&s["token"]), keys(&real["token"]));
         assert_eq!(s["auth_method"], "consumer");
+        assert_eq!(s["unified"], true);
         assert_eq!(expiry(&s), 4_102_444_800);
         assert_eq!(expiry(&real), 1_796_464_800);
     }

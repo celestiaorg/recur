@@ -193,7 +193,7 @@ What a CLI does with a blocked call, measured against mock model endpoints (2026
 | OpenCode 1.18.21 | ACP `session/request_permission` | None found | Nothing to raise |
 | OpenCode 1.18.21 | Recur MCP tools | 60 s without progress; 5 min without response headers | Event-stream progress keepalives |
 | Cursor SDK 1.3.1 | Recur MCP tools (it has no native prompts) | 60 s (MCP SDK default, read from the bundle, not measured) | Parks after 45 s |
-| Antigravity 1.5.14 | Recur MCP tools, ACP prompts | Unknown (needs a Google sign-in) | MCP tools park after 45 s; prompts wait |
+| Antigravity 1.6.0 | Recur MCP tools, ACP prompts | Unknown (needs a Google sign-in) | MCP tools park after 45 s; prompts wait |
 | Recur's own harness | In process | None | Nothing to raise |
 
 Parking (`ProviderCaps::mcp_call_hold`) withdraws the request, asks it again as a parked question and ends the turn. The answer resumes the chat naming the exact call and input; approving lets that exact call through once. Only chat turns park: a workflow agent on Cursor or Antigravity waits as long as its CLI does.

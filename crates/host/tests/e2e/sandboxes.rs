@@ -291,7 +291,16 @@ impl Lab {
 
     async fn act(&self, id: &str, action: SandboxAction) {
         let m = &self.desk.services.manager;
-        m.sandbox_action(id, action).await.expect("action");
+        let end = Instant::now() + Duration::from_secs(120);
+        loop {
+            match m.sandbox_action(id, action).await {
+                // A box that went to sleep after its turn takes no action until it is asleep.
+                Err(e) if e.message.contains("busy") && Instant::now() < end => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                r => return r.expect("action"),
+            }
+        }
     }
 }
 
@@ -624,9 +633,16 @@ fn real_in(mut r: impl std::io::Read, tokens: &[(&'static str, String)]) -> Vec<
         let n = r.read(&mut chunk).expect("read");
         buf.extend_from_slice(&chunk[..n]);
         for (name, re) in &looks {
-            let real = re
-                .find_iter(&buf)
-                .any(|m| !m.as_bytes().windows(7).any(|w| w == b"standin"));
+            // A real Google token is random, so it has capitals and digits; Claude Code's binary
+            // has `ya29.` beside a run of lowercase names.
+            let random = |b: &[u8]| {
+                *name != "google shape"
+                    || (b.iter().any(u8::is_ascii_uppercase) && b.iter().any(u8::is_ascii_digit))
+            };
+            let real = re.find_iter(&buf).any(|m| {
+                let b = m.as_bytes();
+                !b.windows(7).any(|w| w == b"standin") && random(&b[5..])
+            });
             if real && !hits.contains(name) {
                 hits.push(*name);
             }
@@ -750,19 +766,15 @@ fn all_real_tokens() -> (Vec<(&'static str, String)>, String) {
     tokens.push(("cursor key", key.clone()));
     tokens.push(("cursor access", text(&cursor["accessToken"])));
     tokens.push(("cursor refresh", text(&cursor["refreshToken"])));
-    let gemini = Command::new("/usr/bin/security")
-        .args([
-            "find-generic-password",
-            "-s",
-            "gemini",
-            "-a",
-            "antigravity",
-            "-w",
-        ])
-        .output()
-        .expect("security")
-        .stdout;
-    let gemini = String::from_utf8(gemini).expect("text");
+    let slot = |a: &str| {
+        let out = Command::new("/usr/bin/security")
+            .args(["find-generic-password", "-s", "gemini", "-a", a, "-w"])
+            .output()
+            .expect("security");
+        out.status.success().then_some(out.stdout)
+    };
+    let gemini = slot("antigravity-unified").or_else(|| slot("antigravity"));
+    let gemini = String::from_utf8(gemini.expect("Antigravity's login")).expect("text");
     let gemini = gemini.trim().trim_start_matches("go-keyring-base64:");
     use base64::Engine as _;
     let gemini = base64::engine::general_purpose::STANDARD

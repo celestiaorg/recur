@@ -1,22 +1,22 @@
 # What a Docker or Apple container sandbox runs (src/docker.rs, src/apple.rs): built on the machine
 # it runs on, published nowhere. The egress gate beside each box is the same image.
-FROM node:24.22.2-trixie-slim AS host
+FROM node:24.24.0-trixie-slim AS host
 COPY host.tar.gz /
 RUN mkdir /host && tar -xzf /host.tar.gz -C /host --strip-components=1 && chmod 755 /host/*
 
-FROM node:24.22.2-trixie-slim
-# The versions docs/remote.md was measured with. The CLIs do not update themselves in a box.
-ARG CLAUDE_CODE=2.1.322
-ARG CODEX=0.170.0
-ARG OPENCODE=1.18.21
+FROM node:24.24.0-trixie-slim
+# The versions the 2026-12-17 run in docs/places.md checked. The CLIs do not update themselves in a box.
+ARG CLAUDE_CODE=2.1.351
+ARG CODEX=0.178.0
+ARG OPENCODE=1.19.6
 # Antigravity's Linux build, from the manifest its installer reads, checked as it checks it.
-ARG AGY=1.5.25-4542227695927296
-ARG AGY_ARM64_SHA512=dc0b974affde9623b159eec34d72fd48f0d220538a7fa60c68ff78615e65b732a3e02069f0c46c3c7d25493a19f9a6da6fe60dd71d35dc3eb1dc5718b747d446
-ARG AGY_X64_SHA512=b14aeb6be86ba4111ed327e18c6b7b624bb17d34dbf9d72b9e3abb77af7caf1108a45fe6f480764f1e95adeb684bc4112642bc0ce4d5a7637a6eef74edf85e0a
+ARG AGY=1.6.0-6289397793030144
+ARG AGY_ARM64_SHA512=ca6f71b519e4d00c010dc15895c49eddf51cd7701cd2a8c2629b2fa29d5e5f383600988d18f240531cf4318561315e2f133e51cb92d6e7b28043a152de8a4564
+ARG AGY_X64_SHA512=213ec4765c6d34a570a65755ab67ffb3f64888be7481e2359873aaaa828a99bda23e8b982375a560d05026b52fa12a4750e791b129b78659a35a4fc0669ca843
 # mise, which most projects' setup commands use to install their own tools.
-ARG MISE=2026.12.7
-ARG MISE_ARM64_SHA256=c62afb6a98df20fb9c874c69df6deea0e22390a47e3f5360c1a8977741307740
-ARG MISE_X64_SHA256=76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d
+ARG MISE=2026.12.10
+ARG MISE_ARM64_SHA256=c24055395affb92b0382529f5761fe3bb825094b03a5aaca37b91f47d2ba2de5
+ARG MISE_X64_SHA256=9de5b9bcd0b7e06762581ec0294a6b3bca49da30833a63256287a6ef87572470
 # Nobody in a box is root, so what a toolchain needs to link is here already (rustup, node-gyp,
 # cgo and Python wheels install to the home but call the system's cc).
 RUN apt-get update && apt-get install -y --no-install-recommends \

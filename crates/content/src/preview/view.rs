@@ -9,9 +9,10 @@ use std::sync::Arc;
 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, RenderImage, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, point, px,
+    AppContext, BorderStyle, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, RenderImage,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas,
+    div, outline, point, px, size,
 };
 use recur_ui::{TextStyled, Theme};
 
@@ -783,22 +784,19 @@ fn svg_img(img: SvgImage, line: recur_ui::Color) -> gpui_kit::AnyElement {
         .h(px(height))
         .max_w_full()
         .max_h_full()
-        // `box-shadow: 0 0 0 1px` paints outside the box only, so transparent pixels show
-        // the pane rather than the ring color.
-        .child(
-            div()
-                .absolute()
-                .top(px(-1.))
-                .left(px(-1.))
-                .right(px(-1.))
-                .bottom(px(-1.))
-                .border_1()
-                .border_color(line),
-        )
         .child(
             canvas(
                 |_, _, _| {},
                 move |b: Bounds<Pixels>, _, window, _| {
+                    // The max-width/max-height clamps act per axis; fit inside them keeping
+                    // the aspect ratio, as `<img>` does.
+                    let fit =
+                        (f32::from(b.size.width) / width).min(f32::from(b.size.height) / height);
+                    let b =
+                        Bounds::centered_at(b.center(), size(px(width * fit), px(height * fit)));
+                    // `box-shadow: 0 0 0 1px` paints outside the box only, so transparent
+                    // pixels show the pane rather than the ring color.
+                    window.paint_quad(outline(b.dilate(px(1.)), line, BorderStyle::Solid));
                     let s = window.scale_factor();
                     let (dw, dh) = (
                         (f32::from(b.size.width) * s).round() as u32,

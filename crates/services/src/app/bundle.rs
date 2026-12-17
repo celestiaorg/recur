@@ -13,7 +13,7 @@ use recur_bundles::{
     PromptCompleteHit, PromptRunContext, RunContext, RunCtx, SearchAction, Snippet, Symbol,
     TerminalTheme, Theme,
 };
-use recur_domain::{SETTING_LINEAR_API_KEY, SETTING_LINEAR_TEAM_KEY, effective_update_base_method};
+use recur_domain::effective_update_base_method;
 
 use super::rt::rt;
 use super::{AppServices, err};
@@ -332,16 +332,6 @@ fn to_prompt_run_context(rc: &PromptContextDto, prompt: &PromptAction) -> Prompt
     }
 }
 
-/// The Linear bundle settings fall back to the process environment.
-fn bundle_setting_process_fallback(id: &str) -> String {
-    let env = match id {
-        SETTING_LINEAR_API_KEY => "LINEAR_API_KEY",
-        SETTING_LINEAR_TEAM_KEY => "LINEAR_TEAM_KEY",
-        _ => return String::new(),
-    };
-    std::env::var(env).unwrap_or_default().trim().to_owned()
-}
-
 impl AppServices {
     fn roots(&self) -> &DiscoverRoots {
         &self.config.bundles
@@ -381,24 +371,8 @@ impl AppServices {
         Ok(self.config.bundles_cache_dir.to_string_lossy().into_owned())
     }
 
-    /// The bundle's `[[setting]]` values by name, Settings first, then the
-    /// process environment for the Linear keys.
     fn bundle_setting_env(&self, cat: &Catalog, bundle_id: &str) -> BTreeMap<String, String> {
-        let mut out = BTreeMap::new();
-        if bundle_id.trim().is_empty() {
-            return out;
-        }
-        let set = self.store().settings().migrate_bundle_values();
-        for st in recur_bundles::settings_for_bundle(&cat.settings, bundle_id) {
-            let mut val = set.bundle_value(&st.id);
-            if val.is_empty() {
-                val = bundle_setting_process_fallback(&st.id);
-            }
-            if !val.is_empty() {
-                out.insert(st.name.clone(), val);
-            }
-        }
-        out
+        recur_bundles::bundle_setting_values(&cat.settings, bundle_id, self.store().settings())
     }
 
     /// Stamps the workspace merge base, update method, looking-at surface and
@@ -433,9 +407,6 @@ impl AppServices {
             _ => "",
         }
         .into();
-        if ws.is_pr_chat_host() {
-            rc.surface = "github_pr".into();
-        }
         self.engine.fill_prompt_pr(rc, &ws);
         if rc.surface.is_empty() {
             rc.surface = "workspace".into();

@@ -11,19 +11,27 @@ use std::time::{Duration, Instant};
 
 use recur_agent::UserImage;
 use recur_agent::attach::{DISPLAY_HIDDEN_SENTINEL, sanitize_attachment_id};
+use recur_bundles::PromptAction;
 use recur_domain::{
-    ChatAttachment, ChildFanOut, FEED_CARD_FAN_OUT, FeedItem, Group, Workspace, WorkspaceState,
-    finding_loc,
+    CHAT_MODE_AGENT, CHAT_MODE_LOOP, ChatAttachment, ChildFanOut, FEED_CARD_FAN_OUT, FeedItem,
+    Group, Workspace, WorkspaceState, finding_loc, normalize_chat_mode,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::Engine;
 use crate::app_chat::{APP_CHAT_ATTACHMENTS_ID, APP_REPORT_ARMED, app_report_tab};
+use crate::bus::{EngineEvent, WorkspaceHoisted};
 use crate::chatlife::ChatTurn;
 use crate::codes::{PAIR_AGENT_CODE, chat_turn_key, is_chat_child, is_pair_chat_code};
+use crate::composer::ExpandOpts;
+use crate::composer::skills::wrap_activated_skills;
 use crate::loops::fanout::{FanOutChild, FanOutWave};
 use crate::publish::status_label;
 use crate::text::{html_escape, truncate};
 use crate::turn::finalize::CHAT_STOPPED_REPLY;
+use crate::view::prompts::{
+    PromptTabPick, PromptTabQuery, parse_committed_prompt_line, pick_prompt_tab, prompt_takes_args,
+};
 
 pub const CHILD_OUTCOME_SETTLED: &str = "settled";
 pub const CHILD_OUTCOME_MERGED: &str = "merged";
@@ -832,13 +840,15 @@ impl Engine {
     }
 
     /// The message_workspace tool (Ask Recur): message_child for any
-    /// unarchived workspace. A top-level workspace then reports back to
-    /// `code` when it settles.
+    /// unarchived workspace. A `/slash` prompt action or an explicit `mode`
+    /// starts a turn in the chat the dock would pick for it instead. A
+    /// top-level workspace then reports back to `code` when it settles.
     pub async fn message_workspace_from_app(
         &self,
         code: &str,
         workspace_id: &str,
         message: &str,
+        mode: &str,
         attachments: &[String],
     ) -> String {
         let message = message.trim();
@@ -855,6 +865,27 @@ impl Engine {
             .find(|id| !imgs.iter().any(|i| i.id == sanitize_attachment_id(id)))
         {
             return format!("message_workspace: no attached image {id} in this chat");
+        }
+        let action = match parse_committed_prompt_line(message) {
+            Some((slash, args)) => match self.lookup_prompt_action(&slash, false, None) {
+                Some(p) if args.is_empty() || prompt_takes_args(Some(&p)) => Some((p, args)),
+                Some(p) => {
+                    return format!("message_workspace: /{} takes no arguments", p.slash);
+                }
+                // A bare unknown /word is a guessed action; `/skill text` and prose pass through.
+                None if args.is_empty()
+                    && wrap_activated_skills(message, &ws.worktree_path, None) == message =>
+                {
+                    return self.unknown_prompt_action(&slash);
+                }
+                None => None,
+            },
+            None => None,
+        };
+        if action.is_some() || !mode.is_empty() {
+            return self
+                .start_workspace_action_from_app(code, &ws, message, mode, action, &imgs)
+                .await;
         }
         let display = format!("From Ask Recur: {message}");
         let prev = self.arm_app_report(workspace_id, code, APP_REPORT_ARMED);
@@ -887,6 +918,195 @@ impl Engine {
                 )
             }
         }
+    }
+
+    fn unknown_prompt_action(&self, slash: &str) -> String {
+        let disabled = self.settings().disabled_bundle_prompts;
+        let list: Vec<String> = self
+            .discover_loop_catalog()
+            .map(|c| c.prompts)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| !p.slash.is_empty() && !disabled.contains(&p.id))
+            .map(|p| match p.mode.as_str() {
+                "" => format!("/{} ({})", p.slash, p.name),
+                m => format!("/{} ({}, {m})", p.slash, p.name),
+            })
+            .collect();
+        format!(
+            "message_workspace: no prompt action /{slash}. Available: {}",
+            list.join(", ")
+        )
+    }
+
+    /// A prompt action or a turn in `mode`, as the dock starts it: the action
+    /// runs first, then its prompt goes to the nearest idle chat in its mode,
+    /// else a new chat. Never steers, so the workspace must be settled.
+    async fn start_workspace_action_from_app(
+        &self,
+        app_code: &str,
+        ws: &Workspace,
+        message: &str,
+        mode: &str,
+        action: Option<(PromptAction, String)>,
+        imgs: &[UserImage],
+    ) -> String {
+        let mode = match &action {
+            Some((p, _)) => {
+                let own = if p.mode.is_empty() {
+                    CHAT_MODE_AGENT
+                } else {
+                    p.mode.as_str()
+                };
+                if !mode.is_empty() && mode != own {
+                    return format!(
+                        "message_workspace: /{} runs in {own} mode; omit mode to run it",
+                        p.slash
+                    );
+                }
+                own
+            }
+            None if mode.is_empty() => CHAT_MODE_AGENT,
+            None => mode,
+        };
+        if normalize_chat_mode(mode) != mode {
+            return format!("message_workspace: unknown mode {mode}");
+        }
+        if ws.worktree_path.is_empty() || !self.child_settled_for_chat(&ws.id) {
+            return format!(
+                "message_workspace: {} is busy (starting, running, or waiting on a question); answer its question, wait for it to finish, or send a plain message to steer it",
+                ws.id
+            );
+        }
+        if ws.is_pr_chat_host() && (mode == CHAT_MODE_AGENT || mode == CHAT_MODE_LOOP) {
+            return format!(
+                "message_workspace: {} is a pull request chat; {mode} mode needs a workspace created from the pull request",
+                ws.id
+            );
+        }
+        let (text, display, fresh) = match &action {
+            Some((p, args)) => {
+                let opts = ExpandOpts {
+                    worktree: ws.worktree_path.clone(),
+                    workspace_id: ws.id.clone(),
+                    ..ExpandOpts::default()
+                };
+                match self
+                    .run_prompt_action(&CancellationToken::new(), p, &opts, args)
+                    .await
+                {
+                    Ok(out) if out.prompt.trim().is_empty() => {
+                        return format!(
+                            "Ran {} with nothing to send to the agent. {}",
+                            p.name, out.display
+                        )
+                        .trim_end()
+                        .to_owned();
+                    }
+                    Ok(out) if out.display.trim().is_empty() => {
+                        (out.prompt, p.name.clone(), p.fresh_session)
+                    }
+                    Ok(out) => (out.prompt, out.display, p.fresh_session),
+                    Err(e) => return format!("message_workspace: {} couldn't run: {e}", p.name),
+                }
+            }
+            None => (
+                message.to_owned(),
+                format!("From Ask Recur: {message}"),
+                false,
+            ),
+        };
+        let group = action.as_ref().map_or("", |(p, _)| p.tab_group.trim());
+        let tabs = self.list_workspace_chats(&ws.id);
+        let pick = pick_prompt_tab(&PromptTabQuery {
+            tabs: &tabs,
+            active_code: "",
+            mode,
+            group,
+            is_busy: &|c| self.live_chat_turn(&ws.id, c).is_some(),
+            tab_mode: &|t| normalize_chat_mode(&t.mode).to_owned(),
+            started: Some(&|t| self.chat_has_user_message(&ws.id, &t.code)),
+            drafted: None,
+            conductor_locked: Some(&|c| self.chat_loop_started(&ws.id, c)),
+        });
+        let tab = match pick {
+            PromptTabPick::Select(c) => c,
+            PromptTabPick::Current | PromptTabPick::Create => {
+                let c = self.create_workspace_chat(&ws.id).await.code;
+                if c.is_empty() {
+                    return format!("message_workspace: could not open a chat in {}", ws.id);
+                }
+                self.bus
+                    .publish(EngineEvent::WorkspaceHoisted(WorkspaceHoisted {
+                        chats_changed: true,
+                        workspace_id: ws.id.clone(),
+                        ..WorkspaceHoisted::default()
+                    }));
+                c
+            }
+        };
+        if !group.is_empty() {
+            self.remember_workspace_chat_prompt_group(&ws.id, &tab, group)
+                .await;
+        }
+        if let Some((p, _)) = &action
+            && mode == CHAT_MODE_LOOP
+            && !p.loop_id.trim().is_empty()
+        {
+            let (_, policy) = self.chat_loop_policy(&ws.id, &tab);
+            self.remember_chat_loop_policy(&ws.id, &tab, p.loop_id.trim(), &policy)
+                .await;
+        }
+        let prev = self.arm_app_report(&ws.id, app_code, APP_REPORT_ARMED);
+        let reports = prev.is_some();
+        let (model, flags, _) = self.workspace_chat_selection(&ws.id, &tab);
+        let atts: Vec<ChatAttachment> = imgs
+            .iter()
+            .map(|i| ChatAttachment {
+                id: i.id.clone(),
+                name: i.name.clone(),
+                mime: i.mime.clone(),
+                data: i.data.clone(),
+            })
+            .collect();
+        let (eng, id, c, md) = (self.arc(), ws.id.clone(), tab.clone(), mode.to_owned());
+        tokio::spawn(async move {
+            eng.send_workspace_turn(
+                &id,
+                &c,
+                &text,
+                &model,
+                Some(&flags),
+                &atts,
+                &md,
+                &display,
+                fresh,
+            )
+            .await;
+            // A workflow engage runs no chat turn, so nothing else re-arms the report.
+            if md == CHAT_MODE_LOOP && eng.chat_loop_started(&id, &c) {
+                eng.reopen_app_report(&id);
+            }
+            // Still armed means nothing went live: the human's next turn must not report.
+            if let Some(prev) = prev
+                && eng
+                    .store
+                    .workspace(&id)
+                    .and_then(|w| w.fan_out)
+                    .is_some_and(|f| f.outcome == APP_REPORT_ARMED)
+            {
+                eng.restore_app_report(&id, prev);
+            }
+        });
+        let what = action
+            .as_ref()
+            .map_or_else(|| format!("{mode} turn"), |(p, _)| p.name.clone());
+        let reports = if reports {
+            " You get a turn here with its report when it finishes."
+        } else {
+            ""
+        };
+        format!("Started {what} in chat {tab} ({mode} mode).{reports}")
     }
 
     /// The Inbox's message to a workspace's agent (Fix checks): steers a live

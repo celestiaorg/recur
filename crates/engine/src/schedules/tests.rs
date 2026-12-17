@@ -945,11 +945,23 @@ async fn ask_recur_creates_and_directs_workspaces() {
     let r = eng.read_workspace_from_app("nope", false).await;
     assert!(r.starts_with("read_workspace: no workspace"), "{r}");
     let r = eng
-        .message_workspace_from_app(APP_AGENT_CODE, &ws.id, "Also add a test.", &["nope".into()])
+        .message_workspace_from_app(
+            APP_AGENT_CODE,
+            &ws.id,
+            "Also add a test.",
+            "",
+            &["nope".into()],
+        )
         .await;
     assert_eq!(r, "message_workspace: no attached image nope in this chat");
     let r = eng
-        .message_workspace_from_app(APP_AGENT_CODE, &ws.id, "Also add a test.", &["shot".into()])
+        .message_workspace_from_app(
+            APP_AGENT_CODE,
+            &ws.id,
+            "Also add a test.",
+            "",
+            &["shot".into()],
+        )
         .await;
     assert!(r.contains("started a new Agent chat turn"), "{r}");
     wait_for(Duration::from_secs(10), "second report", || {
@@ -1010,7 +1022,7 @@ async fn ask_recur_creates_and_directs_workspaces() {
     .await;
     wait_for(Duration::from_secs(10), "rearmed report settles", &settled).await;
     let r = eng
-        .message_workspace_from_app(APP_AGENT_CODE, "nope", "hi", &[])
+        .message_workspace_from_app(APP_AGENT_CODE, "nope", "hi", "", &[])
         .await;
     assert!(r.starts_with("message_workspace: no open workspace"), "{r}");
     sx.te.close().await;

@@ -287,6 +287,18 @@ impl Engine {
         let mut rc = self.prompt_run_context(&opts.workspace_id, &opts.worktree, p);
         rc.args = args.to_owned();
         rc.params = params_from_args(Some(p), args);
+        let discovered;
+        let cat = match &opts.catalog {
+            Some(c) => Some(c),
+            None => {
+                discovered = self.discover_loop_catalog().ok();
+                discovered.as_ref()
+            }
+        };
+        if let Some(cat) = cat {
+            rc.bundle_settings =
+                recur_bundles::bundle_setting_values(&cat.settings, &p.bundle_id, self.settings());
+        }
         recur_bundles::run_prompt(
             &RunCtx::with_cancel(cancel.clone()),
             &cache.to_string_lossy(),
@@ -334,10 +346,12 @@ impl Engine {
     }
 
     /// Stamps the workspace's open PR (a PR chat host's PR) on a prompt run,
-    /// so `/fix-checks`, `/address-review` and `/open-pr` need not guess.
+    /// so `/fix-checks`, `/address-review` and `/open-pr` need not guess and
+    /// `/review` reviews the PR's diff, not the checkout's.
     pub fn fill_prompt_pr(&self, rc: &mut PromptRunContext, ws: &Workspace) {
         let pr = if ws.is_pr_chat_host() {
             rc.pr_host = true;
+            rc.surface = "github_pr".into();
             self.store.pr(ws.host_pr_id.trim())
         } else {
             self.store

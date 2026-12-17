@@ -611,6 +611,7 @@ pub trait Host: Send + Sync {
         _agent: &str,
         _id: &str,
         _message: &str,
+        _mode: &str,
         _attachments: &[String],
     ) -> String {
         String::new()

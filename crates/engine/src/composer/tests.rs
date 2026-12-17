@@ -324,3 +324,50 @@ async fn expand_reports_fresh_session() {
     assert!(!fix.fresh_session);
     te.close().await;
 }
+
+#[tokio::test]
+async fn a_pr_chat_host_prompt_runs_on_the_pr_surface() {
+    let te = TestEngine::new(None);
+    let ws = te
+        .store
+        .add_workspace(recur_domain::Workspace {
+            id: "proj.pr-3".into(),
+            host_pr_id: "gh-proj-3".into(),
+            ..recur_domain::Workspace::default()
+        })
+        .unwrap();
+    let rc = te
+        .engine
+        .prompt_run_context(&ws.id, "", &PromptAction::default());
+    assert!(rc.pr_host);
+    assert_eq!(rc.surface, "github_pr");
+    te.close().await;
+}
+
+#[tokio::test]
+async fn expand_passes_bundle_settings() {
+    let te = TestEngine::new(None);
+    write_prompt_bundle(
+        &te,
+        "act",
+        "#!/bin/sh\nprintf '{\"prompt\":\"key=%s\"}\\n' \"$RECUR_SETTING_TOKEN\"\n",
+        "recur.chattest.act",
+    );
+    let toml = Path::new(&te.engine.bundle_roots().default_dir).join("ChatTest/bundle.toml");
+    let body = std::fs::read_to_string(&toml).unwrap();
+    write(
+        &toml,
+        &format!("{body}\n[[setting]]\nid = \"recur.chattest.token\"\nname = \"token\"\n"),
+    );
+    let mut set = te.store.settings();
+    set.bundle_values
+        .insert("recur.chattest.token".into(), "sekrit".into());
+    te.store.set_settings(set);
+    let got = te
+        .engine
+        .expand_composer(&CancellationToken::new(), "/act", opts("", true))
+        .await
+        .unwrap();
+    assert!(got.prompt.contains("key=sekrit"), "{}", got.prompt);
+    te.close().await;
+}

@@ -715,16 +715,17 @@ impl Host for EngineHost {
         agent: &str,
         id: &str,
         message: &str,
+        mode: &str,
         attachments: &[String],
     ) -> String {
         match self.engine() {
             Some(e) => {
-                e.message_workspace_from_app(agent, id, message, attachments)
+                e.message_workspace_from_app(agent, id, message, mode, attachments)
                     .await
             }
             None => {
                 NoopHost
-                    .message_workspace(agent, id, message, attachments)
+                    .message_workspace(agent, id, message, mode, attachments)
                     .await
             }
         }

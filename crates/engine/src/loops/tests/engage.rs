@@ -12,6 +12,7 @@ use recur_agent::attach::marker;
 use recur_agent_tools::names::mcp;
 use recur_domain::{AgentRole, ChatAttachment, Checkpoint, WorkspaceState};
 
+use crate::app_chat::APP_REPORT_ARMED;
 use crate::codes::PAIR_AGENT_CODE;
 use crate::loops::Walk;
 use crate::loops::test_support::*;
@@ -641,5 +642,159 @@ async fn apply_goal_images_sets_planner_spec() {
     assert_eq!(planner.images.len(), 1, "{:?}", planner.images);
     assert_eq!(planner.images[0].id, "img1");
     assert!(planner.prompt.contains(&m), "{}", planner.prompt);
+    t.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ask_recur_starts_prompt_actions_and_workflows_in_their_own_chat() {
+    let runner = CaptureScript::new(|_| maestro_fixture("app-action", "Looked."));
+    let t = TestEngine::new(Some(runner.provider()));
+    t.engine.set_fan_out_poll(Duration::from_millis(50));
+    t.install_fixture_pack();
+    let act = |slash: &str, mode: &str, extra: &str, prompt: &str| {
+        format!(
+            "\n[[prompt]]\nid = \"t.{slash}\"\nname = \"{slash} action\"\nslash = \"{slash}\"\nmode = \"{mode}\"\n{extra}interpreter = \"shebang\"\nbody = \"#!/bin/sh\\nprintf '%s\\\\n' '{{\\\"prompt\\\":\\\"{prompt}\\\",\\\"display\\\":\\\"{slash} action\\\"}}'\\n\"\n"
+        )
+    };
+    t.install_test_pack(
+        "AppActions",
+        &format!(
+            "[bundle]\nname = \"AppActions\"\nid = \"t.app\"\nversion = \"1.0.0\"\n{}{}{}",
+            act("peek", "review", "", "peek the worktree"),
+            act(
+                "wf",
+                "loop",
+                "loop = \"test.loops.converge\"\n",
+                "wf the worktree"
+            ),
+            act("noop", "", "", ""),
+        ),
+    );
+    let (ws, _repo) = scratch(&t, "scratch").await;
+    let app = recur_domain::APP_AGENT_CODE;
+    let msg = |text: &'static str, mode: &'static str| {
+        let (e, ws) = (Arc::clone(&t.engine), ws.clone());
+        async move {
+            e.message_workspace_from_app(app, &ws, text, mode, &[])
+                .await
+        }
+    };
+    let saw = |needle: &'static str| {
+        let runner = &runner;
+        move || {
+            runner
+                .specs
+                .lock()
+                .iter()
+                .any(|s| s.prompt.contains(needle))
+        }
+    };
+    let reports = || {
+        runner
+            .with_role(AgentRole::Maestro)
+            .iter()
+            .filter(|s| s.route.code == app && s.prompt.starts_with(&format!("Workspace {ws}")))
+            .count()
+    };
+    let settled = || t.engine.child_settled_for_chat(&ws);
+
+    let r = msg("/nope", "").await;
+    assert!(
+        r.starts_with("message_workspace: no prompt action /nope. Available:")
+            && r.contains("/peek (peek action, review)")
+            && r.contains("/wf (wf action, loop)"),
+        "{r}"
+    );
+    assert_eq!(
+        msg("hi", "bogus").await,
+        "message_workspace: unknown mode bogus"
+    );
+    assert_eq!(
+        msg("/peek now", "").await,
+        "message_workspace: /peek takes no arguments"
+    );
+    assert_eq!(
+        msg("/peek", "agent").await,
+        "message_workspace: /peek runs in review mode; omit mode to run it"
+    );
+    let tabs = t.engine.list_workspace_chats(&ws).len();
+    assert_eq!(
+        msg("/noop", "").await,
+        "Ran noop action with nothing to send to the agent. noop action"
+    );
+    assert_eq!(
+        t.engine.list_workspace_chats(&ws).len(),
+        tabs,
+        "a no-send action opens no chat"
+    );
+
+    let r = msg("/peek", "").await;
+    assert!(
+        r.starts_with("Started peek action in chat PA2 (review mode).")
+            && r.contains("You get a turn here"),
+        "{r}"
+    );
+    wait_for(
+        Duration::from_secs(10),
+        "review turn",
+        saw("peek the worktree"),
+    )
+    .await;
+    wait_for(Duration::from_secs(10), "action report", || reports() == 1).await;
+    wait_for(Duration::from_secs(10), "review turn settles", settled).await;
+    assert_eq!(t.engine.chat_mode_for(&ws, "PA2"), "review");
+
+    let r = msg("Sketch the plan.", "plan").await;
+    assert!(
+        r.starts_with("Started plan turn in chat PA3 (plan mode)."),
+        "{r}"
+    );
+    wait_for(
+        Duration::from_secs(10),
+        "plan turn",
+        saw("Sketch the plan."),
+    )
+    .await;
+    wait_for(Duration::from_secs(10), "plan report", || reports() == 2).await;
+    wait_for(Duration::from_secs(10), "plan turn settles", settled).await;
+    assert_eq!(t.engine.chat_mode_for(&ws, "PA3"), "plan");
+
+    let r = msg("/frontend-design tidy the header", "").await;
+    assert!(r.contains("started a new Agent chat turn"), "{r}");
+    wait_for(
+        Duration::from_secs(10),
+        "a non-action slash goes to the agent",
+        saw("tidy the header"),
+    )
+    .await;
+    wait_for(Duration::from_secs(10), "plain report", || reports() == 3).await;
+    wait_for(Duration::from_secs(10), "plain turn settles", settled).await;
+
+    let slots = take_slots(&t);
+    let r = msg("/wf", "").await;
+    assert!(
+        r.starts_with("Started wf action in chat PA4 (loop mode)."),
+        "{r}"
+    );
+    wait_for(Duration::from_secs(10), "workflow engaged", || {
+        t.engine.chat_loop_started(&ws, "PA4")
+    })
+    .await;
+    assert_eq!(t.engine.chat_loop_goal(&ws, "PA4").0, "wf the worktree");
+    assert_eq!(t.engine.chat_tab_title(&ws, "PA4"), "wf action");
+    assert_eq!(
+        t.engine.chat_loop_policy(&ws, "PA4").0,
+        "test.loops.converge"
+    );
+    wait_for(Duration::from_secs(10), "workflow report re-armed", || {
+        t.store
+            .workspace(&ws)
+            .and_then(|w| w.fan_out)
+            .is_some_and(|f| f.outcome != APP_REPORT_ARMED)
+    })
+    .await;
+    let r = msg("/peek", "").await;
+    assert!(r.contains("is busy"), "a running workflow refuses: {r}");
+    release_slots(&t, slots);
     t.close().await;
 }

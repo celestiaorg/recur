@@ -7,6 +7,34 @@ description: What changed in each Recur release
 
 Notable changes in each Recur release. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Downloads for every version are on [GitHub releases](https://github.com/celestiaorg/recur/releases).
 
+## [0.9.4](https://github.com/celestiaorg/recur/releases/tag/v0.9.4) - 2026-12-17
+
+### Added
+
+- Ask Recur can run a workflow or prompt action in an existing workspace, such as "run review and fix on it". It starts the slash command in its own chat, the same as typing `/review-and-fix` in that workspace, and reports back when it finishes. Before, it could only send the agent a plain message.
+
+### Changed
+
+- Ask Recur answers quick questions like "what's the status here" in a few lines and offers more detail instead of writing a full report. Ask for detail when you want it.
+- Markdown previews use up to 1024px of width, instead of a narrow column.
+- The sidebar's Add project button is the standard + button.
+- Sandboxes come with Claude Code 2.1.351, Codex 0.178.0, OpenCode 1.19.6, Antigravity 1.6.0 and mise 2026.12.10.
+
+### Fixed
+
+- Ask Recur remembers earlier turns of the same chat instead of starting each reply from scratch, and keeps its history when you switch models.
+- Ask Recur passes the images you attach on to a new workspace it starts, so the workspace agent sees the screenshot the request is about.
+- A workspace chat moved to a sandbox continues its conversation instead of starting over.
+- A workspace started in a sandbox shows the model you picked in its chat, not the mode's default model.
+- Antigravity works in sandboxes again when this machine signed in with agy 1.6 or later. Before, its models were missing from the picker, and chats said Antigravity was not signed in or failed with `PERMISSION_DENIED (code 403)`.
+- Returning to a scrolled markdown preview shows it at the saved position instead of the top of the file until you scroll.
+- SVG previews keep their aspect ratio when the pane is shorter or narrower than the image.
+- The phone installed on an iPhone Home Screen no longer cuts off the bottom of the screen.
+
+### Security
+
+- Updated the bundled SQLite and the HTML sanitizer, JSON parser and crypto libraries to versions with published security fixes.
+
 ## [0.9.3](https://github.com/celestiaorg/recur/releases/tag/v0.9.3) - 2026-12-14
 
 ### Added

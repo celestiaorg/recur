@@ -390,4 +390,15 @@ fn a_sandbox_is_a_place_to_run_on(cx: &mut TestAppContext) {
         ("p1", "small", "storefront")
     );
     assert!(log[0].start.id.is_empty(), "the Manager names it");
+    let seed = s.state.read_with(s.cx, |st, _| {
+        st.workspace_seeds
+            .get("storefront.toasty-bagel_k7mq2xf9")
+            .cloned()
+    });
+    let seed = seed.expect("the dock shows the pick while the box starts");
+    assert_eq!(
+        (&*seed.mode, &seed.model, &*seed.text),
+        (&*log[0].start.mode, &log[0].start.model, ""),
+        "an empty text keeps the dock from sending the opening twice"
+    );
 }

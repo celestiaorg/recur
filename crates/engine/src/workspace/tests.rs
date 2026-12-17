@@ -1794,6 +1794,23 @@ async fn a_first_message_is_kept_before_anything_and_sent_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_chat_has_the_chosen_model_before_its_worktree() {
+    let t = TestEngine::new(Some(crate::turn::test_support::Capture::empty()));
+    let repo = init_repo();
+    let proj = add_project(&t.store, &repo.path);
+    let start = opening(&t, &proj, "");
+    t.engine.begin_with_opening(&start).await.unwrap();
+    let chosen = |t: &TestEngine| t.engine.workspace_chat_selection(&start.id, "PA").0;
+    assert_eq!(chosen(&t), "sonnet");
+    wait_for(Duration::from_secs(20), "opened", || {
+        t.store.unsent_openings().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(chosen(&t), "sonnet");
+    t.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_first_message_outlives_the_process_that_was_to_send_it() {
     let told = crate::turn::test_support::Capture::empty();
     let t = TestEngine::new(Some(told.clone()));

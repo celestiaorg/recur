@@ -47,7 +47,7 @@ use recur_view_core::modes::{
     CatalogModel, ChatMode, is_mode_default_selection, resolved_default_for_mode,
 };
 use recur_view_core::{ObserveState as _, Topics};
-use recur_view_core::{ViewContext, call, place_id, toast};
+use recur_view_core::{ViewContext, WorkspaceSeed, call, place_id, toast};
 
 use crate::dialog::{cycle, window_keys};
 use crate::new_workspace::{
@@ -1067,8 +1067,8 @@ impl NewTaskModal {
                         project_id: repo.id.clone(),
                         base_branch: base,
                         mode: mode.key().into(),
-                        model,
-                        flags,
+                        model: model.clone(),
+                        flags: flags.clone(),
                         simplify: Some(simplify),
                         loop_id,
                         policy_id,
@@ -1099,6 +1099,16 @@ impl NewTaskModal {
                 });
                 let Some(id) = started else { return };
                 state.update(cx, |s, cx| {
+                    // The dock shows the pick until the sandbox can say it.
+                    let seed = WorkspaceSeed {
+                        id: id.clone(),
+                        mode: mode.key().into(),
+                        model,
+                        flags,
+                        simplify: Some(simplify),
+                        ..WorkspaceSeed::default()
+                    };
+                    s.set_workspace_seed(seed, cx);
                     s.close_new_task(cx);
                     if s.view == recur_view_core::ViewName::Welcome {
                         s.open_workspace(&id, false, cx);

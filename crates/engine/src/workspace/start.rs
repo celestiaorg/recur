@@ -45,6 +45,17 @@ impl Engine {
         };
         let kept = self.store.keep_opening(s);
         kept.map_err(|e| EngineError(e.to_string()))?;
+        // The dock reads it while the worktree is still being made.
+        self.ensure_pair_agent(&ws.id, PAIR_AGENT_CODE, &s.model);
+        self.remember_workspace_chat_selection(
+            &ws.id,
+            PAIR_AGENT_CODE,
+            &s.model,
+            Some(&s.flags),
+            &s.mode,
+            s.simplify,
+        )
+        .await;
         self.fault("start:kept").await;
         self.publish_loop_updated(&ws.id, ws.state.clone(), &ws.phase, ws.iteration);
         self.go_on_creating(&ws.id);
@@ -110,15 +121,6 @@ impl Engine {
             Ok(None) => return,
             Err(e) => return tracing::error!("opening of {id}: {e}"),
         };
-        self.remember_workspace_chat_selection(
-            id,
-            PAIR_AGENT_CODE,
-            &s.model,
-            Some(&s.flags),
-            &s.mode,
-            s.simplify,
-        )
-        .await;
         if s.text.trim().is_empty() && s.attachments.is_empty() {
             return self.opening_over(id);
         }

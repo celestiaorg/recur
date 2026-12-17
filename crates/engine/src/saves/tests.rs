@@ -700,7 +700,8 @@ async fn a_box_carries_its_cli_sessions_to_a_box_made_again() {
     let db = std::fs::canonicalize(tb.path()).unwrap();
     let pa = capture("sess", "reply").provider_with_sessions(&da.join("projects"));
     let a = Node::at("ma", "proj", None, da.clone(), Some(pa));
-    let pb = capture("sess", "reply").provider_with_sessions(&db.join("projects"));
+    let cb = capture("sess", "reply");
+    let pb = cb.provider_with_sessions(&db.join("projects"));
     let b = Node::at("mb", "elsewhere", Some(&a.repo), db.clone(), Some(pb));
     let ws = a.workspace("boxed").await;
     let id = ws.id.as_str();
@@ -725,8 +726,16 @@ async fn a_box_carries_its_cli_sessions_to_a_box_made_again() {
     assert_eq!(std::fs::read_to_string(db.join(&file)).unwrap(), "history");
     assert_eq!(std::fs::read_to_string(db.join(&side)).unwrap(), "side");
     let sess = b.store.session_for_loop_agent(id, "PA").unwrap();
-    assert_eq!(sess.provider_session_ref, handle, "it resumes");
+    assert_eq!(sess.provider_session_ref, handle);
     assert!(!AgentConfig::parse(&sess.config_json).fork_inject);
+    b.engine
+        .send_maestro_message_to(id, "PA", "loop on", &[], "")
+        .await;
+    let req = cb.specs.lock().last().cloned().unwrap();
+    assert_eq!(req.resume_session, handle, "a Loop turn resumes");
+    b.send(id, "and now?").await;
+    let req = cb.specs.lock().last().cloned().unwrap();
+    assert_eq!(req.resume_session, handle, "it resumes");
 }
 
 #[tokio::test]

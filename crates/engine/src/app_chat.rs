@@ -278,6 +278,9 @@ impl Engine {
             if !p.is_empty() && sess.provider != p {
                 let _ = self.store.update_session_provider(&sess.id, &p);
             }
+            if self.resume_goes_stale(&sess.provider_session_ref, &sess.provider, &p) {
+                cfg.fork_inject = true;
+            }
         }
         let _ = self
             .store
@@ -425,6 +428,10 @@ impl Engine {
         };
         let flags = flags.cloned().unwrap_or_else(|| set.ask_flags());
         self.remember_app_chat_selection(&code, &model, Some(&flags));
+        let resume = self
+            .app_session_by_code(&code)
+            .map(|s| s.provider_session_ref)
+            .unwrap_or_default();
         let notice = display.starts_with(DISPLAY_HIDDEN_SENTINEL);
         if !notice {
             self.stamp_app_chat_title(&code, if display.is_empty() { text } else { display });
@@ -446,6 +453,7 @@ impl Engine {
             prompt: text.to_owned(),
             display_text: display.to_owned(),
             images,
+            resume_session: resume,
             worktree: cwd,
             permission_mode: set.permission_mode().into(),
             include_partials: true,
@@ -477,6 +485,7 @@ impl Engine {
             }
         };
         req.mcp_url = url;
+        let injected = self.apply_chat_fork("", &code, &mut req, false);
         turn.arm(APP_CHAT_TIMEOUT);
         let finish = |e: &Engine| {
             e.unregister_chat_turn("", &code, &turn);
@@ -505,6 +514,7 @@ impl Engine {
             Err(e) => ((*e.partial).clone(), Some(e)),
         };
         let err_dyn = err.map(|e| e as &(dyn std::error::Error + 'static));
+        self.finish_chat_fork("", &code, injected, &res);
         let reply = self.finalize_chat_reply(ChatOutcome {
             workspace_id: "",
             code: &code,

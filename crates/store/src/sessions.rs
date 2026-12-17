@@ -622,6 +622,15 @@ impl Store {
         )
     }
 
+    /// Drops the provider session ref so the next turn starts a new session.
+    pub fn clear_session_ref(&self, id: &str) -> Result<()> {
+        self.exec_update(
+            "UPDATE session SET provider_session_ref = NULL, updated_at = ? WHERE id = ?",
+            params![now_ms(), id],
+            || format!("clear session ref {id:?}"),
+        )
+    }
+
     /// Records which provider last ran (or is selected for) the session.
     pub fn update_session_provider(&self, id: &str, provider: &str) -> Result<()> {
         if id.is_empty() || provider.trim().is_empty() {

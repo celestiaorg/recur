@@ -401,18 +401,25 @@ impl Engine {
         }));
     }
 
-    /// Records the agent's provider session id (no-op when empty).
+    /// Records the agent's provider session id (no-op when empty), on its
+    /// chat tab's session too, which chats resume from.
     pub fn set_agent_session(&self, workspace_id: &str, code: &str, session_id: &str) {
         if session_id.is_empty() {
             return;
         }
         self.store
             .update_agent(workspace_id, code, |a| a.session_id = session_id.to_owned());
+        if let Some(s) = self.chat_tab_session(workspace_id, code) {
+            let _ = self.store.update_session_ref(&s.id, session_id);
+        }
     }
 
     pub fn clear_agent_session(&self, workspace_id: &str, code: &str) {
         self.store
             .update_agent(workspace_id, code, |a| a.session_id.clear());
+        if let Some(s) = self.chat_tab_session(workspace_id, code) {
+            let _ = self.store.clear_session_ref(&s.id);
+        }
     }
 
     /// Appends one "see into an agent" step and publishes `agent.step`.

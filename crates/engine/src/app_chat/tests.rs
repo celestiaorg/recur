@@ -298,3 +298,52 @@ async fn send_app_message_omits_user_mcp() {
     assert_eq!(tools, APP_CHAT_TOOLS);
     te.close().await;
 }
+
+#[tokio::test]
+async fn a_follow_up_resumes_the_tabs_provider_session() {
+    let c = scripted("app-sess-1", "Created it.");
+    let te = TestEngine::new(Some(c.provider()));
+    te.engine
+        .send_app_message("", "make a workspace", "sonnet", None)
+        .await;
+    te.engine
+        .send_app_message("", "did that fail?", "sonnet", None)
+        .await;
+    let specs = c.with_role(AgentRole::Maestro);
+    assert_eq!(specs[0].resume_session, "");
+    assert_eq!(specs[1].resume_session, "app-sess-1");
+    te.engine
+        .send_app_message("AP2", "other tab", "sonnet", None)
+        .await;
+    let specs = c.with_role(AgentRole::Maestro);
+    assert_eq!(specs[2].resume_session, "", "a new tab starts fresh");
+    te.close().await;
+}
+
+#[tokio::test]
+async fn a_provider_switch_replays_the_transcript_like_workspace_chats() {
+    let c = scripted("app-sess-1", "Created it.");
+    let te = TestEngine::new(Some(c.provider()));
+    te.engine
+        .send_app_message("", "make a workspace", "sonnet", None)
+        .await;
+    let sess = te.engine.app_session_by_code("").unwrap();
+    te.store.update_session_provider(&sess.id, "codex").unwrap();
+    te.engine
+        .send_app_message("", "did that fail?", "sonnet", None)
+        .await;
+    let last = c.with_role(AgentRole::Maestro).pop().unwrap();
+    assert_eq!(last.resume_session, "");
+    assert!(last.prompt.contains("<transcript>") && last.prompt.contains("make a workspace"));
+    assert!(last.prompt.ends_with("did that fail?"));
+    let cfg = crate::session_config::AgentConfig::parse(
+        &te.engine.app_session_by_code("").unwrap().config_json,
+    );
+    assert!(!cfg.fork_inject, "the replay lands once");
+    te.engine
+        .send_app_message("", "and now?", "sonnet", None)
+        .await;
+    let last = c.with_role(AgentRole::Maestro).pop().unwrap();
+    assert_eq!(last.resume_session, "app-sess-1");
+    te.close().await;
+}

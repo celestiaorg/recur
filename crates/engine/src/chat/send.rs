@@ -470,8 +470,8 @@ impl Engine {
             self.mark_native_history_cutoff(workspace_id, code);
         }
         let mut resume = String::new();
-        if !isolate && let Some(a) = self.store.agent(workspace_id, code) {
-            resume = a.session_id;
+        if !isolate {
+            resume = self.chat_resume_handle(workspace_id, code);
         }
 
         let nested = !ws.parent_id.trim().is_empty();
@@ -592,11 +592,7 @@ impl Engine {
                 }
             }
             if !isolate {
-                resume = self
-                    .store
-                    .agent(workspace_id, code)
-                    .map(|a| a.session_id)
-                    .unwrap_or_default();
+                resume = self.chat_resume_handle(workspace_id, code);
                 req.resume_session = resume.clone();
                 req.refresh_standing =
                     self.refresh_standing(workspace_id, code, &mode, display_text, &resume);

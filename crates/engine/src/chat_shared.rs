@@ -422,14 +422,8 @@ impl Engine {
         patch.insert("name".into(), "Agent".into());
         let mut flags_json = String::new();
         if !model.is_empty() {
-            if let Some(a) = self.store.agent(workspace_id, &code)
-                && !a.session_id.is_empty()
-            {
-                let switched =
-                    !old_provider.is_empty() && !provider.is_empty() && old_provider != provider;
-                if switched || !self.resume_fits_provider(&a.session_id, &provider) {
-                    patch.insert("forkInject".into(), true.into());
-                }
+            if self.resume_goes_stale(&sess.provider_session_ref, &old_provider, &provider) {
+                patch.insert("forkInject".into(), true.into());
             }
             patch.insert("model".into(), model.into());
             flags_json = match flags {
@@ -457,6 +451,13 @@ impl Engine {
                 );
             }
         }
+    }
+
+    /// A dock switch from `old` to `new` that leaves `handle` unusable: the
+    /// next user send replays the transcript instead of resuming it.
+    pub(crate) fn resume_goes_stale(&self, handle: &str, old: &str, new: &str) -> bool {
+        let switched = !old.is_empty() && !new.is_empty() && old != new;
+        !handle.is_empty() && (switched || !self.resume_fits_provider(handle, new))
     }
 
     /// Whether a stored resume handle belongs to the provider: an empty handle

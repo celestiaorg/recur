@@ -209,9 +209,7 @@ async fn auto_resume_continues_an_interrupted_chat() {
     let fx = Fx::new(Some(c.provider()));
     let ws = fx.workspace("resume-chat").await;
     persist_working_chat(&fx, &ws.id, "PA");
-    fx.te
-        .store
-        .update_agent(&ws.id, "PA", |a| a.session_id = CURSOR_RESUME.into());
+    fx.eng().set_agent_session(&ws.id, "PA", CURSOR_RESUME);
     let f: Flags = [("effort".to_owned(), "high".to_owned())]
         .into_iter()
         .collect();
@@ -289,9 +287,7 @@ async fn auto_resume_drops_a_foreign_cursor_handle_on_claude() {
     let fx = Fx::new(Some(c.provider()));
     let ws = fx.workspace("resume-mismatch").await;
     persist_working_chat(&fx, &ws.id, "PA");
-    fx.te
-        .store
-        .update_agent(&ws.id, "PA", |a| a.session_id = CURSOR_RESUME.into());
+    fx.eng().set_agent_session(&ws.id, "PA", CURSOR_RESUME);
     fx.eng()
         .remember_workspace_chat_selection(&ws.id, "PA", "sonnet", None, "agent", None)
         .await;

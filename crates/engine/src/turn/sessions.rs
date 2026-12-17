@@ -206,6 +206,25 @@ impl Engine {
         })
     }
 
+    /// A chat tab's session: an Ask Recur tab without a workspace, else the
+    /// workspace tab's. Specialists have one per conductor tab, so none.
+    pub(crate) fn chat_tab_session(&self, workspace_id: &str, code: &str) -> Option<Session> {
+        if workspace_id.is_empty() {
+            self.app_session_by_code(code)
+        } else if is_specialist_chat_code(code) {
+            None
+        } else {
+            self.store.session_for_loop_agent(workspace_id, code)
+        }
+    }
+
+    /// The provider session a chat tab's next turn resumes ("" for none).
+    pub(crate) fn chat_resume_handle(&self, workspace_id: &str, code: &str) -> String {
+        self.chat_tab_session(workspace_id, code)
+            .map(|s| s.provider_session_ref)
+            .unwrap_or_default()
+    }
+
     /// The role, name and provider of a chat tab's durable session, the
     /// provider taken from the tab's own model (never the Settings default,
     /// which would clobber `session.provider`).

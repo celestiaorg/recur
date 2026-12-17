@@ -125,11 +125,7 @@ impl Engine {
             self.maybe_apply_provisional_chat_title(workspace_id, code, &name_from);
         }
 
-        let resume = self
-            .store
-            .agent(workspace_id, code)
-            .map(|a| a.session_id)
-            .unwrap_or_default();
+        let resume = self.chat_resume_handle(workspace_id, code);
         let set = self.settings();
         let mut persist_display = display_text.to_owned();
         let mut spec_display = display_text.to_owned();

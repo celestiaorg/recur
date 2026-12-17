@@ -706,6 +706,55 @@ async fn create_workspace_from_chat() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ask_recur_create_workspace_sends_attached_images() {
+    let c = scripted("spawned", "Done.");
+    let sx = Sx::new(Some(c.provider()));
+    let eng = sx.eng();
+    let shot = recur_domain::ChatAttachment {
+        id: "shot".into(),
+        name: "shot.png".into(),
+        mime: "image/png".into(),
+        data: "aGVsbG8=".into(),
+    };
+    crate::attachments::prepare_chat_attachments(
+        &eng.data_dir,
+        crate::app_chat::APP_CHAT_ATTACHMENTS_ID,
+        "",
+        &[shot],
+    )
+    .unwrap();
+    let req = CreateWorkspaceRequest {
+        title: "Brief replies".into(),
+        prompt: "Make replies briefer, see the screenshot.".into(),
+        project_id: sx.proj.clone(),
+        attachments: vec!["nope".into()],
+        ..CreateWorkspaceRequest::default()
+    };
+    let r = eng
+        .create_workspace_from_chat("", APP_AGENT_CODE, req.clone())
+        .await;
+    assert_eq!(r, "create_workspace: no attached image nope in this chat");
+    let req = CreateWorkspaceRequest {
+        attachments: vec!["shot".into()],
+        ..req
+    };
+    let r = eng
+        .create_workspace_from_chat("", APP_AGENT_CODE, req.clone())
+        .await;
+    assert!(r.starts_with("Created workspace "), "{r}");
+    sx.drain_schedules().await;
+    let ws = spawned(&sx, &req.title);
+    let spec = c
+        .with_role(AgentRole::Coder)
+        .into_iter()
+        .find(|s| s.worktree.to_string_lossy() == ws.worktree_path)
+        .expect("spawned turn");
+    assert_eq!(spec.prompt, format!("{}\n⟦attachment:shot⟧", req.prompt));
+    assert_eq!(spec.images.len(), 1);
+    sx.te.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn working_copy_creates_child_workspaces() {
     let c = scripted("spawned", "Done.");
     let sx = Sx::new(Some(c.provider()));

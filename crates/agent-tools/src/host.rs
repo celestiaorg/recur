@@ -148,6 +148,8 @@ pub struct CreateWorkspaceRequest {
     /// `None` = default: a child of the caller unless the caller is a
     /// scheduled run, mode is loop, or `base_branch` is set.
     pub standalone: Option<bool>,
+    /// Ids of images attached in the calling chat, sent with the first message.
+    pub attachments: Vec<String>,
 }
 
 /// An escalate payload: a scoped question, reasoned options, one-read context.

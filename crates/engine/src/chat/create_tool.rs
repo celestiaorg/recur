@@ -10,14 +10,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use recur_agent::attach::sanitize_attachment_id;
 use recur_agent::catalog::{ModelGroup, default_flags_from_dims};
 use recur_agent_tools::CreateWorkspaceRequest;
 use recur_domain::{
     CHAT_MODE_AGENT, CHAT_MODE_LOOP, CHILD_WORKSPACE_MODEL_AGENT, CHILD_WORKSPACE_MODEL_MODE,
-    ChildFanOut, Settings, Workspace, normalize_chat_mode, parse_model_ref,
+    ChatAttachment, ChildFanOut, Settings, Workspace, normalize_chat_mode, parse_model_ref,
 };
 
 use crate::Engine;
+use crate::app_chat::APP_CHAT_ATTACHMENTS_ID;
+use crate::attachments::user_images_by_ids;
 use crate::schedules::PromptLaunch;
 use crate::text::equal_fold;
 
@@ -144,6 +147,18 @@ impl Engine {
             );
         };
         let project_id = proj.id.clone();
+        let source = match caller_workspace_id {
+            "" => APP_CHAT_ATTACHMENTS_ID,
+            id => id,
+        };
+        let imgs = user_images_by_ids(&self.data_dir, source, &req.attachments);
+        if let Some(id) = req
+            .attachments
+            .iter()
+            .find(|id| !imgs.iter().any(|i| i.id == sanitize_attachment_id(id)))
+        {
+            return format!("create_workspace: no attached image {id} in this chat");
+        }
         let mode = match normalize_chat_mode(&req.mode) {
             "" => CHAT_MODE_AGENT,
             m => m,
@@ -154,6 +169,15 @@ impl Engine {
             prompt,
             mode: mode.to_owned(),
             base_branch: req.base_branch.trim().to_owned(),
+            attachments: imgs
+                .into_iter()
+                .map(|i| ChatAttachment {
+                    id: i.id,
+                    name: i.name,
+                    mime: i.mime,
+                    data: i.data,
+                })
+                .collect(),
             ..PromptLaunch::default()
         };
         let child = match caller

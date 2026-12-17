@@ -17,8 +17,8 @@ use parking_lot::Mutex;
 use recur_agent::Flags;
 use recur_domain::{
     CHAT_MODE_AGENT, CHAT_MODE_ASK, CHAT_MODE_LOOP, CHAT_MODE_PLAN, CHAT_MODE_REVIEW,
-    ScheduledPrompt, ScheduledPromptRun, WorkspaceState, next_scheduled_time, parse_model_ref,
-    run_active,
+    ChatAttachment, ScheduledPrompt, ScheduledPromptRun, WorkspaceState, next_scheduled_time,
+    parse_model_ref, run_active,
 };
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
@@ -45,6 +45,7 @@ pub struct PromptLaunch {
     pub schedule_id: String,
     pub flags: Flags,
     pub simplify: Option<bool>,
+    pub attachments: Vec<ChatAttachment>,
 }
 
 /// Called with the new id before any side effect; an error rolls it back.
@@ -500,6 +501,7 @@ impl Engine {
             schedule_id: p.id.clone(),
             flags: p.flags.clone(),
             simplify: p.simplify,
+            attachments: Vec::new(),
         };
         let run = Arc::new(Mutex::new(r));
         let (link_run, done_run) = (Arc::clone(&run), Arc::clone(&run));
@@ -593,7 +595,7 @@ impl Engine {
                             &l.prompt,
                             &l.model,
                             Some(&l.flags),
-                            &[],
+                            &l.attachments,
                             &l.mode,
                             "",
                         )

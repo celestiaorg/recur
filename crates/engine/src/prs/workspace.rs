@@ -15,6 +15,7 @@ use recur_domain::{
 use recur_forge::model::{commit_subjects, pr_description, single_line};
 
 use crate::Engine;
+use crate::chat::children::is_live_agent_status;
 use crate::chat_shared::display_goal;
 use crate::core::{EngineError, Result};
 use crate::loops::open_pr::{
@@ -613,6 +614,170 @@ impl Engine {
                 Err(EngineError(format!("update with {base}: {e}")))
             }
         }
+    }
+
+    /// The project's opt-in catch-up before a review-first workflow the human
+    /// started on tab `code`: a clean, idle worktree fetches and merges or
+    /// rebases its latest base. No push, no stash; a conflict is aborted.
+    /// Anything it skips or undoes leaves a note in the tab, and the review
+    /// then runs on the branch as is. False when a failed update could not be
+    /// undone, so the worktree is not fit to review.
+    pub(crate) async fn update_base_before_review(&self, workspace_id: &str, code: &str) -> bool {
+        let Some(ws) = self.store.workspace(workspace_id) else {
+            return true;
+        };
+        let Some(proj) = self
+            .store
+            .project(&ws.project_id)
+            .filter(|p| p.update_base_before_review && !p.repo_path.is_empty())
+        else {
+            return true;
+        };
+        if ws.is_main
+            || ws.is_pr_chat_host()
+            || ws.state == WorkspaceState::Merged
+            || ws.worktree_path.is_empty()
+        {
+            return true;
+        }
+        let (note, ready) = self
+            .update_base_before_review_note(&ws, &proj, code, LAND_TIMEOUT)
+            .await;
+        if !note.is_empty() {
+            self.emit_workspace_event_item(
+                workspace_id,
+                recur_domain::FeedItem {
+                    agent_code: "AR".into(),
+                    name: "You".into(),
+                    text: note,
+                    chat_code: code.to_owned(),
+                    ..Default::default()
+                },
+            );
+        }
+        ready
+    }
+
+    /// The tab's note (empty when already current) and whether the worktree is
+    /// fit to review. `limit` bounds the merge or rebase.
+    pub(super) async fn update_base_before_review_note(
+        &self,
+        ws: &Workspace,
+        proj: &Project,
+        code: &str,
+        limit: Duration,
+    ) -> (String, bool) {
+        let wt = ws.worktree_path.as_str();
+        let mgr = recur_git::Manager::new(&proj.repo_path, &self.worktree_root);
+        let base = workspace_base(ws, proj);
+        let name = html_escape(&mgr.short_branch_name(&base).await);
+        let skip = |why: &str, next: &str| {
+            let note = format!(
+                "Did not update with <code>{name}</code> first: {why}. Reviewing the branch as is.{next}"
+            );
+            (note, true)
+        };
+        let fetch = mgr.fetch_compare_ref_fresh(&base);
+        let Ok((base, true)) = tokio::time::timeout(recur_git::REMOTE_FETCH_TIMEOUT, fetch).await
+        else {
+            let next = match self.sandbox.get() {
+                Some(_) => " To include it, click Update with base, then review again.",
+                None => "",
+            };
+            return skip("could not fetch the latest base", next);
+        };
+        // A sandbox's copy of a base with no remote moves only when its
+        // Manager carries it in, which Update with base does.
+        if self.sandbox.get().is_some() && mgr.parse_remote_tracking(&base).await.is_none() {
+            return skip(
+                "a sandbox can't see whether a base with no remote has moved",
+                " To include its latest changes, click Update with base, then review again.",
+            );
+        }
+        match mgr.commits_behind(wt, &base).await {
+            Ok(0) => return (String::new(), true),
+            Ok(_) => {}
+            Err(_) => return skip("could not find the base", ""),
+        }
+        let busy = self
+            .store
+            .workspace(&ws.id)
+            .is_some_and(|w| land_locked_by_run(&w))
+            || self.has_open_sibling_walk(&ws.id, code)
+            || self
+                .store
+                .agents(&ws.id)
+                .iter()
+                .any(|a| a.code != code && is_live_agent_status(&a.status));
+        if busy {
+            return skip("another chat or workflow is working in this worktree", "");
+        }
+        if mgr.update_in_progress(wt).await {
+            return skip(
+                "a merge or rebase is unfinished",
+                " Resolve it with /update, then review again.",
+            );
+        }
+        if !mgr.is_clean(wt).await.unwrap_or(false) {
+            return skip(
+                "the worktree has uncommitted changes",
+                " To include it, commit, click Update with base, then review again.",
+            );
+        }
+        let method = effective_update_base_method(proj, &self.settings());
+        let open_forge_pr = self.store.pr_by_workspace(&ws.id).is_some_and(|pr| {
+            pr.state != "Merged" && pr.group != "merged" && self.pr_forge(&pr).is_some()
+        });
+        if method == UpdateBaseMethod::Rebase && open_forge_pr {
+            return skip(
+                "a rebase needs a force-push to its open pull request",
+                " To include it, click Update with base, which force-pushes, then review again.",
+            );
+        }
+        let pushed = format!("origin/{}", normalize_pr_branch(&ws.branch));
+        if method == UpdateBaseMethod::Rebase && mgr.commit_exists(&pushed).await {
+            return skip(
+                "the branch is already pushed, and a rebase needs a force-push",
+                " To include it, choose Merge in the Update with base menu, then review again.",
+            );
+        }
+        let update = mgr.begin_update_with_base(wt, &base, method.as_str());
+        let failed = match tokio::time::timeout(limit, update).await {
+            Ok(Ok(())) => None,
+            Ok(Err(_)) if !mgr.unmerged_paths(wt).await.is_empty() => Some((
+                "it conflicts with this branch, so the update was undone".to_owned(),
+                " Run /update to resolve the conflicts, then review again.",
+            )),
+            Ok(Err(e)) => Some((html_escape(e.to_string().trim()), "")),
+            Err(_) => {
+                // The cancelled git may take this long to exit.
+                tokio::time::sleep(recur_git::CANCEL_GRACE).await;
+                Some((
+                    "git took too long, so the update was undone".to_owned(),
+                    " To include it, click Update with base, then review again.",
+                ))
+            }
+        };
+        if let Some((why, next)) = failed {
+            if !mgr.undo_update(wt).await {
+                return (
+                    format!(
+                        "Updating with <code>{name}</code> failed and could not be undone, so the review did not start. Clean up the worktree with /update, then review again."
+                    ),
+                    false,
+                );
+            }
+            // A slow post-merge hook can time out after the update landed.
+            if mgr.commits_behind(wt, &base).await.unwrap_or(1) > 0 {
+                return skip(&why, next);
+            }
+        }
+        self.sync_workspace_diff(&ws.id, true).await;
+        let note = format!(
+            "Updated with latest <code>{name}</code> ({}) before review. Nothing was pushed.",
+            html_escape(method.label())
+        );
+        (note, true)
     }
 
     /// Pushes a clean update-with-base onto the open forge PR. Only a

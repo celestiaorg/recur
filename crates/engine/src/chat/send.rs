@@ -292,6 +292,22 @@ impl Engine {
             };
         }
         if !retry && mode == CHAT_MODE_LOOP {
+            if !self.loop_engaged(&ws, code) {
+                // An earlier send may still be engaging the workflow: wait, so
+                // this one reaches its conductor.
+                let open = self.store.agent(workspace_id, code).is_some();
+                slot.claim(ticket.seq).await;
+                if slot.stop_gen() != stop_gen {
+                    return CHAT_STOPPED_REPLY.into();
+                }
+                if open && self.store.agent(workspace_id, code).is_none() {
+                    return String::new();
+                }
+                let Some(now) = self.store.workspace(workspace_id) else {
+                    return self.chat_refused(workspace_id);
+                };
+                ws = now;
+            }
             return self
                 .send_loop_chat_message(ws, code, &text, attachments, display_text)
                 .await;

@@ -798,3 +798,238 @@ async fn ask_recur_starts_prompt_actions_and_workflows_in_their_own_chat() {
     release_slots(&t, slots);
     t.close().await;
 }
+
+/// The project's Update with base before review: a review-first engage brings
+/// a clean branch up to date, leaves a dirty one alone with a note, and a
+/// workflow that opens on planning never touches the branch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn review_first_engage_updates_with_base_when_opted_in() {
+    let runner = CaptureScript::new(|_| Vec::new());
+    let t = TestEngine::new(Some(runner.provider()));
+    t.install_fixture_pack();
+    let slots = take_slots(&t);
+    let repo = init_repo();
+    t.store
+        .add_project(recur_domain::Project {
+            id: "proj".into(),
+            name: "proj".into(),
+            repo_path: repo.path.clone(),
+            base_branch: "main".into(),
+            update_base_before_review: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut ids = Vec::new();
+    for name in ["clean", "dirty", "docs"] {
+        ids.push(
+            t.engine
+                .create_workspace("proj", name, "")
+                .await
+                .unwrap()
+                .id,
+        );
+    }
+    std::fs::write(std::path::Path::new(&repo.path).join("landed.txt"), "x\n").unwrap();
+    crate::testing::git(&repo.path, &["add", "landed.txt"]);
+    crate::testing::git(&repo.path, &["commit", "-m", "land on main"]);
+    let wt = |id: &str| std::path::PathBuf::from(t.store.workspace(id).unwrap().worktree_path);
+    std::fs::write(wt(&ids[1]).join("wip.txt"), "wip\n").unwrap();
+    let note = |id: &str| {
+        t.store
+            .feed(id)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|f| f.chat_code == "PA" && f.text.contains("<code>main</code>"))
+            .map(|f| f.text)
+            .unwrap_or_default()
+    };
+    for (id, lp) in [
+        (&ids[0], "test.loops.converge"),
+        (&ids[1], "test.loops.converge"),
+        (&ids[2], "test.loops.docs"),
+    ] {
+        t.engine
+            .remember_chat_loop_policy(id, "PA", lp, "test.policies.fail")
+            .await;
+        let reply = send(&t, id, "PA", "review and fix", "Review & fix").await;
+        assert!(reply.is_empty(), "{reply}");
+    }
+    assert!(wt(&ids[0]).join("landed.txt").exists());
+    assert!(
+        note(&ids[0]).starts_with("Updated with latest"),
+        "{}",
+        note(&ids[0])
+    );
+    assert!(!wt(&ids[1]).join("landed.txt").exists());
+    assert!(wt(&ids[1]).join("wip.txt").exists());
+    assert!(
+        note(&ids[1]).contains("uncommitted changes"),
+        "{}",
+        note(&ids[1])
+    );
+    assert!(!wt(&ids[2]).join("landed.txt").exists());
+    assert!(note(&ids[2]).is_empty(), "{}", note(&ids[2]));
+    release_slots(&t, slots);
+    t.close().await;
+}
+
+/// While the base update runs, Stop or closing the tab keeps the workflow from
+/// starting, and a follow-up waits for the engage instead of repeating it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_close_and_follow_ups_during_the_update_before_review() {
+    for act in ["stop", "close", "follow-up"] {
+        let runner = CaptureScript::new(|_| maestro_fixture("catch-up", "OK."));
+        let t = TestEngine::new(Some(runner.provider()));
+        t.install_fixture_pack();
+        let slots = take_slots(&t);
+        let repo = init_repo();
+        t.store
+            .add_project(recur_domain::Project {
+                id: "proj".into(),
+                name: "proj".into(),
+                repo_path: repo.path.clone(),
+                base_branch: "main".into(),
+                update_base_before_review: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let ws = t.engine.create_workspace("proj", "w", "").await.unwrap().id;
+        t.engine.ensure_pair_agent(&ws, "PA2", "");
+        t.engine
+            .remember_chat_loop_policy(&ws, "PA", "test.loops.converge", "test.policies.fail")
+            .await;
+        let root = std::path::PathBuf::from(&repo.path);
+        std::fs::write(root.join("landed.txt"), "x\n").unwrap();
+        crate::testing::git(&repo.path, &["add", "landed.txt"]);
+        crate::testing::git(&repo.path, &["commit", "-m", "land on main"]);
+        let (hung, go) = (root.join(".git/hung"), root.join(".git/go"));
+        std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        recur_exec::write_executable(
+            root.join(".git/hooks/post-merge"),
+            format!(
+                "#!/bin/sh\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\n",
+                hung.display(),
+                go.display()
+            ),
+            0o755,
+        )
+        .unwrap();
+        let spawn = |text: &'static str| {
+            let (e, ws) = (Arc::clone(&t.engine), ws.clone());
+            tokio::spawn(async move {
+                e.send_workspace_message(&ws, "PA", text, "", None, &[], "loop", "")
+                    .await
+            })
+        };
+        let first = spawn("review and fix");
+        wait_for(Duration::from_secs(10), "the update", || hung.exists()).await;
+        let mut second = None;
+        match act {
+            "stop" => assert!(t.engine.cancel_chat(&ws, "PA").await),
+            "close" => {
+                t.engine.close_workspace_chat(&ws, "PA").await;
+            }
+            _ => {
+                second = Some(spawn("also check the docs"));
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        }
+        std::fs::write(&go, "").unwrap();
+        let reply = first.await.unwrap();
+        let started = t.store.workspace(&ws).unwrap().has_run();
+        match second {
+            None => {
+                assert!(!started, "{act}: the workflow started");
+                assert!(!t.engine.chat_loop_started(&ws, "PA"), "{act}");
+                assert_eq!(reply.is_empty(), act == "close", "{act}: {reply}");
+            }
+            Some(second) => {
+                assert!(started && reply.is_empty(), "{reply}");
+                let reply = second.await.unwrap();
+                assert!(!reply.contains("couldn't engage"), "{reply}");
+                assert_eq!(t.engine.chat_loop_goal(&ws, "PA").0, "review and fix");
+                assert!(
+                    runner
+                        .with_role(AgentRole::Maestro)
+                        .iter()
+                        .any(|s| s.prompt.contains("also check the docs")),
+                    "the follow-up reached the conductor"
+                );
+            }
+        }
+        release_slots(&t, slots);
+        t.close().await;
+    }
+}
+
+/// A second tab that starts its workflow while the first still updates with
+/// base waits for it, then both start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_tabs_engage_during_the_update_before_review() {
+    for second_loop in ["test.loops.converge", "test.loops.docs"] {
+        let runner = CaptureScript::new(|_| maestro_fixture("two-tabs", "OK."));
+        let t = TestEngine::new(Some(runner.provider()));
+        t.install_fixture_pack();
+        let slots = take_slots(&t);
+        let repo = init_repo();
+        t.store
+            .add_project(recur_domain::Project {
+                id: "proj".into(),
+                name: "proj".into(),
+                repo_path: repo.path.clone(),
+                base_branch: "main".into(),
+                update_base_before_review: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let ws = t.engine.create_workspace("proj", "w", "").await.unwrap().id;
+        for (code, lp) in [("PA", "test.loops.converge"), ("PA2", second_loop)] {
+            t.engine.ensure_pair_agent(&ws, code, "");
+            t.engine
+                .remember_chat_loop_policy(&ws, code, lp, "test.policies.fail")
+                .await;
+        }
+        let root = std::path::PathBuf::from(&repo.path);
+        std::fs::write(root.join("landed.txt"), "x\n").unwrap();
+        crate::testing::git(&repo.path, &["add", "landed.txt"]);
+        crate::testing::git(&repo.path, &["commit", "-m", "land on main"]);
+        let (hung, go) = (root.join(".git/hung"), root.join(".git/go"));
+        std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        recur_exec::write_executable(
+            root.join(".git/hooks/post-merge"),
+            format!(
+                "#!/bin/sh\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\n",
+                hung.display(),
+                go.display()
+            ),
+            0o755,
+        )
+        .unwrap();
+        let spawn = |code: &'static str, text: &'static str| {
+            let (e, ws) = (Arc::clone(&t.engine), ws.clone());
+            tokio::spawn(async move {
+                e.send_workspace_message(&ws, code, text, "", None, &[], "loop", "")
+                    .await
+            })
+        };
+        let first = spawn("PA", "review and fix");
+        wait_for(Duration::from_secs(10), "the update", || hung.exists()).await;
+        let mut second = spawn("PA2", "the second goal");
+        let early = tokio::time::timeout(Duration::from_millis(300), &mut second).await;
+        assert!(early.is_err(), "{second_loop}: the second tab waited");
+        assert!(!t.store.workspace(&ws).unwrap().has_run(), "{second_loop}");
+        std::fs::write(&go, "").unwrap();
+        for (code, reply) in [("PA", first.await), ("PA2", second.await)] {
+            let reply = reply.unwrap();
+            assert!(reply.is_empty(), "{second_loop} {code}: {reply}");
+            assert!(
+                t.engine.chat_loop_started(&ws, code),
+                "{second_loop} {code}"
+            );
+        }
+        assert_eq!(t.engine.chat_loop_goal(&ws, "PA").0, "review and fix");
+        assert_eq!(t.engine.chat_loop_goal(&ws, "PA2").0, "the second goal");
+        release_slots(&t, slots);
+        t.close().await;
+    }
+}

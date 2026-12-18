@@ -863,6 +863,21 @@ impl Manager {
         self.abort_update_with_base(worktree, "merge").await
     }
 
+    /// Undoes a failed or interrupted update in a worktree that was clean
+    /// before it. False when the worktree is still not clean.
+    pub async fn undo_update(&self, worktree: &str) -> bool {
+        let _ = if self.update_in_progress(worktree).await {
+            self.abort_in_progress_update(worktree).await
+        } else {
+            // A merge killed in its commit hook has staged changes but no
+            // MERGE_HEAD, which `merge --abort` refuses.
+            self.run_in(worktree, ["reset", "--merge"])
+                .await
+                .map(|_| ())
+        };
+        !self.update_in_progress(worktree).await && self.is_clean(worktree).await.unwrap_or(false)
+    }
+
     /// Aborts an in-progress merge or rebase in the worktree.
     pub async fn abort_update_with_base(&self, worktree: &str, method: &str) -> Result<()> {
         let verb = if method == "rebase" {
@@ -891,7 +906,7 @@ impl Manager {
     }
 
     /// Whether the worktree has no staged or unstaged changes.
-    pub(crate) async fn is_clean(&self, worktree: &str) -> Result<bool> {
+    pub async fn is_clean(&self, worktree: &str) -> Result<bool> {
         let out = self
             .run_in(worktree, ["status", "--porcelain"])
             .await

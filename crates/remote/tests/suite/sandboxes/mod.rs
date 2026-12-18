@@ -1129,6 +1129,7 @@ fn a_sandbox_opens_its_own_pull_request() {
     store
         .update_project_run_config(recur_domain::Project {
             pr_on_github: true,
+            update_base_before_review: true,
             ..p
         })
         .unwrap();
@@ -1137,7 +1138,11 @@ fn a_sandbox_opens_its_own_pull_request() {
     w.did("do the work");
     w.cloud.with(|n| {
         let all = n.store().projects().unwrap_or_default();
-        assert!(all.iter().all(|p| p.pr_on_github), "carried in: {all:?}");
+        assert!(
+            all.iter()
+                .all(|p| p.pr_on_github && p.update_base_before_review),
+            "carried in: {all:?}"
+        );
         let tree = std::path::PathBuf::from(n.row(&id).unwrap().worktree_path);
         std::fs::write(tree.join("feature.txt"), "made in the box\n").unwrap();
         git(&tree, &["add", "-A"]);

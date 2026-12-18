@@ -893,6 +893,7 @@ fn carry_project(from: &Project, to: &mut Project) {
     to.pr_on_github = from.pr_on_github;
     to.merge_method = from.merge_method.clone();
     to.update_base_method = from.update_base_method.clone();
+    to.update_base_before_review = from.update_base_before_review;
     to.squash_commit_message = from.squash_commit_message.clone();
     to.merge_commit_message = from.merge_commit_message.clone();
 }

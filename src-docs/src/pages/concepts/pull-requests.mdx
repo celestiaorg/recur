@@ -45,6 +45,8 @@ In a workspace, the PR's actions are where you work:
 
 On the page of a PR without a workspace, the titlebar has all of them: **Create workspace**, **Open in GitHub**, the draft state, merge, update with base, and the review actions.
 
+**Update with base before review**, a switch in a project's settings under **Pull requests** (off by default), brings the branch up to date when you start Review & fix, Review & fix to a PR or Security review & fix. Recur fetches the base and, if the branch is behind, merges or rebases by the project's Update with base method. It does this once when the workflow starts, not on each review round, and it never pushes, commits your changes or stashes. When the base can't be fetched, the worktree has uncommitted changes, an unfinished merge or rebase, or another chat or workflow at work, or a rebase would need a force-push because the branch is already pushed, the review runs on the branch as is and its chat says why. The same goes when the base conflicts with the branch or git takes too long: Recur undoes the attempt first, and if it can't, the review doesn't start. A [sandbox](/concepts/sandboxes) can't check a base that has no remote, or one on a remote it can't reach, so there the chat asks you to click **Update with base** first.
+
 In a workspace chat, `/fix-checks` investigates failing checks, `/address-review` fixes or answers unresolved review comments, and `/update` brings the branch up to date with its base. `/open-pr` and `/open-draft-pr` open a PR with an agent-written title and summary.
 
 ## Automatic fixes

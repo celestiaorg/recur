@@ -874,6 +874,7 @@ impl ProjectView {
             "teardownCmd": f.teardown_cmd, "appURL": f.app_url, "env": f.env,
             "copyFiles": f.copy_files, "prOnGithub": f.pr_on_github,
             "deleteBranchOnRemove": f.delete_branch_on_remove,
+            "updateBaseBeforeReview": f.update_base_before_review,
             "conventionalCommits": f.conventional_commits,
             "linearProjects": f.linear_projects, "mergeMethod": f.merge_method.as_str(),
             "updateBaseMethod": f.update_base_method.as_str(),

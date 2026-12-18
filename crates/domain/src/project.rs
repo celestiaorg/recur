@@ -104,6 +104,11 @@ pub struct Project {
     /// worktree. Remote branches are never deleted. Machine-local.
     #[serde(skip_serializing_if = "is_false")]
     pub delete_branch_on_remove: bool,
+    /// Before a review-first workflow the human starts (Review & fix), merge or
+    /// rebase the latest base into a clean, idle worktree. Never pushes or
+    /// stashes. Machine-local.
+    #[serde(skip_serializing_if = "is_false")]
+    pub update_base_before_review: bool,
     /// Comma-separated Linear project names or team keys whose assigned
     /// issues belong to this project. Machine-local.
     #[serde(skip_serializing_if = "String::is_empty")]

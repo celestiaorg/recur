@@ -3,6 +3,8 @@
 //! the phase work; the planner carries the rename nudge); later messages talk
 //! to the conductor.
 
+use std::sync::Arc;
+
 use recur_agent::UserImage;
 use recur_agent::attach::strip_markers;
 use recur_domain::{AgentRole, CHAT_MODE_LOOP, ChatAttachment, Workspace, WorkspaceState};
@@ -13,11 +15,18 @@ use crate::codes::{MAESTRO_AGENT_CODE, is_pair_chat_code, loop_owner_code};
 use crate::composer::ExpandOpts;
 use crate::loop_registry::LOOP_MAP_SEP;
 use crate::session_config::AgentConfig;
+use crate::turn::finalize::CHAT_STOPPED_REPLY;
 use crate::turn::mirror::SessionMirror;
 use crate::view::composer::expand_quotes;
 use crate::view::prompts::{parse_committed_prompt_line, prompt_takes_args};
 
 impl Engine {
+    /// Whether tab `code` already has its workflow, so a Loop-mode send goes
+    /// to the conductor.
+    pub(crate) fn loop_engaged(&self, ws: &Workspace, code: &str) -> bool {
+        self.chat_loop_started(&ws.id, code) || (ws.has_run() && loop_owner_code(ws) == code)
+    }
+
     /// One Loop-mode send on tab `code`: engages this tab's walk on the first
     /// message, else a conductor turn.
     pub async fn send_loop_chat_message(
@@ -35,7 +44,7 @@ impl Engine {
         if policy_id.is_empty() {
             policy_id = ws.policy_id.trim().to_owned();
         }
-        if self.chat_loop_started(&ws.id, code) || (ws.has_run() && loop_owner_code(&ws) == code) {
+        if self.loop_engaged(&ws, code) {
             return self
                 .send_maestro_message_to(&ws.id, code, text, attachments, display_text)
                 .await;
@@ -130,22 +139,47 @@ impl Engine {
             self.remember_chat_simplify(&ws.id, MAESTRO_AGENT_CODE, on);
             self.ensure_pair_agent(&ws.id, code, "");
             self.maybe_apply_provisional_workspace_title(&ws, &name_from);
-            self.maybe_apply_provisional_chat_title(&ws.id, code, &name_from);
+        }
+        self.stamp_chat_loop(
+            &ws.id,
+            code,
+            &loop_id,
+            &policy_id,
+            &goal,
+            display_text,
+            false,
+        );
+        self.stamp_loop_goal_images(&ws.id, code, &imgs);
+        self.maybe_apply_provisional_chat_title(&ws.id, code, &name_from);
+        self.record_loop_engage_user(&ws.id, code, &text, display_text, &imgs);
+        // The start locks this tab itself.
+        life.unlock();
+        let slot = self.chat_tab_slot(&ws.id, code);
+        let stop_gen = slot.stop_gen();
+        let halted = || {
+            if slot.stop_gen() != stop_gen {
+                return Some(CHAT_STOPPED_REPLY.to_owned());
+            }
+            self.store.agent(&ws.id, code).is_none().then(String::new)
+        };
+        let engage = Arc::clone(self.engage_locks.lock().entry(ws.id.clone()).or_default());
+        let _engaging = engage.lock().await;
+        if let Some(reply) = halted() {
+            return reply;
+        }
+        let ready = self
+            .catch_up_before_review(&ws.id, code, &loop_id, &policy_id)
+            .await;
+        if let Some(reply) = halted() {
+            return reply;
+        }
+        if !ready {
+            return String::new();
+        }
+        // Read again: a sibling tab may have engaged while this one waited.
+        if !self.store.workspace(&ws.id).is_some_and(|w| w.has_run()) {
             self.store
                 .update_workspace(&ws.id, |w| w.loop_chat_code = code.to_owned());
-            self.stamp_chat_loop(
-                &ws.id,
-                code,
-                &loop_id,
-                &policy_id,
-                &goal,
-                display_text,
-                false,
-            );
-            self.stamp_loop_goal_images(&ws.id, code, &imgs);
-            self.record_loop_engage_user(&ws.id, code, &text, display_text, &imgs);
-            // dispatch locks this tab itself.
-            life.unlock();
             if let Err(e) = self
                 .start_run_on_workspace_with(&ws.id, &goal, &loop_id, &policy_id)
                 .await
@@ -161,22 +195,42 @@ impl Engine {
         }
         // Another chat already engaged this worktree: this tab still gets its
         // own walk from its [[loop]] entry, never a sibling's checkpoint.
-        self.stamp_chat_loop(
-            &ws.id,
-            code,
-            &loop_id,
-            &policy_id,
-            &goal,
-            display_text,
-            true,
-        );
-        self.stamp_loop_goal_images(&ws.id, code, &imgs);
-        self.maybe_apply_provisional_chat_title(&ws.id, code, &name_from);
-        self.record_loop_engage_user(&ws.id, code, &text, display_text, &imgs);
+        let (mut life, held) = self.lock_chat_life(&ws.id, code).await;
+        if !held || self.store.agent(&ws.id, code).is_none() {
+            return String::new();
+        }
+        self.stamp_chat_loop(&ws.id, code, "", "", "", "", true);
         life.unlock();
         self.start_chat_loop_walk(&ws.id, code, &loop_id, &policy_id, &goal)
             .await;
         String::new()
+    }
+
+    /// The project's Update with base before review, when this engage's
+    /// workflow opens on a review (`start = "review"` on its entry phase).
+    /// False when a failed update is still in the worktree.
+    async fn catch_up_before_review(
+        &self,
+        workspace_id: &str,
+        code: &str,
+        loop_id: &str,
+        policy_id: &str,
+    ) -> bool {
+        let on = self
+            .store
+            .workspace(workspace_id)
+            .and_then(|w| self.store.project(&w.project_id))
+            .is_some_and(|p| p.update_base_before_review);
+        let review_first = on
+            && self
+                .resolve_guard(loop_id, policy_id, &self.store.policy().autonomy)
+                .is_ok_and(|g| {
+                    let lp = g.loop_def;
+                    lp.phases
+                        .iter()
+                        .any(|ph| ph.id == lp.entry && ph.start == "review")
+                });
+        !review_first || self.update_base_before_review(workspace_id, code).await
     }
 
     /// Stores this tab's `[[loop]]` + `[[policy]]` before engage.

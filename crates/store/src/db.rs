@@ -538,6 +538,8 @@ struct ProjectExtra {
     #[serde(deserialize_with = "nullable")]
     delete_branch_on_remove: bool,
     #[serde(deserialize_with = "nullable")]
+    update_base_before_review: bool,
+    #[serde(deserialize_with = "nullable")]
     linear_projects: String,
     #[serde(deserialize_with = "nullable")]
     merge_method: MergeMethod,
@@ -614,6 +616,7 @@ fn load_projects(c: &Connection) -> Result<Vec<Project>> {
         p.hidden = e.hidden;
         p.pr_on_github = e.pr_on_github;
         p.delete_branch_on_remove = e.delete_branch_on_remove;
+        p.update_base_before_review = e.update_base_before_review;
         p.linear_projects = e.linear_projects;
         p.merge_method = e.merge_method;
         p.update_base_method = e.update_base_method;
@@ -965,6 +968,7 @@ pub(crate) fn upsert_project_tx(c: &Connection, p: &Project, sort: usize) -> Res
         hidden: p.hidden,
         pr_on_github: p.pr_on_github,
         delete_branch_on_remove: p.delete_branch_on_remove,
+        update_base_before_review: p.update_base_before_review,
         linear_projects: p.linear_projects.clone(),
         merge_method: p.merge_method.clone(),
         update_base_method: p.update_base_method.clone(),

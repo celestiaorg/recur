@@ -266,6 +266,9 @@ pub struct Engine {
     pub(crate) chat_child_watchers: Mutex<HashSet<String>>,
     /// Serializes merge_child per parent workspace (held across git).
     pub(crate) merge_child_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Serializes starting a tab's workflow per workspace (held across the
+    /// update with base before review).
+    pub(crate) engage_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) procs: Mutex<crate::chat::procs::Procs>,
     /// Chat turn keys AutoResume relaunched whose resumed turn is not done.
     pub(crate) resuming_chats: Mutex<HashSet<String>>,
@@ -396,6 +399,7 @@ impl Engine {
                 child_waves: Mutex::new(HashMap::new()),
                 chat_child_watchers: Mutex::new(HashSet::new()),
                 merge_child_locks: Mutex::new(HashMap::new()),
+                engage_locks: Mutex::new(HashMap::new()),
                 procs: Mutex::default(),
                 resuming_chats: Mutex::new(HashSet::new()),
                 answered: Mutex::default(),

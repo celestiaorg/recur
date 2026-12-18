@@ -9,6 +9,7 @@ fn demoted(src: &str) -> String {
         src,
         ParseOptions {
             demote_images: true,
+            ..Default::default()
         },
     )
 }
@@ -214,4 +215,29 @@ fn task_checkboxes_sit_inside_loose_items_paragraphs() {
         tight.contains("<li><input type=\"checkbox\" checked=\"\" disabled=\"\"> c</li>"),
         "{tight}"
     );
+}
+
+#[test]
+fn sourcepos_survives_sanitizing_on_fences_and_cells() {
+    let src = "intro\n\n```rust\nlet x = 1;\n```\n\n| a | b |\n|---|---|\n| c | d |\n";
+    let opts = ParseOptions {
+        sourcepos: true,
+        ..Default::default()
+    };
+    let html = render_markdown(src, opts);
+    assert!(html.contains("<p data-sourcepos=\"1:1-1:5\">"), "{html}");
+    assert!(html.contains("<pre data-sourcepos=\"4:1-5:3\">"), "{html}");
+    assert!(html.contains("<td data-sourcepos=\"9:2-9:4\">"), "{html}");
+    assert!(!render(src).contains("data-sourcepos"));
+}
+
+#[test]
+fn sourcepos_keeps_code_ref_fences_where_the_file_has_them() {
+    let opts = ParseOptions {
+        sourcepos: true,
+        ..Default::default()
+    };
+    let html = render_markdown("intro\n\n```1:2:src/a.ts\nx\n```\n", opts);
+    assert!(html.contains("data-sourcepos=\"4:1-5:3\""), "{html}");
+    assert!(html.contains("mdref-file"), "{html}");
 }

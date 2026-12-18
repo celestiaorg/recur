@@ -941,6 +941,10 @@ impl Observatory {
         if path.is_empty() || is_scratch_path(&path) {
             return;
         }
+        let preview = (!use_split && self.show_preview())
+            .then_some(self.file_preview.as_ref())
+            .flatten()
+            .and_then(|(_, fp)| fp.read(cx).selected_source(cx));
         let focused = if self.show_diff() {
             self.merge_editor.as_ref().map(|(_, e)| e.clone())
         } else if use_split {
@@ -949,30 +953,24 @@ impl Observatory {
             self.main_editor.clone()
         };
         let sel = focused.and_then(|e| e.read(cx).mention_selection());
+        let (lines, cols) = match (preview, sel) {
+            (Some(p), _) => (Some((p.start_line, p.end_line)), p.cols),
+            (None, Some(s)) => (Some((s.start_line, s.end_line)), s.cols),
+            (None, None) => (None, None),
+        };
+        let (start_line, end_line) = lines.unwrap_or((0, 0));
+        let (start_col, end_col) = cols.unwrap_or((0, 0));
         let focus = self.focus_agent_panel(window, cx);
         cx.spawn(async move |this, cx| {
             focus.await;
             let _ = this.update(cx, |_, cx| {
-                let ev = match sel {
-                    Some(s) => {
-                        let (sc, ec) = s.cols.unwrap_or((0, 0));
-                        crate::obs::ObservatoryEvent::AddEditorMention {
-                            path,
-                            start_line: s.start_line,
-                            end_line: s.end_line,
-                            start_col: sc,
-                            end_col: ec,
-                        }
-                    }
-                    None => crate::obs::ObservatoryEvent::AddEditorMention {
-                        path,
-                        start_line: 0,
-                        end_line: 0,
-                        start_col: 0,
-                        end_col: 0,
-                    },
-                };
-                cx.emit(ev);
+                cx.emit(crate::obs::ObservatoryEvent::AddEditorMention {
+                    path,
+                    start_line,
+                    end_line,
+                    start_col,
+                    end_col,
+                });
             });
         })
         .detach();

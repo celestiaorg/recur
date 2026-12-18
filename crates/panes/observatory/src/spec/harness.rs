@@ -288,6 +288,10 @@ impl H<'_> {
 
     pub fn dblclick(&mut self, sel: &str) {
         let p = self.center(sel);
+        self.dblclick_at(p);
+    }
+
+    pub fn dblclick_at(&mut self, p: gpui::Point<Pixels>) {
         self.cx.simulate_mouse_move(p, None, Modifiers::none());
         self.cx.simulate_event(gpui::MouseDownEvent {
             position: p,

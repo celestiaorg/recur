@@ -173,10 +173,9 @@ fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
 }
 
 pub(crate) fn cache_key(src: &str, opts: ParseOptions) -> String {
-    if opts.demote_images {
-        format!("\u{1e}demoteimg\n{src}")
-    } else {
-        src.to_string()
+    match (opts.demote_images, opts.sourcepos) {
+        (false, false) => src.to_string(),
+        (d, s) => format!("\u{1e}demoteimg={d},sourcepos={s}\n{src}"),
     }
 }
 
@@ -635,6 +634,7 @@ mod tests {
             src,
             ParseOptions {
                 demote_images: true,
+                ..Default::default()
             },
         );
         assert!(live.contains("<img"));

@@ -1012,3 +1012,46 @@ async fn cmd_f_in_the_split_editor_stays_out_of_the_preview_find(cx: &mut TestAp
     assert!(editor_find);
     assert!(!preview_find);
 }
+
+/// ⌘L with text selected in the markdown preview mentions the file where that text sits in
+/// the source, as the same selection in the editor would.
+#[gpui::test]
+async fn cmd_l_in_the_markdown_preview_mentions_the_selected_source(cx: &mut TestAppContext) {
+    let f = files(&[(
+        "README.md",
+        "# Hello\n\nintro\n\n```rust\nrustup\n```\n\n- Run tests\n- Read docs\n",
+    )]);
+    let mut h = mount(cx, go_files(&f, Overrides::default()), |_| {}, |_| {});
+    h.click("obs-node:file:README.md");
+    h.wait(50);
+    if h.read(|o, _| o.view_mode) != EditorViewMode::Preview {
+        h.click("view-mode:Preview");
+    }
+    h.wait(50);
+    let mention = |h: &mut H| {
+        h.keys("secondary-l");
+        h.wait(50);
+        let ev = h.events.borrow_mut().drain(..).find_map(|e| match e {
+            crate::obs::ObservatoryEvent::AddEditorMention {
+                path,
+                start_line,
+                end_line,
+                start_col,
+                end_col,
+            } => Some((path, start_line, end_line, start_col, end_col)),
+            _ => None,
+        });
+        ev.expect("mention")
+    };
+    h.dblclick("md-pre-content");
+    assert_eq!(mention(&mut h), ("README.md".into(), 6, 6, 0, 0));
+    let read = h.update(|o, window, cx| {
+        let (_, fp) = o.file_preview.as_ref()?;
+        fp.read(cx).test_text_bounds("Read", window, cx)
+    });
+    h.dblclick_at(read.expect("list item").center());
+    assert_eq!(mention(&mut h), ("README.md".into(), 10, 10, 3, 6));
+    h.click("md-pre-content");
+    h.keys("secondary-a");
+    assert_eq!(mention(&mut h), ("README.md".into(), 1, 10, 3, 11));
+}

@@ -19,6 +19,8 @@ pub const GH_IMAGE_PATH: &str = "/gh-image";
 pub struct ParseOptions {
     /// WebFetch cards: turn images into links/alt instead of live `<img>`.
     pub demote_images: bool,
+    /// Block elements carry `data-sourcepos` (file previews map selections to source lines).
+    pub sourcepos: bool,
 }
 
 fn re(cell: &'static OnceLock<Re>, src: &str, flags: &str) -> &'static Re {
@@ -190,14 +192,25 @@ fn demoted_image(nl: &NodeLink, alt: &str, in_link: bool) -> NodeValue {
 
 /// Recur's rendering on comrak's tree: emoji shortcodes outside code, fences, raw HTML and
 /// images first, then links, which stay clickable only as short http(s) links.
-fn transform<'a>(arena: &'a Arena<'a>, root: Node<'a>, demote: bool) {
+fn transform<'a>(arena: &'a Arena<'a>, root: Node<'a>, opts: ParseOptions) {
     let mut links = Vec::new();
     for node in root.descendants().collect::<Vec<_>>() {
         let value = node.data().value.clone();
         match value {
             NodeValue::CodeBlock(cb) => {
                 let text = cb.literal.strip_suffix('\n').unwrap_or(&cb.literal);
-                replace(arena, node, NodeValue::Raw(render_code(text, &cb.info)));
+                let mut html = render_code(text, &cb.info);
+                if opts.sourcepos {
+                    // A fenced block's text starts on the line after its opening fence.
+                    let mut sp = node.data().sourcepos;
+                    if cb.fenced && sp.end.line > sp.start.line {
+                        sp.start.line += 1;
+                        sp.start.column = 1;
+                    }
+                    let pos = format!(" data-sourcepos=\"{sp}\">");
+                    html = html.replacen('>', &pos, 1);
+                }
+                replace(arena, node, NodeValue::Raw(html));
             }
             NodeValue::Text(text) if text.contains(':') => {
                 node.data_mut().value =
@@ -205,10 +218,13 @@ fn transform<'a>(arena: &'a Arena<'a>, root: Node<'a>, demote: bool) {
             }
             NodeValue::HtmlBlock(NodeHtmlBlock { literal, .. })
             | NodeValue::HtmlInline(literal) => {
-                let html = render_html(&expand_emoji_shortcodes(&literal, false), demote);
+                let html = render_html(
+                    &expand_emoji_shortcodes(&literal, false),
+                    opts.demote_images,
+                );
                 replace(arena, node, NodeValue::Raw(html));
             }
-            NodeValue::Image(nl) if demote => {
+            NodeValue::Image(nl) if opts.demote_images => {
                 let in_link = node
                     .ancestors()
                     .any(|a| matches!(a.data().value, NodeValue::Link(_)));
@@ -292,11 +308,18 @@ pub fn parse_markdown(src: &str, opts: ParseOptions) -> String {
     if src.is_empty() {
         return String::new();
     }
-    let prepared = normalize_code_refs(src);
-    let options = options();
+    // Positions index the file as written, so a file renders mid-sentence code refs as
+    // GitHub does: inline code.
+    let prepared = if opts.sourcepos {
+        src.to_string()
+    } else {
+        normalize_code_refs(src)
+    };
+    let mut options = options();
+    options.render.sourcepos = opts.sourcepos;
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, &prepared, &options);
-    transform(&arena, root, opts.demote_images);
+    transform(&arena, root, opts);
     let mut out = String::new();
     let _ = comrak::format_html(root, &options, &mut out);
     out

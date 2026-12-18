@@ -175,7 +175,13 @@ impl State {
         Some(if a <= f { (a, f) } else { (f, a) })
     }
 
-    fn range_of(&self, key: u64) -> Option<Range<usize>> {
+    /// The text of the item `key`.
+    pub fn item_text(&self, key: u64) -> Option<String> {
+        self.items.get(&key).map(|it| it.geom.text())
+    }
+
+    /// The selected byte range of the item `key`.
+    pub fn range_of(&self, key: u64) -> Option<Range<usize>> {
         self.anchor?;
         let mut cache = self.ranges.borrow_mut();
         let ranges = cache.get_or_insert_with(|| self.all_ranges());

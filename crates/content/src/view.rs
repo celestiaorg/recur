@@ -47,6 +47,8 @@ pub struct MarkdownView {
     sheet: Option<Sheet>,
     demote_images: bool,
     pub(crate) doc: Arc<Doc>,
+    /// Source spans by selection key, for the texts built so far.
+    sources: HashMap<u64, crate::render::source::SourcePos>,
     fences: Vec<String>,
     hover_fence: Option<usize>,
     copied: HashSet<usize>,
@@ -214,6 +216,7 @@ impl MarkdownView {
             sheet: None,
             demote_images,
             doc: Arc::default(),
+            sources: HashMap::new(),
             fences: Vec::new(),
             hover_fence: None,
             copied: HashSet::new(),
@@ -333,6 +336,7 @@ impl MarkdownView {
         self.render_task = None;
         let opts = ParseOptions {
             demote_images: self.demote_images,
+            sourcepos: self.class == MarkdownClass::MdDoc,
         };
         if self.text.len() > ASYNC_RENDER_MIN_BYTES && !markdown_doc_is_cached(&self.text, opts) {
             // A large file preview parses for long enough to freeze the window; the previous
@@ -360,6 +364,7 @@ impl MarkdownView {
 
     fn set_doc(&mut self, doc: Arc<Doc>, cx: &mut Context<Self>) {
         self.doc = doc;
+        self.sources.clear();
         self.windowed = None;
         self.fences = fence_texts(&self.doc);
         self.hover_fence = None;
@@ -543,6 +548,23 @@ impl MarkdownView {
         &self.highlights
     }
 
+    /// Where the text `sel` selects sits in the markdown source.
+    pub fn selected_source(
+        &self,
+        sel: &recur_ui::selection::State,
+    ) -> Option<crate::render::source::SourceSelection> {
+        use crate::render::source;
+        let range = self
+            .sources
+            .iter()
+            .filter_map(|(key, pos)| {
+                let r = sel.range_of(*key).filter(|r| !r.is_empty())?;
+                source::source_range(&self.text, *pos, &sel.item_text(*key)?, r)
+            })
+            .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))?;
+        Some(source::selection(&self.text, range))
+    }
+
     pub fn text_blocks(&self) -> Vec<(usize, String)> {
         self.texts
             .borrow()
@@ -668,6 +690,8 @@ impl MarkdownView {
             n: Counters::default(),
             texts: Vec::new(),
             dry: false,
+            pos: None,
+            sources: Vec::new(),
         };
         let items = items(&doc.nodes, "root");
         let scroller = self
@@ -704,6 +728,7 @@ impl MarkdownView {
                 (blocks, texts)
             }
         };
+        self.sources.extend(b.sources.drain(..));
         let (body, first, last) = stack(blocks);
         let changed = {
             let old = self.texts.borrow();

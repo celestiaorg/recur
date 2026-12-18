@@ -92,6 +92,7 @@ pub struct FilePreview {
     matches: PreviewFindMatch,
     index: usize,
     focus: FocusHandle,
+    selection: Option<Entity<recur_ui::selection::State>>,
     _subs: Vec<Subscription>,
 }
 
@@ -146,10 +147,39 @@ impl FilePreview {
             },
             index: 0,
             focus: cx.focus_handle(),
+            selection: None,
             _subs: vec![sub],
         };
         fp.set_content(content, window, cx);
         fp
+    }
+
+    /// Where the rendered markdown's selection sits in the source.
+    pub fn selected_source(
+        &self,
+        cx: &gpui_kit::App,
+    ) -> Option<crate::render::source::SourceSelection> {
+        let (Surface::Markdown(v), Some(sel)) = (&self.surface, &self.selection) else {
+            return None;
+        };
+        v.read(cx).selected_source(sel.read(cx))
+    }
+
+    /// Bounds of `needle` in the rendered markdown.
+    pub fn test_text_bounds(
+        &self,
+        needle: &str,
+        window: &Window,
+        cx: &gpui_kit::App,
+    ) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        let Surface::Markdown(v) = &self.surface else {
+            return None;
+        };
+        let v = v.read(cx);
+        v.text_blocks().into_iter().find_map(|(id, text)| {
+            let start = text.find(needle)?;
+            v.range_bounds(id, start..start + needle.len(), window)
+        })
     }
 
     fn findable(&self) -> bool {
@@ -697,6 +727,7 @@ impl FilePreview {
                             .child(v.clone()),
                     );
                 let sel = recur_ui::selection::state("file-preview-selection", window, cx);
+                self.selection = Some(sel.clone());
                 div()
                     .flex_1()
                     .min_h_0()

@@ -2167,12 +2167,16 @@ fn paint_lines(
             }
         }
         if line.ellipsis
-            && let Some((glyphs, _)) = &laid.ellipsis
+            && let Some((glyphs, width)) = &laid.ellipsis
         {
             let end_x = left + p.x_at(line.range.end);
+            let color = match mask {
+                Some(mask) => laid.key.base.color.opacity(mask(end_x + width / 2.)),
+                None => laid.key.base.color,
+            };
             for g in glyphs {
                 let origin = point(px(end_x + g.x), px(baseline));
-                paint_one(window, origin, g, laid.key.font_size, laid.key.base.color);
+                paint_one(window, origin, g, laid.key.font_size, color);
             }
         }
     }

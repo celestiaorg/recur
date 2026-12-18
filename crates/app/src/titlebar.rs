@@ -760,7 +760,16 @@ fn instance_chip(label: &str, cx: &App) -> impl IntoElement {
 /// InboxTitlebar `counts`: "N need you · M unread" or "all caught up".
 fn inbox_counts(s: &AppState, cx: &App) -> impl IntoElement {
     let unread = s.inbox.iter().filter(|i| i.unread).count();
-    let needs = s.briefing.counts.needs;
+    let dismissed = s
+        .briefing
+        .workspaces
+        .iter()
+        .flatten()
+        .filter(|b| {
+            b.bucket == recur_domain::BRIEF_BUCKET_NEEDS && s.inbox_dismissed(&b.workspace_id)
+        })
+        .count() as i64;
+    let needs = s.briefing.counts.needs - dismissed;
     let mut parts = Vec::new();
     if needs > 0 {
         parts.push(format!(

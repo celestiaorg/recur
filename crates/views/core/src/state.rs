@@ -15,7 +15,7 @@ use gpui_kit::{
 use recur_domain::{
     BriefingSnapshot, DiffStat, InboxItem, OpenPathResult, PermissionRequest, Place, Policy, Pr,
     Project, ProjectGroup, Released, Resource, RunCommand, ScheduledPrompt, Settings, UserQuestion,
-    Workspace,
+    Workspace, WorkspaceBrief,
 };
 use recur_services::Services;
 use recur_services::api::{
@@ -38,6 +38,31 @@ use crate::prefs::{
 };
 use crate::run::{RunDevRequest, RunStore, workspace_dev_cmd, workspace_run};
 use crate::shell_state::ShellWriter;
+
+pub(crate) const INBOX_DISMISSED_KEY: &str = "recur.inboxDismissed";
+
+#[derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct InboxDismissal {
+    activity: i64,
+    bucket: String,
+    reasons: Option<Vec<String>>,
+    now: String,
+    next: String,
+    target: String,
+}
+
+impl From<&WorkspaceBrief> for InboxDismissal {
+    fn from(brief: &WorkspaceBrief) -> Self {
+        Self {
+            activity: brief.last_activity_at,
+            bucket: brief.bucket.clone(),
+            reasons: brief.reasons.clone(),
+            now: brief.now.clone(),
+            next: brief.next.clone(),
+            target: brief.primary.target.clone(),
+        }
+    }
+}
 
 /// Unseen finished chat tabs plus the rollups for sidebar and project badges (D-attention).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -341,6 +366,7 @@ pub struct AppState {
     pub prs: Vec<Pr>,
     pub inbox: Vec<InboxItem>,
     pub briefing: BriefingSnapshot,
+    pub(crate) inbox_dismissals: BTreeMap<String, InboxDismissal>,
     pub attention: Attention,
     pub policy: Option<Policy>,
     pub settings: Option<Settings>,
@@ -581,6 +607,10 @@ impl AppState {
             prs: Vec::new(),
             inbox: Vec::new(),
             briefing: BriefingSnapshot::default(),
+            inbox_dismissals: storage
+                .get(INBOX_DISMISSED_KEY)
+                .and_then(|raw| serde_json::from_str(raw).ok())
+                .unwrap_or_default(),
             attention: Attention::default(),
             policy: None,
             settings: None,

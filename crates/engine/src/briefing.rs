@@ -26,12 +26,14 @@ use crate::chat::children::is_live_agent_status;
 use crate::codes::{MAESTRO_AGENT_CODE, is_chat_attention_code, loop_owner_code};
 use crate::session_config::AgentConfig;
 use crate::text::truncate;
+use crate::turn::finalize::CHAT_TURN_FINISHED_SUMMARY;
 use crate::{Engine, EngineError, Result};
 
 /// Activity older than this reads "quiet for …".
 pub const BRIEF_QUIET_AFTER_MS: i64 = 24 * 3600 * 1000;
 pub const BRIEF_EXCERPT_MAX: usize = 8;
 pub const BRIEF_LINE_MAX: usize = 240;
+const MARKED_UNREAD_ACTIVITY: i64 = 1;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BriefReason {
@@ -901,7 +903,7 @@ impl Engine {
         self.snapshot(true)
     }
 
-    fn snapshot(&self, child_rows: bool) -> BriefingSnapshot {
+    fn snapshot(&self, for_coordinator: bool) -> BriefingSnapshot {
         let now = self.now();
         let workspaces = self.store.workspaces();
         let proj_name: HashMap<String, String> = self
@@ -961,7 +963,7 @@ impl Engine {
                 continue;
             }
             let (asks, working) = children.entry(parent).or_default();
-            if !child_rows {
+            if !for_coordinator {
                 managed.insert(&ws.id);
                 asks.extend(child_asks(&BriefInputs {
                     ws: ws.clone(),
@@ -1015,6 +1017,13 @@ impl Engine {
             let Some(b) = build_workspace_brief(&inp) else {
                 continue;
             };
+            if !for_coordinator
+                && ws.last == CHAT_TURN_FINISHED_SUMMARY
+                && ws.seen_activity_at != MARKED_UNREAD_ACTIVITY
+                && matches!(b.reasons.as_deref(), Some([reason]) if reason == BRIEF_REASON_RECENT_CHAT)
+            {
+                continue;
+            }
             if !b.pr_id.is_empty() {
                 if seen_pr.contains(&b.pr_id) {
                     continue;
@@ -1242,7 +1251,9 @@ impl Engine {
     pub fn mark_workspace_unread(&self, workspace_id: &str) {
         if self
             .store
-            .update_workspace(workspace_id, |l| l.seen_activity_at = 1)
+            .update_workspace(workspace_id, |l| {
+                l.seen_activity_at = MARKED_UNREAD_ACTIVITY
+            })
             .is_some()
         {
             self.publish_briefing_invalidated(workspace_id);

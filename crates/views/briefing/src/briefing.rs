@@ -181,6 +181,7 @@ pub struct BriefingView {
     chat_open: bool,
     bucket: Bucket,
     unread_only: bool,
+    show_dismissed: bool,
     project_filter: Vec<String>,
     pickup_expanded: bool,
     /// The last known rows of machines out of reach show.
@@ -296,6 +297,7 @@ impl BriefingView {
             chat_open,
             bucket: Bucket::All,
             unread_only,
+            show_dismissed: false,
             project_filter,
             pickup_expanded: false,
             offline_open: false,
@@ -390,6 +392,7 @@ impl BriefingView {
 
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_visible(cx);
+        self.show_dismissed &= self.vcx.state.read(cx).has_inbox_dismissals();
         // A remembered project that no longer has cards would be an invisible filter.
         if !self.project_filter.is_empty() && !self.briefs_all(cx).is_empty() {
             let known: BTreeSet<String> = self
@@ -437,6 +440,7 @@ impl BriefingView {
             // A footer / palette jump must reach its section: drop the filters that could
             // hide it (the project scope is a deliberate choice).
             self.bucket = Bucket::All;
+            self.show_dismissed = false;
             if self.unread_only {
                 self.unread_only = false;
                 self.save_filters(cx);
@@ -555,9 +559,11 @@ impl BriefingView {
             .briefs_all(cx)
             .into_iter()
             .filter(|w| {
-                (projects.is_empty()
-                    || (!w.project_id.is_empty() && projects.contains(&w.project_id)))
-                    && (!self.unread_only
+                (self.show_dismissed == s.inbox_dismissed(&w.workspace_id))
+                    && (projects.is_empty()
+                        || (!w.project_id.is_empty() && projects.contains(&w.project_id)))
+                    && (self.show_dismissed
+                        || !self.unread_only
                         || w.changed_since_viewed
                         || self.selected.as_deref() == Some(w.workspace_id.as_str())
                         || notes.get(&w.workspace_id).is_some_and(|n| !n.is_empty()))
@@ -577,26 +583,28 @@ impl BriefingView {
                 list.clone()
             }
         };
-        let orphans = if self.bucket != Bucket::All || !self.project_filter.is_empty() {
-            Vec::new()
-        } else {
-            let carded: BTreeSet<&String> = s
-                .briefing
-                .workspaces
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .map(|w| &w.workspace_id)
-                .collect();
-            inbox
-                .iter()
-                .filter(|i| {
-                    (i.workspace_id.is_empty() || !carded.contains(&i.workspace_id))
-                        && (!self.unread_only || i.unread)
-                })
-                .cloned()
-                .collect()
-        };
+        let orphans =
+            if self.show_dismissed || self.bucket != Bucket::All || !self.project_filter.is_empty()
+            {
+                Vec::new()
+            } else {
+                let carded: BTreeSet<&String> = s
+                    .briefing
+                    .workspaces
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|w| &w.workspace_id)
+                    .collect();
+                inbox
+                    .iter()
+                    .filter(|i| {
+                        (i.workspace_id.is_empty() || !carded.contains(&i.workspace_id))
+                            && (!self.unread_only || i.unread)
+                    })
+                    .cloned()
+                    .collect()
+            };
         Lists {
             needs: keep(Bucket::Needs, &needs_all),
             working: keep(Bucket::Working, &working_all),
@@ -616,12 +624,16 @@ impl BriefingView {
     }
 
     fn filtered(&self) -> bool {
-        self.bucket != Bucket::All || self.unread_only || !self.project_filter.is_empty()
+        self.bucket != Bucket::All
+            || self.unread_only
+            || self.show_dismissed
+            || !self.project_filter.is_empty()
     }
 
     fn clear_filters(&mut self, cx: &mut Context<Self>) {
         self.bucket = Bucket::All;
         self.unread_only = false;
+        self.show_dismissed = false;
         self.project_filter.clear();
         self.project_select
             .update(cx, |s, cx| s.set_values(Vec::new(), cx));
@@ -704,23 +716,44 @@ impl BriefingView {
             bar = bar.child(self.project_select.clone());
         }
         let unread_only = self.unread_only;
-        bar = bar.child(
-            filter_seg(cx).child(
-                seg_count_btn(
-                    "br-seg-unread",
-                    "Unread",
-                    (l.unread > 0).then_some(l.unread),
-                    unread_only,
-                    cx,
-                )
-                .on_click(cx.guarded_listener(|v, _, _, cx| {
-                    v.unread_only = !v.unread_only;
-                    v.save_filters(cx);
-                    v.drop_hidden_selection(cx);
-                    cx.notify();
-                })),
-            ),
-        );
+        if !self.show_dismissed {
+            bar = bar.child(
+                filter_seg(cx).child(
+                    seg_count_btn(
+                        "br-seg-unread",
+                        "Unread",
+                        (l.unread > 0).then_some(l.unread),
+                        unread_only,
+                        cx,
+                    )
+                    .on_click(cx.guarded_listener(|v, _, _, cx| {
+                        v.unread_only = !v.unread_only;
+                        v.save_filters(cx);
+                        v.drop_hidden_selection(cx);
+                        cx.notify();
+                    })),
+                ),
+            );
+        }
+        if self.vcx.state.read(cx).has_inbox_dismissals() {
+            bar = bar.child(
+                filter_seg(cx).child(
+                    seg_count_btn(
+                        "br-seg-dismissed",
+                        "Dismissed",
+                        None,
+                        self.show_dismissed,
+                        cx,
+                    )
+                    .on_click(cx.guarded_listener(|v, _, _, cx| {
+                        v.show_dismissed = !v.show_dismissed;
+                        v.bucket = Bucket::All;
+                        v.drop_hidden_selection(cx);
+                        cx.notify();
+                    })),
+                ),
+            );
+        }
         if compact {
             return bar.into_any_element();
         }
@@ -895,6 +928,21 @@ impl BriefingView {
             self.mark_read(&id, cx);
         } else {
             self.mark_unread(&id, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_dismissal(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        self.vcx
+            .state
+            .update(cx, |s, cx| s.toggle_inbox_dismissal(&id, cx));
+        self.show_dismissed &= self.vcx.state.read(cx).has_inbox_dismissals();
+        self.drop_hidden_selection(cx);
+        if self.selected.is_none() {
+            self.vacated = true;
         }
         cx.notify();
     }

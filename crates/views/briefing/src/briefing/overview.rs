@@ -517,6 +517,20 @@ impl BriefingView {
                     .on_click(cx.guarded_listener(|v, _, _, cx| v.toggle_read(cx))),
             ));
         }
+        if !brief.bucket.is_empty() {
+            let label = if self.vcx.state.read(cx).inbox_dismissed(&brief.workspace_id) {
+                "Restore to Inbox"
+            } else {
+                "Dismiss from Inbox"
+            };
+            actions = actions.child(
+                tbtn("ov-dismiss", Tbtn::Default, TbtnSize::TITLEBAR, None, cx)
+                    .max_w_full()
+                    .debug_selector(move || format!("ov-dismiss:{label}"))
+                    .child(button_label(label, 11.5, 500.).truncate())
+                    .on_click(cx.guarded_listener(|v, _, _, cx| v.toggle_dismissal(cx))),
+            );
+        }
         let toolbar = crate::style::filters_bar(cx)
             .h_auto()
             .px(px(14.))

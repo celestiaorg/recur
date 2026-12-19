@@ -432,7 +432,9 @@ const fit = () => {
   document.body.classList.toggle("typing", typing);
 };
 visualViewport?.addEventListener("resize", fit);
-visualViewport?.addEventListener("scroll", () => scrollTo(0, 0));
+visualViewport?.addEventListener("scroll", () => {
+  if (visualViewport.scale === 1) scrollTo(0, 0);
+});
 if (globalThis.visualViewport) fit();
 
 // ---- the frame ----

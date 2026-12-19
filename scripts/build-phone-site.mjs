@@ -74,7 +74,7 @@ const v = hash.digest("hex").slice(0, 16);
 // GitHub Pages sets no headers, so the policy is a meta tag: the host's, plus wasm and the relays.
 const csp = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; "
   + "font-src 'self'; connect-src 'self' https: wss:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; "
-  + "form-action 'none'; require-trusted-types-for 'script'; trusted-types recur";
+  + "form-action 'none'; frame-src 'self'; require-trusted-types-for 'script'; trusted-types recur";
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(join(out, "a", v), { recursive: true });

@@ -74,7 +74,7 @@ What it reads, and why that is little:
 | `phone.moves`, `phone.move_places` | The moves under way; where a workspace may go, the titles of programs that would end, the names of files a save lacks | Files a move offers to copy |
 | `phone.home`, `phone.inbox`, `phone.prs` | The sidebar, the Inbox and the PR list as rows; mode defaults; whether follow-ups queue; sandboxes' states and the names of profiles | Environments, commands, paths, transcripts, settings |
 | `phone.workspace` | Branch, base, state, chats, plan, PR, at most 50 open findings, at most 50 artifacts (`{id, title, kind}`) | The worktree's path |
-| `phone.artifact` | One artifact by id, from that workspace's `artifacts/` only and by a plain file name, at most 8 MiB: PNG, JPEG and SVG as a `data:` URL, Markdown as sanitized HTML, anything else as text | The stored path; HTML is never framed |
+| `phone.artifact` | One artifact by id, from that workspace's `artifacts/` only and by a plain file name, at most 8 MiB: PNG, JPEG and SVG as a `data:` URL, Markdown as sanitized HTML, anything else as text | The stored path |
 | `phone.chat`, `phone.step`, `phone.image` | 200 rows a page, each tool call as a worded line (`phone/steps.rs`, as `crates/panes/chat/src/tools.rs` words it); one call's detail, cut at 64 KB; a user message's image by file name, from that workspace's attachments only, as a `data:` URL; the chat's running background processes (id, title) and its pending wakeup (due time, reason) | Tool bodies in the page; the worktree's path in file names |
 | `phone.terminal` | The last 64 KB of plain output of a background process an agent started in the workspace, by id, with whether and how it exited | The user's own terminals; any process once it is gone. The output is not scrubbed of paths |
 | `phone.changes` | At most 1,000 changed files of a workspace, a turn (`message_id`) or a PR (`pr_id`), with counts | Lines |
@@ -93,7 +93,9 @@ Paired devices, the machine id and the iroh endpoint's secret key are in `<data 
 
 ## Phone page
 
-`GET /` is the page, revalidated each time with the service worker and manifest; everything else is under `/a/<hash of all files>/` and immutable. Every answer of the listener carries the Content-Security-Policy (`'self'` only, no inline script or style, no framing, trusted types), `nosniff`, `no-referrer` and the cross-origin policies. The files name each other by relative paths, so the website serves them under `/pair/`. GitHub Pages sets no headers, so the website's copy has the policy in a meta tag, with `'wasm-unsafe-eval'` and `connect-src https: wss:` for the relays (a self-hosted one can be anywhere), and `data-site` on `<html>`.
+`GET /` is the page, revalidated each time with the service worker and manifest. Everything else is under `/a/<hash of all files>/` and immutable. The listener protects the page with Content-Security-Policy (`'self'` only, no inline script or style, no framing by other pages, trusted types), `nosniff`, `no-referrer` and the cross-origin policies. The files name each other by relative paths, so the website serves them under `/pair/`. GitHub Pages sets no headers, so the website's copy has the policy in a meta tag, with `'wasm-unsafe-eval'` and `connect-src https: wss:` for the relays (a self-hosted one can be anywhere), and `data-site` on `<html>`.
+
+For an HTML artifact the phone passes the text to `artifact.html` in a sandboxed frame. Only this preview allows inline scripts and styles. It has an opaque origin, no access to the phone page or its storage, and a separate policy that blocks network resources.
 
 The page comes from one of two places, with the same files:
 

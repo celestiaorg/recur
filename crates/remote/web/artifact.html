@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<script>
+  addEventListener("message", (event) => {
+    if (self.origin !== "null" || parent === self || event.source !== parent || event.origin !== location.origin) return;
+    document.open();
+    document.write(event.data);
+    document.close();
+  }, { once: true });
+</script>

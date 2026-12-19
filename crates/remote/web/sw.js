@@ -5,7 +5,7 @@ const CACHE = "recur-{{v}}";
 const ROOT = new URL("./", location).pathname;
 const DIR = `${ROOT}a/{{v}}/`;
 const FILES = [
-  "app.css", "themes.css", "app.js", "ask.js", "chat.js", "create.js", "diff.js", "home.js",
+  "app.css", "themes.css", "app.js", "artifact.html", "ask.js", "chat.js", "create.js", "diff.js", "home.js",
   "inbox.js", "move.js", "nav.js", "net.js", "prs.js", "settings.js", "theme.js", "ui.js", "icons.svg",
   "icon-192.png", "badge-96.png", "inter-400.ttf", "inter-500.ttf", "inter-600.ttf",
   "mono-400.ttf", "icondb.js", "file-icons.css", "file-colors.css", "file-octicons.css", "file-dotenv.css",

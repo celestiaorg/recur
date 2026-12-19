@@ -13,11 +13,11 @@ use sha2::{Digest as _, Sha256};
 
 use super::Reply;
 
-/// No inline script or style, nothing from another origin, and no framing. The trusted-types
+/// No inline script or style, nothing from another origin, and no framing of the app. The trusted-types
 /// policy is the one place HTML the host rendered enters the document.
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
     font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; \
-    form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; \
+    form-action 'none'; frame-src 'self'; frame-ancestors 'none'; require-trusted-types-for 'script'; \
     trusted-types recur";
 
 const JS: &str = "text/javascript; charset=utf-8";
@@ -96,6 +96,7 @@ const FILES: &[File] = files! {
     "app.css", CSS, "../../web/app.css";
     "themes.css", CSS, "../../web/themes.css";
     "app.js", JS, "../../web/app.js";
+    "artifact.html", "text/html; charset=utf-8", "../../web/artifact.html";
     "ask.js", JS, "../../web/ask.js";
     "chat.js", JS, "../../web/chat.js";
     "create.js", JS, "../../web/create.js";
@@ -220,7 +221,7 @@ pub(super) fn get(path: &str) -> Option<Reply> {
     if let Some((route, kind, text)) = ROOT.iter().find(|(p, _, _)| *p == path) {
         let text = read(Some(root_file(route)), text.as_bytes());
         let body = String::from_utf8_lossy(&text).replace("{{v}}", &version());
-        return Some(file(kind, "no-cache", Bytes::from(body)));
+        return Some(file(route, kind, "no-cache", Bytes::from(body)));
     }
     let (v, name) = path.strip_prefix("/a/")?.split_once('/')?;
     // A dev dir answers any version: a save between the page and its files must not 404.
@@ -229,18 +230,28 @@ pub(super) fn get(path: &str) -> Option<Reply> {
     }
     if let Some(f) = FILES.iter().find(|f| f.name == name && dev_dir().is_some()) {
         let body = Bytes::from(read(f.web(), f.body).into_owned());
-        return Some(file(f.kind, "no-cache", body));
+        return Some(file(name, f.kind, "no-cache", body));
     }
     let (_, kind, body) = files().find(|f| f.0 == name)?;
     let cache = "public, max-age=31536000, immutable";
-    Some(file(kind, cache, Bytes::from_static(body)))
+    Some(file(name, kind, cache, Bytes::from_static(body)))
 }
 
-fn file(kind: &'static str, cache: &'static str, body: Bytes) -> Reply {
+fn file(name: &str, kind: &'static str, cache: &'static str, body: Bytes) -> Reply {
     let mut r = Response::new(Full::new(body));
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    if name == "artifact.html" {
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("sandbox allow-scripts; frame-ancestors 'self'"),
+        );
+        h.insert(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("SAMEORIGIN"),
+        );
+    }
     r
 }
 
@@ -260,7 +271,7 @@ pub(super) fn secure(h: &mut HeaderMap) {
             "same-origin",
         ),
     ] {
-        h.insert(name, HeaderValue::from_static(value));
+        h.entry(name).or_insert(HeaderValue::from_static(value));
     }
 }
 

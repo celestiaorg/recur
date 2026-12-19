@@ -342,13 +342,39 @@ try {
   await expect(sheet.locator(".plan li")).toHaveCount(3);
   await shot("07-workspace-sheet");
   await page.goBack();
+  // Hold the reply until the viewer is visible. Only the sandbox can run the artifact.
+  await page.evaluate(async () => {
+    const src = document.querySelector('script[type="module"]').src;
+    const { app } = await import(src);
+    const nav = await import(new URL("nav.js", src));
+    nav.top().info.artifacts = [{ id: "demo", kind: "html", title: "Demo report" }];
+    const call = app.call;
+    app.call = (method, args) => {
+      if (method !== "phone.artifact") return call(method, args);
+      app.call = call;
+      return new Promise((resolve) => { window.finishArtifact = resolve; });
+    };
+  });
+  await workspaceActions.click();
+  await sheet.getByRole("button", { name: "Demo report" }).click();
+  await expect(sheet.getByRole("status")).toContainText("Loading");
+  await page.evaluate(() => window.finishArtifact({
+    text: `<style>h1 { color: red }</style><h1>Report</h1>
+      <script>try { parent.document.title = "escaped" } catch { document.querySelector("h1").append(" ready") }</script>`,
+  }));
+  const report = page.frameLocator("#sheets iframe").getByRole("heading");
+  await expect(report).toHaveText("Report ready");
+  await expect(report).toHaveCSS("color", "rgb(255, 0, 0)");
+  await expect(sheet.getByRole("status")).toHaveCount(0);
+  await page.goBack();
+  await expect(sheet).toHaveCount(0);
   // What an idle chat waits on, a subagent as the desktop words it, and a process's output.
   await expect(at(".working")).toContainText("Running in background: preview · Waiting for 1 subagent… · Checking back in");
   await expect(at(".working")).toContainText("check the preview build");
   await at(".steps-head").nth(1).click();
   await expect(at(".step").filter({ hasText: "Ran a subagent" })).toContainText("Explore · haiku");
   await expect(at(".step").filter({ hasText: "Check back in 1 h · check the preview build" })).toHaveCount(1);
-  await at(".working").scrollIntoViewIfNeeded();
+  if (shots) await at(".working").scrollIntoViewIfNeeded();
   await shot("07a-waits");
   await at(".working .proc").click();
   await expect(sheet).toContainText("http://localhost:5173/");
@@ -427,6 +453,9 @@ try {
   const whole = page.locator(".sheet img.whole");
   await at(".attached").getByRole("button", { name: "Open dot.png" }).click();
   await expect(whole).toHaveAttribute("src", /^data:image\/png;base64,/);
+  // A pinch can bring the edges of the image sheet into view.
+  await expect(page.locator(".layer .scrim")).toHaveCSS("background-color", /^rgb\(/);
+  await expect(sheet.locator(".sheet-body")).toHaveCSS("overscroll-behavior-x", "auto");
   await page.locator(".sheet").getByRole("button", { name: "Close" }).click();
   await expect(whole).toHaveCount(0);
   await at(".composer").getByRole("button", { name: "Send" }).click();
@@ -437,6 +466,7 @@ try {
   await page.locator(".sheet").getByRole("button", { name: "Close" }).click();
   await expect(whole).toHaveCount(0);
   assert.deepEqual((await calls("send_workspace_message")).at(-1).attachments, 1);
+  await expect(at(".composer .go")).toHaveAttribute("aria-label", "Send");
 
   await cmd("busy", { ws: "LOOP-2231", code: "PA", on: true });
   await at(".composer").getByRole("button", { name: "Stop", exact: true }).click();

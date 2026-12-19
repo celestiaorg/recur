@@ -1174,13 +1174,30 @@ class Chat {
 
   async artifact(a) {
     const title = a.title || a.id;
+    const loading = h("div.empty", { role: "status" }, h("span.spinner"), "Loading artifact…");
+    let open = true;
+    const { body } = nav.sheet({ title, body: loading, full: true, onclose: () => { open = false; } });
     try {
-      const got = await app.call("phone.artifact", { workspace_id: this.ws, id: a.id });
-      const body = got.image ? h("img.whole", { src: got.image, alt: title })
-        : got.html != null ? html(h("div.md"), got.html) : pre(got.text, "Copy");
-      nav.sheet({ title, body, full: true });
+      const reply = app.call("phone.artifact", { workspace_id: this.ws, id: a.id });
+      if (a.kind === "html") {
+        const frame = h("iframe.artifact", {
+          title, sandbox: "allow-scripts", src: new URL("artifact.html", import.meta.url), hidden: true,
+        });
+        const ready = new Promise((done) => frame.addEventListener("load", done, { once: true }));
+        body.append(frame);
+        const [got] = await Promise.all([reply, ready]);
+        if (!open) return;
+        frame.hidden = false;
+        frame.contentWindow.postMessage(got.text, "*");
+        loading.remove();
+        return;
+      }
+      const got = await reply;
+      if (!open) return;
+      body.replaceChildren(got.image ? h("img.whole", { src: got.image, alt: title })
+        : got.html != null ? html(h("div.md"), got.html) : pre(got.text, "Copy"));
     } catch (e) {
-      toast(e.message, true);
+      if (open) body.replaceChildren(h("p.empty", { role: "alert" }, e.message));
     }
   }
 

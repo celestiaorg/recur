@@ -261,6 +261,7 @@ button.primary:disabled { background: var(--pane-2); border-color: var(--line); 
 /* sheets */
 .layer { position: fixed; inset: 0; z-index: 10; height: var(--vh, 100dvh); display: flex; flex-direction: column; justify-content: flex-end; }
 .scrim { position: absolute; inset: 0; background: rgb(0 0 0 / .5); }
+.layer:has(img.whole) .scrim { background: var(--bg); }
 .sheet { position: relative; width: 100%; max-width: 640px; margin: 0 auto; max-height: 88%; display: flex; flex-direction: column; background: var(--pane); border: 1px solid var(--line-bright); border-bottom: 0; border-radius: 16px 16px 0 0; box-shadow: 0 -10px 40px rgb(0 0 0 / .35); padding-bottom: var(--b); }
 .sheet.full { height: calc(100% - env(safe-area-inset-top) - 12px); max-height: none; }
 body.typing .sheet { padding-bottom: 0; }
@@ -268,6 +269,7 @@ body.typing .sheet { padding-bottom: 0; }
 .grip i { position: absolute; left: 50%; top: 7px; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--line-bright); }
 .grip h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1rem; }
 .sheet-body { flex: 1; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 4px 0 12px; }
+.sheet-body:has(> img.whole) { overscroll-behavior: auto; }
 .sheet-foot { flex: none; padding: 8px 12px 10px; border-top: 1px solid var(--line-soft); }
 .menu button { width: 100%; min-height: 48px; padding: 0 var(--pad); display: flex; align-items: center; gap: 14px; }
 .menu button > .icon:not([class*="-"]) { color: var(--muted-t); }
@@ -375,6 +377,7 @@ body.typing .docked .line { display: none; }
 .user .pics img { display: block; max-width: 200px; max-height: 160px; border-radius: 6px; border: 1px solid var(--line); background: var(--pane-2); }
 .user .pics button { padding: 0; }
 img.whole { display: block; max-width: 100%; margin: 0 auto; }
+iframe.artifact { display: block; width: 100%; height: 100%; border: 0; background: white; }
 .steps-head { min-height: 36px; display: flex; align-items: center; gap: 6px; color: var(--muted-t); font-size: .8125rem; width: 100%; }
 .steps-head .icon { width: .8125rem; height: .8125rem; color: var(--faint-t); transition: rotate .12s; }
 .steps-head[aria-expanded="true"] .icon { rotate: 90deg; }

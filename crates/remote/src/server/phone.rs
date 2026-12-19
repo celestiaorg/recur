@@ -1717,7 +1717,7 @@ async fn artifact(s: &Services, ws: &str, id: &str) -> Result<Value> {
             "this artifact is too large for a phone",
         ));
     }
-    // simplify: HTML, Mermaid, CSV and JSON show as their text; the page frames nothing.
+    // HTML travels as text for the sandbox. Only sanitized Markdown goes into the page.
     let mime = match a.kind {
         ArtifactKind::Png => "image/png",
         ArtifactKind::Jpeg => "image/jpeg",

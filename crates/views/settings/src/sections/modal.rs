@@ -32,6 +32,7 @@ pub(crate) enum Form {
     /// A sandbox provider: the vendors to add one of, or one's form.
     Place,
     Profile,
+    Policy,
 }
 
 impl Form {
@@ -154,7 +155,12 @@ impl FormModal {
         // Focus stays in the modal when what had it is gone, so Escape still closes it.
         if !self.focus.contains_focused(window, cx) {
             let focus = self.focus.clone();
-            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+            // Asked again once drawn: a field focused as the form opened is not in the tree yet.
+            window.defer(cx, move |window, cx| {
+                if !focus.contains_focused(window, cx) {
+                    window.focus(&focus, cx);
+                }
+            });
         }
         let t = tokens(cx);
         let form = self.form;
@@ -303,6 +309,7 @@ impl SettingsView {
             Form::Manager => self.forget_manager_form(),
             Form::Place => self.close_provider(cx),
             Form::Profile => self.close_profile(cx),
+            Form::Policy => self.close_policy(cx),
         }
     }
 
@@ -312,6 +319,7 @@ impl SettingsView {
             Form::Manager => self.manager_parts(window, cx),
             Form::Place => self.place_parts(window, cx),
             Form::Profile => self.profile_parts(window, cx),
+            Form::Policy => self.policy_parts(window, cx),
         }
     }
 

@@ -9953,6 +9953,7 @@ dependencies = [
  "parking_lot",
  "recur-agent",
  "recur-app",
+ "recur-bundles",
  "recur-code",
  "recur-content",
  "recur-domain",

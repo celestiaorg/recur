@@ -18,6 +18,7 @@ use crate::session_config::AgentConfig;
 use crate::turn::finalize::CHAT_STOPPED_REPLY;
 use crate::turn::mirror::SessionMirror;
 use crate::view::composer::expand_quotes;
+use crate::view::loops::{default_policy_id, workspace_loop_id, workspace_policy_id};
 use crate::view::prompts::{parse_committed_prompt_line, prompt_takes_args};
 
 impl Engine {
@@ -76,6 +77,7 @@ impl Engine {
             };
             if !p.loop_id.trim().is_empty() {
                 loop_id = p.loop_id.trim().to_owned();
+                policy_id = self.action_policy(&ws, code, &loop_id);
             }
         }
         let (text, display_text) = (text.as_str(), display_text.as_str());
@@ -204,6 +206,22 @@ impl Engine {
         self.start_chat_loop_walk(&ws.id, code, &loop_id, &policy_id, &goal)
             .await;
         String::new()
+    }
+
+    /// The policy a workflow action starts `loop_id` with on tab `code`: the one picked with
+    /// that workflow on the tab or workspace, else the workflow's own.
+    pub(crate) fn action_policy(&self, ws: &Workspace, code: &str, loop_id: &str) -> String {
+        let set = self.store.settings();
+        let (tab_loop, policy) = self.chat_loop_policy(&ws.id, code);
+        let ws_loop = workspace_loop_id(Some(ws), Some(&set));
+        let picked = tab_loop == loop_id || (tab_loop.is_empty() && ws_loop == loop_id);
+        if picked && !policy.is_empty() {
+            policy
+        } else if picked && ws_loop == loop_id {
+            workspace_policy_id(Some(ws), Some(&set))
+        } else {
+            default_policy_id(Some(&set), loop_id)
+        }
     }
 
     /// The project's Update with base before review, when this engage's

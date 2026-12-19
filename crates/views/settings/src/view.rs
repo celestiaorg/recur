@@ -19,7 +19,7 @@ use recur_services::api::{
 use recur_services::machines::Known;
 use recur_services::{AppEvent, Services};
 use recur_ui::widgets::{Select, SelectEvent, ToastKind};
-use recur_view_chat::pickers::{LoopPolicyEvent, LoopPolicyPickers, ModelPickers, PickerEvent};
+use recur_view_chat::pickers::{ModelPickers, PickerEvent};
 use recur_view_core::commands::RegisteredCommand;
 use recur_view_core::models::{CatalogModel, provider_enabled};
 use recur_view_core::{ViewContext, ViewName, call, toast};
@@ -174,8 +174,11 @@ pub struct SettingsView {
     pub(crate) catalog_loops: Vec<recur_engine::view::loops::LoopInfo>,
     pub(crate) catalog_policies: Vec<recur_engine::view::loops::PolicyInfo>,
     pub(crate) default_loop: String,
-    pub(crate) default_policy: String,
-    pub(crate) loop_pickers: Entity<LoopPolicyPickers>,
+    pub(crate) loop_select: Entity<Select>,
+    /// Workflow id → the picker of the policy it starts with.
+    pub(crate) policy_selects: HashMap<String, Entity<Select>>,
+    pub(crate) policies: Vec<recur_services::api::PolicyInfo>,
+    pub(crate) policy_form: crate::sections::loops::PolicyForm,
 
     // General
     pub(crate) github_login: String,
@@ -305,7 +308,15 @@ impl SettingsView {
             });
             model_pickers.push(p);
         }
-        let loop_pickers = cx.new(|cx| LoopPolicyPickers::new(false, false, true, window, cx));
+        let loop_select = cx.new(|cx| {
+            Select::new(Vec::new(), window, cx)
+                .label("Workflow")
+                .trigger_icon(recur_ui::IconName::RefreshCcw)
+                .trigger_style(recur_ui::widgets::TriggerStyle {
+                    ui_font: true,
+                    ..Default::default()
+                })
+        });
         let font_select = cx.new(|cx| {
             Select::new(Vec::new(), window, cx)
                 .label("Editor font")
@@ -348,15 +359,10 @@ impl SettingsView {
             );
         }
         subs.push(cx.guarded_subscribe(
-            &loop_pickers,
-            |this: &mut Self, _, ev: &LoopPolicyEvent, cx| match ev {
-                LoopPolicyEvent::Loop(id) => {
-                    let p = this.default_policy.clone();
-                    this.persist_loop_policy(id.clone(), p, cx)
-                }
-                LoopPolicyEvent::Policy(id) => {
-                    let l = this.default_loop.clone();
-                    this.persist_loop_policy(l, id.clone(), cx)
+            &loop_select,
+            |this: &mut Self, _, ev: &SelectEvent, cx| {
+                if let SelectEvent::Change(v) = ev {
+                    this.persist_loop_policy(v.to_string(), String::new(), cx)
                 }
             },
         ));
@@ -421,13 +427,8 @@ impl SettingsView {
                 }
             }
         });
-        let (default_loop, default_policy) = {
-            let s = state.read(cx).settings.as_ref();
-            (
-                recur_engine::view::loops::default_loop_id(s),
-                recur_engine::view::loops::default_policy_id(s),
-            )
-        };
+        let default_loop =
+            recur_engine::view::loops::default_loop_id(state.read(cx).settings.as_ref());
         let mut v = SettingsView {
             vcx: vcx.clone(),
             focus: cx.focus_handle(),
@@ -473,8 +474,10 @@ impl SettingsView {
             catalog_loops: recur_engine::view::loops::fallback_loops(),
             catalog_policies: recur_engine::view::loops::fallback_policies(),
             default_loop,
-            default_policy,
-            loop_pickers,
+            loop_select,
+            policy_selects: HashMap::new(),
+            policies: Vec::new(),
+            policy_form: Default::default(),
             github_login: String::new(),
             branch_prefix_dirty: false,
             skip_prefix_commit: false,
@@ -826,8 +829,6 @@ impl SettingsView {
         if self.fx.loops_settings.as_ref() != Some(&settings_now) {
             self.fx.loops_settings = Some(settings_now.clone());
             self.default_loop = recur_engine::view::loops::default_loop_id(settings_now.as_ref());
-            self.default_policy =
-                recur_engine::view::loops::default_policy_id(settings_now.as_ref());
         }
         let drafts = (
             settings_now

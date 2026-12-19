@@ -559,9 +559,13 @@ async fn models(s: &Services, machine: &str) -> Result<Value> {
         "groups": models,
         "defaults": defaults,
         "simplify": settings.simplify_enabled(),
-        "workflows": loops.iter().map(|l| item(&l.id, &l.name, &l.hint)).collect::<Vec<_>>(),
+        "workflows": loops.iter().map(|l| {
+            let mut w = item(&l.id, &l.name, &l.hint);
+            w["policy"] = default_policy_id(Some(&settings), &l.id).into();
+            w
+        }).collect::<Vec<_>>(),
         "policies": policies.iter().map(|p| item(&p.id, &p.name, &p.hint)).collect::<Vec<_>>(),
-        "autopilot": { "workflow": default_loop_id(Some(&settings)), "policy": default_policy_id(Some(&settings)) },
+        "autopilot": { "workflow": default_loop_id(Some(&settings)), "policy": default_policy_id(Some(&settings), &default_loop_id(Some(&settings))) },
     }))
 }
 

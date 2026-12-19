@@ -63,9 +63,11 @@ pub enum Place {
     ThisMachine,
     /// Add a machine by a pasted link, or by address.
     AddMachine(bool),
+    /// Settings > Workflows, a shipped policy's form, and a new one's.
+    Workflows,
 }
 
-pub const PLACES: [(&str, Place); 51] = [
+pub const PLACES: [(&str, Place); 54] = [
     ("sandbox-starting", Place::Sandbox),
     ("sandbox-waking", Place::Sandbox),
     ("sandbox-running", Place::SandboxPanel),
@@ -109,6 +111,9 @@ pub const PLACES: [(&str, Place); 51] = [
     ("settings-host-plan", Place::AddHost("me@mini")),
     ("settings-host-missing", Place::AddHost("bare")),
     ("settings-host-error", Place::AddHost("me@nas")),
+    ("settings-workflows", Place::Workflows),
+    ("settings-policy-edit", Place::Workflows),
+    ("settings-policy-new", Place::Workflows),
     ("ports", Place::Ports),
     ("elsewhere", Place::Elsewhere),
     ("new-workspace", Place::NewWorkspace),
@@ -182,6 +187,7 @@ impl Place {
             Place::AddHost(_) | Place::ThisMachine | Place::AddMachine(_) => {
                 s.open_settings(Some("machines"), cx)
             }
+            Place::Workflows => s.open_settings(Some("loops"), cx),
             Place::NewWorkspace => {
                 let mini = s.machines[0].key.clone();
                 s.set_runs_on("storefront", &mini, cx);
@@ -593,6 +599,8 @@ pub fn services(scene: &str, place: Option<Place>, seed: Seed, o: Overrides) -> 
                 c("far", "ssh://me@far.example.com", false),
             ])
         })
+        // Settings shows the shipped workflows when none are listed.
+        .list_loops(|_, ()| Ok(Vec::new()))
         .sandbox_settings({
             let empty = matches!(
                 scene,
@@ -838,6 +846,12 @@ pub async fn look(
                             v.open_profile(sandbox_settings().profiles[2].clone(), cx)
                         }
                         Some(Place::SandboxRemove) => v.ask_remove_provider("p1", cx),
+                        Some(Place::Workflows) if scene == "settings-policy-edit" => {
+                            v.open_policy_named("Aggressive", cx)
+                        }
+                        Some(Place::Workflows) if scene == "settings-policy-new" => {
+                            v.new_policy(window, cx)
+                        }
                         _ => {}
                     });
                 }

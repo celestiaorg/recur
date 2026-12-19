@@ -749,6 +749,23 @@ impl Store {
         )
     }
 
+    /// Drops config_json.policyId from every session set to `policy_id` and returns their
+    /// (session, workspace, workflow) ids.
+    pub fn clear_session_policy(&self, policy_id: &str) -> Result<Vec<(String, String, String)>> {
+        let Some(db) = &self.db else {
+            return Ok(Vec::new());
+        };
+        let ctx = || format!("clear session policy {policy_id:?}");
+        db.with(|c| {
+            c.prepare("UPDATE session SET config_json = json_remove(config_json, '$.policyId') WHERE json_valid(config_json) AND json_extract(config_json, '$.policyId') = ? RETURNING id, workspace_id, COALESCE(json_extract(config_json, '$.loopId'), '')")
+                .ctx(ctx)?
+                .query_map([policy_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .ctx(ctx)?
+                .collect::<rusqlite::Result<_>>()
+                .ctx(ctx)
+        })
+    }
+
     /// Sets config_json.simplify without replacing the rest of the object.
     pub fn patch_session_config_simplify(&self, id: &str, on: bool) -> Result<()> {
         if id.is_empty() {

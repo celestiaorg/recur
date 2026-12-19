@@ -111,9 +111,9 @@ async fn plan_approval_gate() {
     assert!(has_tool(&coder, "mcp__recur__update_todos"));
 
     // Aggressive: same setup, no gate.
-    let mut pol = t.store.policy();
-    pol.autonomy = AutonomyLevel::Aggressive;
-    t.store.set_policy(pol);
+    let mut set = t.store.settings();
+    set.default_policy = "recur.policies.aggressive".into();
+    t.store.set_settings(set);
     let ws2 = t
         .engine
         .create_workspace(&proj, "ungated", "")

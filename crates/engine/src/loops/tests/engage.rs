@@ -559,9 +559,12 @@ async fn scoped_identity_keeps_a_quoted_goal_decoded() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_typed_workflow_action_engages_its_goal_and_workflow() {
+async fn a_typed_workflow_action_engages_its_goal_workflow_and_policy() {
     let t = TestEngine::new(Some(CaptureScript::new(|_| Vec::new()).provider()));
     t.install_fixture_pack();
+    let mut set = t.store.settings();
+    set.loop_policies = [("test.loops.verify".into(), "test.policies.fail".into())].into();
+    t.store.set_settings(set);
     t.install_test_pack(
         "Canned",
         r#"
@@ -584,6 +587,10 @@ printf '%s\n' '{"prompt":"Verify the worktree."}'
 "#,
     );
     let (ws, _repo) = settled_owner(&t).await;
+    t.store.update_workspace(&ws, |w| {
+        w.loop_id = "test.loops.converge".into();
+        w.policy_id = "recur.policies.cautious".into();
+    });
     let slots = take_slots(&t);
     t.engine.ensure_pair_agent(&ws, "PA2", "");
     let reply = send(&t, &ws, "PA2", "/verify-it", "").await;
@@ -591,7 +598,22 @@ printf '%s\n' '{"prompt":"Verify the worktree."}'
     let rec = t.store.workspace(&ws).unwrap();
     assert_eq!(rec.goal, "Verify the worktree.");
     assert_eq!(rec.goal_display, "Verify it");
-    assert_eq!(t.engine.chat_loop_policy(&ws, "PA2").0, "test.loops.verify");
+    assert_eq!(
+        t.engine.chat_loop_policy(&ws, "PA2"),
+        ("test.loops.verify".into(), "test.policies.fail".into()),
+        "the workflow's own policy, not the last run's"
+    );
+    let rec = t
+        .store
+        .update_workspace(&ws, |w| w.policy_id = "recur.policies.cautious".into())
+        .unwrap();
+    let action = |loop_id| t.engine.action_policy(&rec, "PA3", loop_id);
+    assert_eq!(
+        action("test.loops.verify"),
+        "recur.policies.cautious",
+        "the same workflow keeps the workspace's pick"
+    );
+    assert_eq!(action("test.loops.converge"), "recur.policies.balanced");
     release_slots(&t, slots);
     t.close().await;
 }
@@ -770,6 +792,13 @@ async fn ask_recur_starts_prompt_actions_and_workflows_in_their_own_chat() {
     wait_for(Duration::from_secs(10), "plain report", || reports() == 3).await;
     wait_for(Duration::from_secs(10), "plain turn settles", settled).await;
 
+    let mut set = t.store.settings();
+    set.loop_policies = [("test.loops.converge".into(), "test.policies.fail".into())].into();
+    t.store.set_settings(set);
+    t.store.update_workspace(&ws, |w| {
+        w.loop_id = "test.loops.verify".into();
+        w.policy_id = "recur.policies.cautious".into();
+    });
     let slots = take_slots(&t);
     let r = msg("/wf", "").await;
     assert!(
@@ -783,8 +812,8 @@ async fn ask_recur_starts_prompt_actions_and_workflows_in_their_own_chat() {
     assert_eq!(t.engine.chat_loop_goal(&ws, "PA4").0, "wf the worktree");
     assert_eq!(t.engine.chat_tab_title(&ws, "PA4"), "wf action");
     assert_eq!(
-        t.engine.chat_loop_policy(&ws, "PA4").0,
-        "test.loops.converge"
+        t.engine.chat_loop_policy(&ws, "PA4"),
+        ("test.loops.converge".into(), "test.policies.fail".into())
     );
     wait_for(Duration::from_secs(10), "workflow report re-armed", || {
         t.store

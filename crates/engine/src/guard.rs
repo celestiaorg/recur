@@ -14,6 +14,7 @@ use recur_domain::{AutonomyLevel, Settings, Workspace};
 
 use crate::Engine;
 use crate::text::plural;
+use crate::view::loops::default_policy_id;
 
 /// The policy and loop applied to a run.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -54,7 +55,7 @@ impl Engine {
     }
 
     /// Resolves a run's guard. Empty ids fall back to the Settings defaults,
-    /// then the shipped To a PR loop and the autonomy's policy.
+    /// then the shipped To a PR loop and Balanced.
     pub fn resolve_guard(
         &self,
         loop_id: &str,
@@ -71,10 +72,7 @@ impl Engine {
             loop_id = DEFAULT_LOOP_ID.to_owned();
         }
         if policy_id.is_empty() {
-            policy_id = settings.default_policy.trim().to_owned();
-        }
-        if policy_id.is_empty() {
-            policy_id = recur_bundles::policy_from_autonomy(autonomy.as_str()).to_owned();
+            policy_id = default_policy_id(Some(&settings), &loop_id);
         }
         if contains_id(&settings.disabled_bundle_loops, &loop_id) {
             return Err(format!("workflow {loop_id} is disabled"));

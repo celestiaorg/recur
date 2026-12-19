@@ -288,6 +288,8 @@ extend_rounds = 1
 
 The shipped policies are `recur.policies.cautious`, `recur.policies.balanced`, and `recur.policies.aggressive`. See [Workflows](/concepts/workflows#policies) for what each one does. A phase's own `findings_threshold` must be the same as the policy's or stricter.
 
+A user bundle policy with the same id as a shipped one replaces it. **Settings → Workflows** works this way: editing a policy there writes it to `~/.recur/bundles/Policies/bundle.toml`, and Reset removes the copy. That bundle loads last, so it wins over your other bundles. Settings saves only a minimum severity for `findings_threshold`, so caps above zero are dropped when you save. To keep them, edit the file by hand.
+
 ## Start your workflow
 
 After a reload, your workflow appears in the workflow picker of any task workspace's Autopilot chat, sorted by name. **Settings → Workflows** can make it the default workflow for new work.

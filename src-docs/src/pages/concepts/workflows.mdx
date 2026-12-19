@@ -27,7 +27,7 @@ Start a workflow wherever the work is:
 | **Security review & fix** | Review & fix with the Security reviewer, focused on auth, secrets, tokens, and permission checks. | `/security-review` |
 | **Docs** | Planner drafts a documentation plan, Writer writes it, and Editor reviews until no findings remain. The result is published as an artifact, not a PR. | `/write-docs` |
 
-**Settings → Workflows** sets the default workflow and policy for new work.
+**Settings → Workflows** sets the default workflow for new work and the policy each workflow starts with.
 
 ## The Maestro
 
@@ -104,6 +104,8 @@ A policy sets the bar without changing the workflow.
 | **Aggressive** | High, critical | 6 | Proceed | Never |
 
 A workflow can override parts of its policy. Security review & fix always proceeds at its limit, and Docs closes every finding.
+
+Under **Settings → Workflows → Policies** you can edit any policy or add your own. Editing a shipped policy changes it everywhere it is used, and **Reset to defaults** brings back the values above. Deleting a policy you added moves the schedules, workspaces, and chats that used it to their workflow's policy. Recur saves your policies as a bundle in `~/.recur/bundles/Policies/`.
 
 A finished workflow does not always mean zero findings. Check the review and any remaining findings before you land the work, especially with a policy that proceeds at its limit.
 

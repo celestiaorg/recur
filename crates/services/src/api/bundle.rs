@@ -49,6 +49,14 @@ pub trait BundleService: Send + Sync {
     /// ListPolicies returns discovered [[policy]] items (name order).
     async fn list_policies(&self) -> Result<Vec<PolicyInfo>>;
 
+    /// SavePolicy writes a policy into the user Policies bundle, overriding a shipped one with
+    /// its id. An empty id makes a new policy. Returns it as the catalog now lists it.
+    async fn save_policy(&self, p: &PolicyInfo) -> Result<PolicyInfo>;
+
+    /// DeletePolicy removes a user policy; another bundle's with its id shows again (Reset).
+    /// When there is none, whatever named it falls back to its workflow's policy.
+    async fn delete_policy(&self, id: &str) -> Result<()>;
+
     /// ListPromptActions discovers all [[prompt]] entries (alphabetical by slash).
     async fn list_prompt_actions(&self) -> Result<Vec<PromptActionInfo>>;
 

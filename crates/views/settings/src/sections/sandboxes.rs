@@ -418,7 +418,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn drop_fields(&mut self, prefix: &str) {
+    pub(super) fn drop_fields(&mut self, prefix: &str) {
         self.fields.retain(|k, _| !k.starts_with(prefix));
     }
 

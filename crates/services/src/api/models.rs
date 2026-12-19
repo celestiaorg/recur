@@ -455,6 +455,8 @@ pub struct PolicyInfo {
     pub on_max_rounds: String,
     pub plan_approval: String,
     pub extend_rounds: i64,
+    /// The lowest severity a run must fix: info|low|medium|high|critical ("" = no bar).
+    pub fix_from: String,
     pub bundle_name: String,
     pub source_root: String,
 }

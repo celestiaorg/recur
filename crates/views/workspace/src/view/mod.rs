@@ -151,7 +151,7 @@ pub struct WorkspaceView {
     pub(crate) catalog_loops: Vec<LoopInfo>,
     pub(crate) catalog_policies: Vec<PolicyInfo>,
     pub(crate) catalog_models: Vec<CatalogModel>,
-    pub(crate) catalog_rev: Option<u64>,
+    pub(crate) catalog_rev: Option<(u64, u64)>,
     pub(crate) pickers_by_key: BTreeMap<String, ChatPickerSnap>,
     pub(crate) pickers_loading: HashMap<String, Shared<Task<bool>>>,
     pub(crate) pickers_fetched: HashSet<String>,

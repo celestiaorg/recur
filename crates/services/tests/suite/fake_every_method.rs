@@ -180,6 +180,16 @@ async fn every_method_answers() {
     );
     note(
         &mut errs,
+        "SavePolicy",
+        s.bundle.save_policy(&Default::default()).await.err(),
+    );
+    note(
+        &mut errs,
+        "DeletePolicy",
+        s.bundle.delete_policy("user.policies.x").await.err(),
+    );
+    note(
+        &mut errs,
         "ListPromptActions",
         s.bundle.list_prompt_actions().await.err(),
     );

@@ -240,9 +240,12 @@ pub struct Settings {
     /// Empty → recur.loops.pr.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub default_loop: String,
-    /// Empty → recur.policies.balanced.
+    /// Empty → recur.policies.balanced. Workflows without their own in `loop_policies` use it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub default_policy: String,
+    /// Workflow id → the policy it starts with.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub loop_policies: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub disabled_bundle_loops: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -352,6 +355,14 @@ fn take_into<V: Default + PartialEq>(out: &mut BTreeMap<String, V>, id: &str, v:
 }
 
 impl Settings {
+    /// The policy `loop_id` starts with: its own, else `default_policy` (either may be empty).
+    pub fn default_policy_for(&self, loop_id: &str) -> &str {
+        match self.loop_policies.get(loop_id.trim()).map(|p| p.trim()) {
+            Some(p) if !p.is_empty() => p,
+            _ => self.default_policy.trim(),
+        }
+    }
+
     /// Moves every [`Secrets`] value out, leaving the rest safe to persist.
     pub fn take_secrets(&mut self) -> Secrets {
         let mut s = Secrets {

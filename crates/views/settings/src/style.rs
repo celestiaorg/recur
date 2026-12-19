@@ -4,7 +4,8 @@
 use gpui_kit::{App, Div, ElementId, InteractiveElement, SharedString, Stateful, Styled, px};
 pub use recur_ui::set::*;
 
-fn stop(el: Stateful<Div>, disabled: bool, cx: &App) -> Stateful<Div> {
+/// Makes `el` a tab stop with the focus ring.
+pub(crate) fn stop(el: Stateful<Div>, disabled: bool, cx: &App) -> Stateful<Div> {
     if disabled {
         return el;
     }

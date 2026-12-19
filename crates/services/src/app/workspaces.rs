@@ -23,12 +23,7 @@ fn not_found(id: &str) -> Error {
 impl AppServices {
     /// Empty loop / policy ids fall back to Settings, then the shipped
     /// defaults.
-    fn resolve_engage_ids(
-        &self,
-        loop_id: &str,
-        policy_id: &str,
-        autonomy: &str,
-    ) -> (String, String) {
+    fn resolve_engage_ids(&self, loop_id: &str, policy_id: &str) -> (String, String) {
         let set = self.store().settings();
         let mut loop_id = loop_id.trim().to_owned();
         let mut policy_id = policy_id.trim().to_owned();
@@ -39,10 +34,7 @@ impl AppServices {
             loop_id = recur_bundles::DEFAULT_LOOP_ID.into();
         }
         if policy_id.is_empty() {
-            policy_id = set.default_policy.trim().to_owned();
-        }
-        if policy_id.is_empty() {
-            policy_id = recur_bundles::policy_from_autonomy(autonomy).into();
+            policy_id = recur_engine::view::loops::default_policy_id(Some(&set), &loop_id);
         }
         (loop_id, policy_id)
     }
@@ -62,7 +54,7 @@ impl AppServices {
         attachments: &[ChatAttachment],
     ) -> Result<Workspace> {
         if normalize_chat_mode(mode) == CHAT_MODE_LOOP {
-            let (loop_id, policy_id) = self.resolve_engage_ids(loop_id, policy_id, autonomy);
+            let (loop_id, policy_id) = self.resolve_engage_ids(loop_id, policy_id);
             return self
                 .engine
                 .begin_start_workspace_with(
@@ -132,7 +124,6 @@ impl AppServices {
         policy_id: &str,
     ) -> String {
         let (mut loop_id, mut policy_id) = (loop_id.to_owned(), policy_id.to_owned());
-        let mut autonomy = String::new();
         if let Some(ws) = self.store().workspace(workspace_id) {
             if loop_id.trim().is_empty() {
                 loop_id = ws.loop_id;
@@ -140,9 +131,8 @@ impl AppServices {
             if policy_id.trim().is_empty() {
                 policy_id = ws.policy_id;
             }
-            autonomy = ws.autonomy.as_str().to_owned();
         }
-        let (loop_id, policy_id) = self.resolve_engage_ids(&loop_id, &policy_id, &autonomy);
+        let (loop_id, policy_id) = self.resolve_engage_ids(&loop_id, &policy_id);
         match self
             .engine
             .start_run_on_workspace_with(workspace_id, goal, &loop_id, &policy_id)

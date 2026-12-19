@@ -76,7 +76,10 @@ impl DockToolbar {
             cx.guarded_subscribe(&loops, |t, _, ev: &LoopPolicyEvent, cx| {
                 let _ = t.view.update(cx, |v, cx| {
                     let (l, p) = match ev {
-                        LoopPolicyEvent::Loop(id) => (id.clone(), v.dock_policy_id(cx)),
+                        LoopPolicyEvent::Loop(id) => (
+                            id.clone(),
+                            recur_engine::view::loops::default_policy_id(v.settings(cx), id),
+                        ),
                         LoopPolicyEvent::Policy(id) => (v.dock_loop_id(cx), id.clone()),
                     };
                     v.persist_loop_policy(&l, &p, cx).detach();

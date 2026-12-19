@@ -1316,17 +1316,16 @@ fake_services! {
         }
 
         async fn list_policies(&self) -> Result<Vec<PolicyInfo>> {
-            let p = |id: &str, name: &str, hint: &str| PolicyInfo {
-                id: id.into(),
-                name: name.into(),
-                hint: hint.into(),
-                ..Default::default()
-            };
-            Ok(vec![
-                p("recur.policies.cautious", "Cautious", "Close every finding; escalate after 2 rounds"),
-                p("recur.policies.balanced", "Balanced", "Fix medium and up; escalate after 4 rounds"),
-                p("recur.policies.aggressive", "Aggressive", "Ship-blockers only; proceed after 6 rounds"),
-            ])
+            let list = &catalog().policies;
+            Ok(list.iter().map(crate::app::bundle::to_policy_info).collect())
+        }
+
+        async fn save_policy(&self, p: &PolicyInfo) -> Result<PolicyInfo> {
+            Ok(p.clone())
+        }
+
+        async fn delete_policy(&self, id: &str) -> Result<()> {
+            Ok(())
         }
 
         async fn list_prompt_actions(&self) -> Result<Vec<PromptActionInfo>> {

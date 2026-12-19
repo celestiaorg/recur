@@ -9,6 +9,7 @@ use gpui_kit::{
     IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use recur_domain::Settings;
+use recur_engine::view::loops::fallback_policies;
 use recur_services::machines::{HostStatus, Machine, MachineState, PairingCode};
 use recur_ui::fonts::weight;
 use recur_ui::guard::Guarded;
@@ -21,7 +22,7 @@ use recur_view_core::toast;
 use super::hosts::Flow;
 use super::manager::ManagerPane;
 use super::modal::labeled;
-use crate::copy::{CopyEvent, CopyModal, copy_settings, this_machine};
+use crate::copy::{CopyEvent, CopyModal, There, copy_settings, this_machine};
 use crate::field::{FieldEvent, FieldOpts};
 use crate::nav::{MACHINE_NAV, Section};
 use crate::style::{
@@ -1356,18 +1357,26 @@ impl SettingsView {
             .map(|m| m.name)
             .unwrap_or_default();
         let place = format!("{}~", self.machines.open);
-        let mut providers: Vec<String> = (self.vcx.state.read(cx).peek_model_catalog_on(&place))
+        let state = self.vcx.state.read(cx);
+        let mut providers: Vec<String> = (state.peek_model_catalog_on(&place))
             .iter()
             .map(|m| m.provider.clone())
             .collect();
         providers.dedup();
-        let modal = cx.new(|cx| CopyModal::new(from.clone(), to, name, providers.clone(), cx));
+        let known = state.known(&place).map(|k| k.known.policies.as_slice());
+        let policies = (fallback_policies().into_iter().map(|p| p.id))
+            .chain(known.unwrap_or_default().iter().map(|p| p.id.clone()))
+            .collect();
+        let there = There {
+            providers,
+            policies,
+        };
+        let modal = cx.new(|cx| CopyModal::new(from.clone(), to, name, there.clone(), cx));
         let sub = cx.guarded_subscribe_in(&modal, window, move |this, _, ev, window, cx| {
             if let CopyEvent::Copy(groups) = ev {
-                let (from, groups, providers) = (from.clone(), groups.clone(), providers.clone());
+                let (from, groups, there) = (from.clone(), groups.clone(), there.clone());
                 detail.update(cx, |d, cx| {
-                    let has = |p: &str| providers.iter().any(|x| x == p);
-                    d.patch(false, |s| *s = copy_settings(&from, s, &groups, &has), cx)
+                    d.patch(false, |s| *s = copy_settings(&from, s, &groups, &there), cx)
                         .detach()
                 });
             }

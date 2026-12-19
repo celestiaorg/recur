@@ -180,6 +180,7 @@ FindingNote.id plain
 bundle.compiled_complete_module.id plain
 bundle.compiled_module.id plain
 bundle.compiled_prompt_module.id plain
+bundle.delete_policy.id plain
 IssueRef.id plain
 BundleSettingInfo.id plain
 BundleSettingInfo.url plain

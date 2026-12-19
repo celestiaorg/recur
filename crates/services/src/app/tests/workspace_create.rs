@@ -301,3 +301,25 @@ async fn create_solo_workspace_default_title() {
     assert_eq!(ws.status_label, "Idle");
     fx.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_starts_on_its_workflows_policy() {
+    let fx = Fx::new().await;
+    let pid = fx.add_project(&fx.init_git_repo());
+    let mut set = fx.store().settings();
+    set.default_policy = "recur.policies.aggressive".into();
+    set.loop_policies = [(
+        recur_bundles::DEFAULT_LOOP_ID.into(),
+        "recur.policies.cautious".into(),
+    )]
+    .into();
+    fx.store().set_settings(set);
+    let ws =
+        fx.s.workspaces
+            .create_workspace_with(&pid, "", "", "loop", "tidy", "balanced", "", "", None, &[])
+            .await
+            .unwrap();
+    assert_eq!(ws.policy_id, "recur.policies.cautious");
+    fx.wait_ready(&ws.id).await;
+    fx.close().await;
+}

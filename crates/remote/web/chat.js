@@ -1705,12 +1705,13 @@ function parts({ mode, model, flags, effort, workflow, policy, machine = "", fix
     const named = (label, list, at, key) => {
       const options = list.map((x) => [x.id, x.name || x.id]);
       if (at && !list.some((x) => x.id === at)) options.unshift([at, at]);
-      return pick({ label, value: at, groups: [["", options]], className: ".model", onchange: (v) => set({ [key]: v }) });
+      // A new workflow starts on its own policy.
+      return pick({ label, value: at, groups: [["", options]], className: ".model", onchange: (v) => set(key === "workflow" ? { workflow: v, policy: list.find((x) => x.id === v)?.policy || "" } : { [key]: v }) });
     };
     const flow = workflow || offers.autopilot?.workflow || "";
     return { mode: now, name: (offers.workflows || []).find((x) => x.id === flow)?.name || flow, rows: [["Mode", modes],
       ["Workflow", named("Workflow", offers.workflows || [], flow, "workflow")],
-      ["Policy", named("Policy", offers.policies || [], policy || offers.autopilot?.policy || "", "policy")]] };
+      ["Policy", named("Policy", offers.policies || [], policy || (offers.workflows || []).find((x) => x.id === flow)?.policy || offers.autopilot?.policy || "", "policy")]] };
   }
   const all = offers.groups.flatMap((g) => g.models);
   const at = model || offers.defaults?.[now]?.model || "";

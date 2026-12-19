@@ -7,7 +7,7 @@ use crate::guard::synthetic_policy;
 
 impl Engine {
     /// The policy findings bar at the PR door: the workspace's stamped
-    /// `[[policy]]`, else the autonomy's shipped policy (Balanced: medium+).
+    /// `[[policy]]`, else its workflow's (Balanced: medium+).
     /// Counts chat `code`'s findings ([`Engine::chat_open_findings`]; "" =
     /// all). Always names the reason when blocked.
     pub fn can_open_pr(&self, workspace_id: &str, code: &str) -> (bool, String) {

@@ -202,7 +202,7 @@ pub fn nav() -> Vec<NavGroup> {
                 Section::Loops,
                 "Workflows",
                 IconName::RefreshCcw,
-                "workflow loop policy cautious balanced aggressive default rails autonomy guardrails",
+                "workflow loop policy policies cautious balanced aggressive default rails autonomy guardrails edit new custom reset rounds findings plan approval",
             )],
         },
         NavGroup {

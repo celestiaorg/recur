@@ -80,7 +80,6 @@ impl WorkspaceView {
     /// The once-on-mount effects that do not depend on later changes.
     pub(crate) fn mount_effects(&mut self, cx: &mut Context<Self>) {
         self.load_escalation(cx);
-        self.load_loops(cx);
         self.load_findings(cx);
         self.load_bg_procs(cx);
         self.install_session_card(cx);

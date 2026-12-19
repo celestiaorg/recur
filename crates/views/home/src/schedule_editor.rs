@@ -175,7 +175,7 @@ pub fn draft_for(
                 cadence: "cron".into(),
                 cron: "0 9 * * MON-FRI".into(),
                 loop_id: default_loop_id(settings),
-                policy_id: default_policy_id(settings),
+                policy_id: default_policy_id(settings, &default_loop_id(settings)),
                 time: "09:00".into(),
                 time_zone: local_zone.to_string(),
                 ..Default::default()
@@ -191,7 +191,7 @@ pub fn draft_for(
         d.loop_id = default_loop_id(settings);
     }
     if d.policy_id.is_empty() {
-        d.policy_id = default_policy_id(settings);
+        d.policy_id = default_policy_id(settings, &d.loop_id);
     }
     if d.cadence == "daily" || d.cadence == "weekdays" {
         let mut hm = d.time.split(':').map(|x| x.parse::<i64>().unwrap_or(0));
@@ -476,9 +476,15 @@ impl ScheduleEditor {
                 }
             }),
             cx.guarded_subscribe(&loop_pickers, |this, _, ev: &LoopPolicyEvent, cx| {
+                let policy = match ev {
+                    LoopPolicyEvent::Loop(id) => default_policy_id(this.settings(cx), id),
+                    LoopPolicyEvent::Policy(_) => String::new(),
+                };
                 if let Some(d) = this.draft.as_mut() {
                     match ev {
-                        LoopPolicyEvent::Loop(id) => d.loop_id = id.clone(),
+                        LoopPolicyEvent::Loop(id) => {
+                            (d.loop_id, d.policy_id) = (id.clone(), policy)
+                        }
                         LoopPolicyEvent::Policy(id) => d.policy_id = id.clone(),
                     }
                 }
@@ -848,7 +854,7 @@ impl ScheduleEditor {
             d.model = def.model;
             d.flags = def.flags;
             d.loop_id = default_loop_id(settings.as_ref());
-            d.policy_id = default_policy_id(settings.as_ref());
+            d.policy_id = default_policy_id(settings.as_ref(), &d.loop_id);
             self.seen_settings = Some(settings);
             self.refresh_catalogs(cx);
         }

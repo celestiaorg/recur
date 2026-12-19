@@ -1,6 +1,8 @@
 //! Copy settings from this machine to another: which fields each group carries, and the
 //! modal that picks the groups. One copy, no sync.
 
+use std::collections::BTreeSet;
+
 use gpui_kit::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
@@ -52,9 +54,28 @@ impl CopyGroup {
     }
 }
 
-/// Copies `g`'s fields from `from` into `to`, and counts those that changed. A model slot
-/// whose provider `has` not stays, and so does a key `from` lacks.
-fn take(g: CopyGroup, from: &Settings, to: &mut Settings, has: &dyn Fn(&str) -> bool) -> usize {
+/// What the machine copied to offers.
+#[derive(Clone, Debug, Default)]
+pub struct There {
+    pub providers: Vec<String>,
+    /// Ids.
+    pub policies: Vec<String>,
+}
+
+impl There {
+    fn has(&self, provider: &str) -> bool {
+        self.providers.iter().any(|p| p == provider)
+    }
+
+    fn has_policy(&self, id: &str) -> bool {
+        let id = id.trim();
+        id.is_empty() || self.policies.iter().any(|p| p == id)
+    }
+}
+
+/// Copies `g`'s fields from `from` into `to`, and counts those that changed. A model slot or a
+/// policy pick stays when `there` lacks what it names, and so does a key `from` lacks.
+fn take(g: CopyGroup, from: &Settings, to: &mut Settings, there: &There) -> usize {
     let mut n = 0;
     macro_rules! fields {
         ($($f:ident),*) => {{$(
@@ -66,7 +87,7 @@ fn take(g: CopyGroup, from: &Settings, to: &mut Settings, has: &dyn Fn(&str) -> 
     }
     macro_rules! slots {
         ($(($m:ident, $fl:ident)),*) => {$(
-            if from.$m.is_empty() || has(&parse_model_ref(&from.$m).provider) {
+            if from.$m.is_empty() || there.has(&parse_model_ref(&from.$m).provider) {
                 fields!($m, $fl);
             }
         )*};
@@ -83,14 +104,29 @@ fn take(g: CopyGroup, from: &Settings, to: &mut Settings, has: &dyn Fn(&str) -> 
             );
             fields!(child_workspace_model);
         }
-        CopyGroup::Workflows => fields!(
-            default_loop,
-            default_policy,
-            max_loops,
-            disabled_bundle_loops,
-            disabled_bundle_roles,
-            disabled_bundle_policies
-        ),
+        CopyGroup::Workflows => {
+            fields!(
+                default_loop,
+                max_loops,
+                disabled_bundle_loops,
+                disabled_bundle_roles,
+                disabled_bundle_policies
+            );
+            if there.has_policy(&from.default_policy) {
+                fields!(default_policy);
+            }
+            let mut picks = from.loop_policies.clone();
+            picks.retain(|_, p| there.has_policy(p));
+            for (l, p) in &to.loop_policies {
+                if from.loop_policies.contains_key(l) && !picks.contains_key(l) {
+                    picks.insert(l.clone(), p.clone());
+                }
+            }
+            if to.loop_policies != picks {
+                to.loop_policies = picks;
+                n += 1;
+            }
+        }
         CopyGroup::Prs => fields!(
             default_merge_method,
             default_update_base_method,
@@ -138,30 +174,25 @@ pub fn copy_settings(
     from: &Settings,
     to: &Settings,
     groups: &[CopyGroup],
-    has: &dyn Fn(&str) -> bool,
+    there: &There,
 ) -> Settings {
     let mut out = to.clone();
     for g in groups {
-        take(*g, from, &mut out, has);
+        take(*g, from, &mut out, there);
     }
     out
 }
 
 /// How many of `g`'s values a copy would change.
-pub fn differences(
-    from: &Settings,
-    to: &Settings,
-    g: CopyGroup,
-    has: &dyn Fn(&str) -> bool,
-) -> usize {
-    take(g, from, &mut to.clone(), has)
+pub fn differences(from: &Settings, to: &Settings, g: CopyGroup, there: &There) -> usize {
+    take(g, from, &mut to.clone(), there)
 }
 
 /// The model slots a copy leaves alone: slot, the model it stays on, the missing provider.
 pub fn kept_models(
     from: &Settings,
     to: &Settings,
-    has: &dyn Fn(&str) -> bool,
+    there: &There,
 ) -> Vec<(&'static str, String, String)> {
     MODEL_SLOTS
         .iter()
@@ -169,8 +200,18 @@ pub fn kept_models(
             let mine = mode_model_ref(Some(from), slot);
             let theirs = mode_model_ref(Some(to), slot);
             let p = parse_model_ref(&mine).provider;
-            (mine != theirs && !has(&p)).then_some((*slot, theirs, p))
+            (mine != theirs && !there.has(&p)).then_some((*slot, theirs, p))
         })
+        .collect()
+}
+
+/// The picked policies a copy leaves out, by id.
+pub fn missing_policies(from: &Settings, there: &There) -> BTreeSet<String> {
+    from.loop_policies
+        .values()
+        .chain([&from.default_policy])
+        .filter(|p| !there.has_policy(p))
+        .cloned()
         .collect()
 }
 
@@ -205,7 +246,7 @@ pub struct CopyModal {
     from: Settings,
     to: Settings,
     name: String,
-    providers: Vec<String>,
+    there: There,
     on: Vec<CopyGroup>,
 }
 
@@ -218,12 +259,12 @@ impl Focusable for CopyModal {
 }
 
 impl CopyModal {
-    /// `providers` are those `name` has models of.
+    /// `there` is what `name` offers.
     pub fn new(
         from: Settings,
         to: Settings,
         name: String,
-        providers: Vec<String>,
+        there: There,
         cx: &mut Context<Self>,
     ) -> Self {
         let on = CopyGroup::ALL
@@ -235,7 +276,7 @@ impl CopyModal {
             from,
             to,
             name,
-            providers,
+            there,
             on,
         }
     }
@@ -246,17 +287,15 @@ impl CopyModal {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = tokens(cx);
-        let providers = self.providers.clone();
-        let has = move |p: &str| providers.iter().any(|x| x == p);
         let name = self.name.clone();
         let mut list = Vec::new();
         let mut any = false;
         for g in CopyGroup::ALL {
-            let n = differences(&self.from, &self.to, g, &has);
+            let n = differences(&self.from, &self.to, g, &self.there);
             let on = self.on.contains(&g);
             any |= on && n > 0;
             let notes: Vec<String> = match g {
-                CopyGroup::Models => kept_models(&self.from, &self.to, &has)
+                CopyGroup::Models => kept_models(&self.from, &self.to, &self.there)
                     .into_iter()
                     .map(|(slot, theirs, p)| {
                         format!(
@@ -264,6 +303,12 @@ impl CopyModal {
                             slot_title(slot),
                             provider_label(&p)
                         )
+                    })
+                    .collect(),
+                CopyGroup::Workflows => missing_policies(&self.from, &self.there)
+                    .into_iter()
+                    .map(|p| {
+                        format!("{p} isn't on {name}. Workflows that use it are not changed there.")
                     })
                     .collect(),
                 CopyGroup::Mcp => absolute_mcp(&self.from)
@@ -398,8 +443,11 @@ mod tests {
     use super::*;
     use recur_domain::McpServer;
 
-    fn all(_: &str) -> bool {
-        true
+    fn all() -> There {
+        There {
+            providers: vec!["cursor".into(), "codex".into()],
+            policies: vec!["recur.policies.cautious".into()],
+        }
     }
 
     fn local() -> Settings {
@@ -446,7 +494,7 @@ mod tests {
     #[test]
     fn each_group_copies_only_its_fields() {
         let (from, to) = (local(), remote());
-        let only = |g| copy_settings(&from, &to, &[g], &all);
+        let only = |g| copy_settings(&from, &to, &[g], &all());
 
         let m = only(CopyGroup::Models);
         assert_eq!(m.model_agent, "cursor/composer-2.5");
@@ -475,7 +523,7 @@ mod tests {
     #[test]
     fn what_belongs_to_a_machine_never_goes() {
         let (from, to) = (local(), remote());
-        let out = copy_settings(&from, &to, &CopyGroup::ALL, &all);
+        let out = copy_settings(&from, &to, &CopyGroup::ALL, &all());
         assert!(!out.codex_chat_gpt_auth);
         assert!(out.chat_gpt_account_id.is_empty());
         assert!(out.codex_bin_path.is_empty() && out.new_projects_dir.is_empty());
@@ -488,9 +536,9 @@ mod tests {
     #[test]
     fn keys_go_only_when_chosen_and_never_blank_one() {
         let (from, to) = (local(), remote());
-        let without = copy_settings(&from, &to, &[CopyGroup::General], &all);
+        let without = copy_settings(&from, &to, &[CopyGroup::General], &all());
         assert!(without.cursor_api_key.is_empty());
-        let with = copy_settings(&from, &to, &[CopyGroup::Keys], &all);
+        let with = copy_settings(&from, &to, &[CopyGroup::Keys], &all());
         assert_eq!(with.cursor_api_key, "key_local");
         assert_eq!(with.linear_team_key, "ENG");
         assert_eq!(
@@ -498,13 +546,16 @@ mod tests {
             recur_domain::REDACTED,
             "none here: theirs stays"
         );
-        assert_eq!(differences(&from, &to, CopyGroup::Keys, &all), 2);
+        assert_eq!(differences(&from, &to, CopyGroup::Keys, &all()), 2);
     }
 
     #[test]
     fn a_model_whose_provider_is_missing_stays() {
         let (from, to) = (local(), remote());
-        let has = |p: &str| p == "codex";
+        let has = There {
+            providers: vec!["codex".into()],
+            ..There::default()
+        };
         let out = copy_settings(&from, &to, &[CopyGroup::Models], &has);
         assert_eq!(out.model_ask, "codex/gpt-5.5");
         assert!(out.model_agent.is_empty(), "no Cursor there");
@@ -513,6 +564,37 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].0, "agent");
         assert_eq!(kept[0].2, "cursor");
+    }
+
+    #[test]
+    fn a_policy_only_this_machine_has_stays() {
+        let mine = "user.policies.night-shift";
+        let picks = |l: &[(&str, &str)]| -> std::collections::BTreeMap<String, String> {
+            l.iter()
+                .map(|(l, p)| (l.to_string(), p.to_string()))
+                .collect()
+        };
+        let from = Settings {
+            default_policy: mine.into(),
+            loop_policies: picks(&[
+                ("docs", mine),
+                ("pr", "recur.policies.cautious"),
+                ("review", mine),
+            ]),
+            ..local()
+        };
+        let to = Settings {
+            default_policy: "theirs".into(),
+            loop_policies: picks(&[("docs", "theirs"), ("old", "theirs")]),
+            ..remote()
+        };
+        let out = copy_settings(&from, &to, &[CopyGroup::Workflows], &all());
+        assert_eq!(out.default_policy, "theirs");
+        assert_eq!(
+            out.loop_policies,
+            picks(&[("docs", "theirs"), ("pr", "recur.policies.cautious")])
+        );
+        assert_eq!(missing_policies(&from, &all()), [mine.to_string()].into());
     }
 
     #[test]

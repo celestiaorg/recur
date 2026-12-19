@@ -251,7 +251,7 @@ impl AppState {
         cx.emit(ShellEvent::WorkspaceGone(id.to_string()));
     }
 
-    fn fetch_unknown_workspace(&mut self, id: String, cx: &mut Context<Self>) {
+    fn fetch_workspace(&mut self, id: String, cx: &mut Context<Self>) {
         if id.is_empty() || self.dropped_workspace_ids.contains(&id) {
             return;
         }
@@ -274,7 +274,12 @@ impl AppState {
                             if !s.projects.iter().any(|p| p.id == ws.project_id) {
                                 s.refresh_projects(cx).detach();
                             }
-                            s.upsert_workspace(ws, cx);
+                            if let Some(w) = s.workspaces.iter_mut().find(|w| w.id == ws.id) {
+                                w.policy_id = ws.policy_id;
+                                s.changed(Topics::WORKSPACES, cx);
+                            } else {
+                                s.upsert_workspace(ws, cx);
+                            }
                         }
                         false
                     })
@@ -1392,12 +1397,15 @@ impl AppState {
             self.live_diff.insert(d.workspace_id.clone(), diff);
         }
         // An engine-created row (fan-out child, scheduled prompt) has no client create path:
-        // fetch it once so it appears without a reload.
-        if !d.workspace_id.is_empty() && self.workspace(&d.workspace_id).is_none() {
+        // fetch it once so it appears without a reload. A chats change can come with a
+        // policy change, which the event does not carry: fetch that too.
+        if !d.workspace_id.is_empty()
+            && (d.chats_changed || self.workspace(&d.workspace_id).is_none())
+        {
             if self.fetching_workspace.contains(&d.workspace_id) {
                 self.refetch_workspace.insert(d.workspace_id.clone());
             } else {
-                self.fetch_unknown_workspace(d.workspace_id.clone(), cx);
+                self.fetch_workspace(d.workspace_id.clone(), cx);
             }
         }
         if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == d.workspace_id) {

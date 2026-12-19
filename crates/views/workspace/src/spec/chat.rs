@@ -12,7 +12,7 @@ use recur_services::api::PromptResultDto;
 use recur_services::api::ShellState;
 use recur_services::api::TermInfo;
 use recur_services::events::{
-    AgentUpdated, FilesDropped, SessionDelta, SessionTag, SessionTurnEnd,
+    AgentUpdated, FilesDropped, SessionDelta, SessionTag, SessionTurnEnd, WorkspaceUpdated,
 };
 use recur_services::fake::{Overrides, Release, Seed, hold};
 use recur_services::{AppEvent, Result};
@@ -2520,4 +2520,78 @@ async fn the_chat_panel_can_open_on_the_right_when_configured(cx: &mut TestAppCo
         side.origin.x > editor.origin.x,
         "the chat pane sits right of the editor"
     );
+}
+
+#[gpui::test]
+async fn an_open_workspace_takes_new_policies_when_the_bundles_change(cx: &mut TestAppContext) {
+    let name = Arc::new(Mutex::new("Strict".to_string()));
+    let now = name.clone();
+    let opts = Overrides::default().list_policies(move |_, ()| {
+        Ok(vec![recur_services::api::PolicyInfo {
+            id: "team.policies.strict".into(),
+            name: now.lock().clone(),
+            ..Default::default()
+        }])
+    });
+    let mut h = boot(cx, opts);
+    let names = |h: &mut H| {
+        h.read(|v, _| {
+            let l = v.catalog_policies.iter();
+            l.map(|p| p.name.clone()).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(names(&mut h), ["Strict"]);
+    *name.lock() = "Stricter".into();
+    h.state.update(h.cx, |s, cx| {
+        s.bundles_epoch += 1;
+        cx.notify();
+    });
+    h.settle();
+    assert_eq!(names(&mut h), ["Stricter"]);
+}
+
+#[gpui::test]
+async fn a_deleted_policy_leaves_an_open_workspace(cx: &mut TestAppContext) {
+    const GONE: &str = "user.policies.gone";
+    let deleted = Arc::new(Mutex::new(false));
+    let (a, b) = (deleted.clone(), deleted.clone());
+    let policy = |gone: &Mutex<bool>| match *gone.lock() {
+        true => String::new(),
+        false => GONE.to_string(),
+    };
+    let opts = Overrides::default()
+        .list_workspace_chats(move |_, _| {
+            Ok(vec![WorkspaceChatTab {
+                code: "PA".into(),
+                policy_id: policy(&a),
+                ..Default::default()
+            }])
+        })
+        .get_workspace(move |s, id| {
+            let mut w = s.workspaces.iter().find(|w| w.id == id).cloned().unwrap();
+            w.policy_id = policy(&b);
+            Ok(w)
+        });
+    let seed = |s: &mut Seed| {
+        let w = s.workspaces.iter_mut().find(|w| w.id == WS).unwrap();
+        w.policy_id = GONE.into();
+    };
+    let mut h = boot_with(cx, seed, opts, |_| {}, WS);
+    let picks = |h: &mut H| {
+        h.read(|v, cx| {
+            let ws = v.ws(cx).map(|w| w.policy_id.clone());
+            (v.dock_policy_id(cx), ws.unwrap_or_default())
+        })
+    };
+    assert_eq!(picks(&mut h), (GONE.to_string(), GONE.to_string()));
+    *deleted.lock() = true;
+    h.dispatch(AppEvent::WorkspaceUpdated(Arc::new(WorkspaceUpdated {
+        workspace_id: WS.into(),
+        chats_changed: true,
+        ..Default::default()
+    })));
+    h.settle();
+    let (dock, ws) = picks(&mut h);
+    assert_eq!(ws, "");
+    assert_ne!(dock, GONE);
 }

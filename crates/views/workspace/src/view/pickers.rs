@@ -477,13 +477,16 @@ impl WorkspaceView {
         .detach();
     }
 
-    /// The model catalog, reloaded when `modelCatalogRev` bumps.
+    /// The model catalog, workflows and policies, reloaded when `modelCatalogRev` or the
+    /// bundles change.
     pub(crate) fn sync_catalog(&mut self, cx: &mut Context<Self>) {
-        let rev = self.state.read(cx).model_catalog_rev();
+        let s = self.state.read(cx);
+        let rev = (s.model_catalog_rev(), s.bundles_epoch);
         if self.catalog_rev == Some(rev) {
             return;
         }
         self.catalog_rev = Some(rev);
+        self.load_loops(cx);
         let load = self
             .state
             .update(cx, |s, cx| s.load_model_catalog_on(&self.ws_id, cx));

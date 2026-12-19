@@ -303,7 +303,10 @@ impl NewTaskModal {
             ),
             cx.guarded_subscribe(&loops, |this, _, ev: &LoopPolicyEvent, cx| {
                 match ev {
-                    LoopPolicyEvent::Loop(id) => this.loop_id = id.clone(),
+                    LoopPolicyEvent::Loop(id) => {
+                        this.policy_id = default_policy_id(this.settings(cx), id);
+                        this.loop_id = id.clone();
+                    }
                     LoopPolicyEvent::Policy(id) => this.policy_id = id.clone(),
                 }
                 cx.notify();
@@ -346,7 +349,7 @@ impl NewTaskModal {
             eager_key: None,
             claimed: false,
             loop_id: default_loop_id(None),
-            policy_id: default_policy_id(None),
+            policy_id: default_policy_id(None, ""),
             catalog_loops: fallback_loops(),
             catalog_policies: fallback_policies(),
             catalog_models,
@@ -652,7 +655,7 @@ impl NewTaskModal {
         }
         self.seen_settings = key;
         self.loop_id = default_loop_id(settings.as_ref());
-        self.policy_id = default_policy_id(settings.as_ref());
+        self.policy_id = default_policy_id(settings.as_ref(), &self.loop_id);
         let d = resolved_default_for_mode(self.mode.key(), settings.as_ref(), &self.catalog_models);
         self.model = d.model;
         self.flags = d.flags;

@@ -1053,7 +1053,7 @@ impl Engine {
             && mode == CHAT_MODE_LOOP
             && !p.loop_id.trim().is_empty()
         {
-            let (_, policy) = self.chat_loop_policy(&ws.id, &tab);
+            let policy = self.action_policy(ws, &tab, p.loop_id.trim());
             self.remember_chat_loop_policy(&ws.id, &tab, p.loop_id.trim(), &policy)
                 .await;
         }

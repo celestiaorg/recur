@@ -34,6 +34,7 @@ briefing.stop_workspace phone
 bundle.compiled_complete_module desktop local
 bundle.compiled_module desktop local
 bundle.compiled_prompt_module desktop local
+bundle.delete_policy desktop local
 bundle.expand_goal desktop local
 bundle.invalidate_catalog desktop local
 bundle.list_bundle_settings desktop local
@@ -53,6 +54,7 @@ bundle.read_theme desktop local
 bundle.run_command desktop local
 bundle.run_prompt_action desktop by:rc.workspace_id,rc.project_id
 bundle.run_prompt_complete desktop by:req.workspace_id
+bundle.save_policy desktop local
 bundle.search_palette desktop local
 code.abs_path desktop
 code.bridge_bench_done none local

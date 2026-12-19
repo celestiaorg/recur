@@ -470,7 +470,10 @@ impl WorkspaceView {
                     );
                     return None;
                 }
-                let policy = v.dock_policy_id(cx);
+                let policy = match v.dock_loop_id(cx) == loop_id {
+                    true => v.dock_policy_id(cx),
+                    false => recur_engine::view::loops::default_policy_id(v.settings(cx), &loop_id),
+                };
                 Some(v.persist_loop_policy(&loop_id, &policy, cx))
             });
             let Ok(Some(pin)) = pin else { return false };

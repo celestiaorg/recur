@@ -7,7 +7,7 @@ use gpui::TestAppContext;
 use recur_domain::{BranchChoice, Project, ProjectGroup, Workspace};
 use recur_services::Result;
 use recur_services::api::{FlagDimension, FlagOption, ModelChoice, ModelGroup};
-use recur_services::fake::{Overrides, Release, hold};
+use recur_services::fake::{Overrides, Release, Seed, hold};
 use recur_view_core::ViewName;
 
 use super::harness::{S, plain, with};
@@ -643,4 +643,23 @@ fn select_menus_ignore_a_stationary_cursor_during_keyboard_nav(cx: &mut TestAppC
     assert!(s.has("sel-opt:marketing-site"), "Enter reopens the menu");
     assert!(s.has("sel-opt-active:storefront"));
     assert!(!s.has("sel-opt-active:marketing-site"));
+}
+
+#[gpui::test]
+fn picking_a_workflow_picks_its_policy(cx: &mut TestAppContext) {
+    let seed = |sd: &mut Seed| {
+        sd.settings.loop_policies =
+            [("LOOP-2218".into(), "recur.policies.aggressive".into())].into();
+    };
+    let mut s = with(cx, seed, Overrides::default());
+    s.open_new_task();
+    s.click("sel:Mode=Agent");
+    s.click("sel-opt:Autopilot");
+    assert!(s.has("sel:Policy=Balanced"));
+    s.click("sel:Workflow=recur.loops.pr");
+    s.click("sel-opt:LOOP-2218");
+    assert!(s.has("sel:Policy=Aggressive"));
+    s.click("sel:Workflow=LOOP-2218");
+    s.click("sel-opt:LOOP-2231");
+    assert!(s.has("sel:Policy=Balanced"));
 }

@@ -1358,6 +1358,42 @@ fn opening_a_workspace_elsewhere_scrolls_it_into_the_sidebar_tree(cx: &mut TestA
     );
 }
 
+#[gpui_kit::test]
+fn adding_a_group_scrolls_its_name_field_into_the_sidebar_tree(cx: &mut TestAppContext) {
+    let patch = json!({
+        "projectGroups": [
+            {"id": "g-apps", "name": "Apps", "open": true},
+            {"id": "g-last", "name": "Last", "open": true}
+        ],
+        "projects": [
+            {"id": "storefront", "groupId": "g-apps"},
+            {"id": "payments", "groupId": "g-apps"},
+            {"id": "marketing", "groupId": "g-apps"}
+        ],
+    });
+    let mut h = boot(
+        cx,
+        bridge(patch, Overrides::default()),
+        LocalStorage::in_memory(),
+    );
+    h.cx.simulate_resize(gpui::size(px(1280.), px(400.)));
+    h.settle();
+    let port = h.bounds("rail-tree").unwrap();
+    assert!(
+        h.bounds("gh:g-last")
+            .is_none_or(|g| g.top() >= port.bottom()),
+        "the new group's slot starts below the tree's scrollport"
+    );
+    h.click("sec-add-group");
+    let id = h.read(|s| s.project_groups.last().unwrap().id.clone());
+    assert_ne!(id, "g-last");
+    let input = h.bounds(&format!("gh-input:{id}")).unwrap();
+    assert!(
+        input.top() >= port.top() && input.bottom() <= port.bottom(),
+        "the name field is scrolled into view"
+    );
+}
+
 /// A modal on the New Task slot whose scrim closes it on a press, as the real ones do.
 struct ScrimModal {
     state: Entity<AppState>,

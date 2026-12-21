@@ -649,10 +649,6 @@ impl Sidebar {
         let Some(&row_top) = layout.rows.get(workspace_id) else {
             return;
         };
-        let view_h = f32::from(self.scroll.bounds().size.height);
-        if view_h <= 0. {
-            return;
-        }
         let pid = project_id_from_main_scan(workspace_id)
             .map(str::to_string)
             .or_else(|| {
@@ -668,19 +664,30 @@ impl Sidebar {
         } else {
             PROJ_H + if in_group { GROUP_H } else { 0. }
         };
+        self.reveal(row_top, tree::ROW_H, top_inset, layout.content_h);
+    }
+
+    fn scroll_group_into_view(&mut self, group_id: &str, cx: &App) {
+        let tree = self.tree(cx);
+        let layout = self.layout(&tree);
+        if let Some(span) = layout.group(group_id) {
+            self.reveal(span.top, GROUP_H, 0., layout.content_h);
+        }
+    }
+
+    /// Scroll so `[top, top + h)` sits below `top_inset` and above the bottom fade.
+    fn reveal(&self, top: f32, h: f32, top_inset: f32, content_h: f32) {
+        let view_h = f32::from(self.scroll.bounds().size.height);
+        if view_h <= 0. {
+            return;
+        }
         let scroll = self.scroll_top();
-        let delta = scroll_delta_to_reveal(
-            row_top - scroll,
-            row_top - scroll + tree::ROW_H,
-            0.,
-            view_h,
-            top_inset,
-            FADE,
-        );
+        let delta =
+            scroll_delta_to_reveal(top - scroll, top - scroll + h, 0., view_h, top_inset, FADE);
         if delta == 0. {
             return;
         }
-        let max = (layout.content_h - view_h).max(0.);
+        let max = (content_h - view_h).max(0.);
         self.set_scroll_top((scroll + delta).clamp(0., max));
     }
 
@@ -879,6 +886,7 @@ impl Sidebar {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.collapse.groups.insert(saved.id.clone(), false);
                 this.start_rename(&saved.id, &saved.name, window, cx);
+                this.scroll_group_into_view(&saved.id, cx);
             });
         })
         .detach();

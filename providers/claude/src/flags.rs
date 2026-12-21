@@ -155,11 +155,13 @@ pub fn catalog() -> Vec<ModelChoice> {
         row("claude-fable-5-2", "Fable 5.2", false, 1_000_000),
         row("claude-fable-5-1", "Fable 5.1", false, 1_000_000),
         row("claude-fable-5", "Fable 5", false, 1_000_000),
+        row("claude-opus-5-6", "Opus 5.6", false, 1_000_000),
         row("claude-opus-5-5", "Opus 5.5", false, 1_000_000),
         row("claude-opus-5", "Opus 5", false, 1_000_000),
         row("claude-opus-4-8", "Opus 4.8", false, 1_000_000),
         row("claude-opus-4-7", "Opus 4.7", false, 1_000_000),
         row("claude-opus-4-6", "Opus 4.6", true, 0),
+        row("claude-sonnet-5-6", "Sonnet 5.6", false, 1_000_000),
         row("claude-sonnet-5-5", "Sonnet 5.5", false, 1_000_000),
         row("claude-sonnet-5", "Sonnet 5", false, 1_000_000),
         row("claude-sonnet-4-6", "Sonnet 4.6", true, 0),
@@ -245,6 +247,8 @@ mod tests {
             ("claude-fable-5-2", none.clone(), 1_000_000),
             ("claude-mythos-5-2", none.clone(), 1_000_000),
             ("claude-haiku-5-5", none.clone(), 1_000_000),
+            ("claude-opus-5-6", none.clone(), 1_000_000),
+            ("claude-sonnet-5-6", none.clone(), 1_000_000),
             ("claude-sonnet-4-6", flags(&[("context", "200k")]), 200_000),
             ("claude-opus-4-6", none.clone(), 200_000),
             ("claude-sonnet-4-6", flags(&[("context", "1m")]), 1_000_000),
@@ -373,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_tracks_fable_52() {
+    fn catalog_tracks_latest() {
         let rows = |pred: &dyn Fn(&str) -> bool| {
             catalog()
                 .into_iter()
@@ -388,7 +392,11 @@ mod tests {
         );
         assert_eq!(
             rows(&|r| r.contains("opus") && !r.contains("opus-4")),
-            "claude-code/claude-opus-5-5 Opus 5.5,claude-code/claude-opus-5 Opus 5"
+            "claude-code/claude-opus-5-6 Opus 5.6,claude-code/claude-opus-5-5 Opus 5.5,claude-code/claude-opus-5 Opus 5"
+        );
+        assert_eq!(
+            rows(&|r| r.contains("sonnet") && !r.contains("sonnet-4")),
+            "claude-code/claude-sonnet-5-6 Sonnet 5.6,claude-code/claude-sonnet-5-5 Sonnet 5.5,claude-code/claude-sonnet-5 Sonnet 5"
         );
     }
 }

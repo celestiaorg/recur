@@ -88,23 +88,23 @@ impl Drivers for Maker {
         _: &'static str,
     ) -> futures::future::BoxFuture<'_, std::result::Result<Artifact, String>> {
         let dir = self.0.tmp.path().join("host");
-        Box::pin(async move {
-            std::fs::create_dir_all(&dir).unwrap();
-            for f in ["recur-host", "recur-cli"] {
-                std::fs::write(dir.join(f), f).unwrap();
-            }
-            Artifact::local(&dir, "1.0.0", 1)
-        })
+        Box::pin(async move { Artifact::local(&dir, "1.0.0", 1) })
     }
 }
 
 impl Cloud {
     pub fn new(turns: &Turns) -> Arc<Self> {
+        let tmp = tempfile::Builder::new()
+            .prefix("cl")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let host = tmp.path().join("host");
+        std::fs::create_dir(&host).unwrap();
+        for f in ["recur-host", "recur-cli"] {
+            std::fs::write(host.join(f), f).unwrap();
+        }
         Arc::new(Self {
-            tmp: tempfile::Builder::new()
-                .prefix("cl")
-                .tempdir_in("/tmp")
-                .unwrap(),
+            tmp,
             boxes: Mutex::default(),
             snapshots: Mutex::default(),
             faults: Mutex::default(),

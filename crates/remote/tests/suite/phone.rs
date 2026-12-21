@@ -533,6 +533,7 @@ async fn a_phone_opens_a_workspaces_artifacts() {
                     ..art("a4", ArtifactKind::Json, "")
                 },
                 art("a5", ArtifactKind::Json, "../../LOOP-1/artifacts/x.txt"),
+                art("a6", ArtifactKind::Html, "a6.html"),
             ])
         })
         .fetch_asset(|_, url| {
@@ -540,6 +541,7 @@ async fn a_phone_opens_a_workspaces_artifacts() {
                 "/workspaces/LOOP-2231/artifacts/a1.png" => vec![1, 2, 3],
                 "/workspaces/LOOP-2231/artifacts/a2.md" => b"# Hi".to_vec(),
                 "/workspaces/LOOP-2231/artifacts/a3.html" => b"<script>x</script>".to_vec(),
+                "/workspaces/LOOP-2231/artifacts/a6.html" => vec![b'x'; 17 << 20],
                 _ => return Err(AssetError::not_found()),
             };
             Ok(Asset {
@@ -570,6 +572,19 @@ async fn a_phone_opens_a_workspaces_artifacts() {
         let f = raw.call(n, "phone.artifact", open(id)).await;
         assert!(f["ok"].is_null(), "{f}");
     }
+    // Larger than a host's frame: it comes in pieces.
+    raw.send(json!({ "type": "call", "id": 8, "method": "phone.artifact", "args": open("a6") }))
+        .await;
+    let mut whole = String::new();
+    loop {
+        let f = raw.expect("part").await;
+        whole.push_str(f["data"].as_str().unwrap());
+        if f["last"] == true {
+            break;
+        }
+    }
+    let f: Value = serde_json::from_str(&whole).unwrap();
+    assert_eq!(f["ok"]["text"].as_str().map(str::len), Some(17 << 20));
 }
 
 #[tokio::test]

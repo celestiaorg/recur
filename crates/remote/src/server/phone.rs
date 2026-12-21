@@ -101,8 +101,6 @@ const MODES: [&str; 4] = ["agent", "ask", "plan", "review"];
 const MAX_ROWS: usize = 200;
 const MAX_FINDINGS: usize = 50;
 const MAX_ARTIFACTS: usize = 50;
-/// Base64 keeps an image under the 16 MiB frame.
-const MAX_ARTIFACT: usize = 8 << 20;
 const MAX_HITS: usize = 25;
 const MAX_PIC: usize = 32 * 1024;
 const MAX_THINKING: usize = 8 * 1024;
@@ -1711,12 +1709,6 @@ async fn artifact(s: &Services, ws: &str, id: &str) -> Result<Value> {
         .await
         .map_err(|e| CallError::new(ErrorCode::Service, e.message))?
         .body;
-    if body.len() > MAX_ARTIFACT {
-        return Err(CallError::new(
-            ErrorCode::Service,
-            "this artifact is too large for a phone",
-        ));
-    }
     // HTML travels as text for the sandbox. Only sanitized Markdown goes into the page.
     let mime = match a.kind {
         ArtifactKind::Png => "image/png",

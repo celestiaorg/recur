@@ -7,6 +7,30 @@ description: What changed in each Recur release
 
 Notable changes in each Recur release. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Downloads for every version are on [GitHub releases](https://github.com/celestiaorg/recur/releases).
 
+## [0.9.5](https://github.com/celestiaorg/recur/releases/tag/v0.9.5) - 2026-12-21
+
+### Added
+
+- Each workflow can start with its own policy. Pick one for each workflow in **Settings → Workflows**. New Task, schedules, the chat and the phone switch to that workflow's policy when you pick the workflow.
+- Edit the Cautious, Balanced and Aggressive policies, or add your own, in **Settings → Workflows → Policies**. Reset brings back a shipped policy's values.
+- **Update with base before review** in a project's Pull requests settings: when you start Review & fix (or another workflow that opens on a review), Recur first brings a clean branch up to date with its latest base. It never pushes or stashes. A branch with uncommitted changes or conflicts is reviewed as is, and the chat says why.
+- Select output in a terminal and press ⌘L (Ctrl+Shift+L on Linux) to quote it in the draft along with the terminal it came from. With nothing selected, the shortcut mentions the terminal.
+- Drag a terminal tab into the chat to mention it.
+
+### Fixed
+
+- A workflow review that finds a problem but cannot record it fails with the reason and offers Retry, instead of passing as clean.
+- A workflow phase that fails and is skipped, such as the on-demand security review, says so in the feed and sends a notification.
+- Antigravity (Gemini) agents in a sandbox can use Recur's tools again, so a review there files its findings.
+- Recur's own tools no longer ask for permission when Antigravity 1.6 calls them, and they show with their usual cards in the chat.
+- Pressing ⌘L (Ctrl+L on Linux) with text selected in a Markdown preview mentions the file at the exact source lines and columns of the selection, as selecting the same text in the editor would, instead of attaching the whole file.
+- The context usage popover no longer has the composer's border and send button drawn over it.
+- The "…" on a truncated chat tab title shimmers with the rest of the title while the agent is running.
+- New group in a long sidebar scrolls to the new group's name field.
+- On the phone, HTML artifacts open as interactive previews instead of source code, and the viewer shows a loading indicator as soon as you open any artifact.
+- Artifacts over 8 MB open on the phone instead of failing with "this artifact is too large for a phone".
+- On the phone, you can pinch to zoom and pan across an image without the chat showing through around the edges.
+
 ## [0.9.4](https://github.com/celestiaorg/recur/releases/tag/v0.9.4) - 2026-12-17
 
 ### Added

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{Modifiers, TestAppContext, point, px};
+use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 use parking_lot::Mutex;
 use recur_domain::{AgentSkill, Artifact, ChatItem, Finding, WorkspaceChatTab};
 use recur_services::api::PromptResultDto;
@@ -1816,6 +1816,80 @@ async fn typing_at_lists_terminals_and_inserts_a_chip(cx: &mut TestAppContext) {
     assert!(h.has("chip:dev"));
     send_click(&mut h);
     assert!(texts(&sent)[0].contains("@terminal:term-dev-1"));
+}
+
+fn open_dev_terminal(h: &mut H) {
+    let state = h.state.clone();
+    h.cx.update(|_, cx| state.update(cx, |s, cx| s.set_terminal_dock_open(WS, true, cx)));
+    h.wait(500);
+    assert!(h.has("tab-chip:term-tab-term-dev-1:on"));
+}
+
+fn dev_terminal_opts() -> Overrides {
+    Overrides::default().list_terminals(|_, _| {
+        Ok(vec![TermInfo {
+            id: "term-dev-1".into(),
+            workspace_id: WS.into(),
+            title: "dev".into(),
+            ..Default::default()
+        }])
+    })
+}
+
+fn drag(h: &mut H, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) {
+    let none = Modifiers::none();
+    h.cx.simulate_mouse_move(from, None, none);
+    h.cx.simulate_mouse_down(from, MouseButton::Left, none);
+    h.settle();
+    for i in 1..=4 {
+        let p = from + (to - from) * (i as f32 / 4.);
+        h.cx.simulate_mouse_move(p, Some(MouseButton::Left), none);
+        h.settle();
+    }
+    h.cx.simulate_mouse_up(to, MouseButton::Left, none);
+    h.wait(300);
+}
+
+#[gpui::test]
+async fn dragging_the_only_terminal_tab_onto_the_chat_mentions_it(cx: &mut TestAppContext) {
+    let mut h = boot(cx, dev_terminal_opts());
+    open_dev_terminal(&mut h);
+    h.fill("see");
+    let tab = h.bounds("tab-chip:term-tab-term-dev-1:on").expect("tab");
+    let chat = h.bounds("chat").expect("chat");
+    drag(&mut h, tab.center(), chat.center());
+    assert_eq!(h.input(), "see @terminal:term-dev-1 ");
+    assert!(h.has("chip:dev"));
+}
+
+#[gpui::test]
+async fn cmd_l_quotes_the_terminal_selection_after_its_tab(cx: &mut TestAppContext) {
+    use recur_engine::view::composer::Segment;
+    let mut h = boot(cx, dev_terminal_opts());
+    open_dev_terminal(&mut h);
+    h.fill("why?");
+    h.dispatch(AppEvent::Term(recur_term::Event::Data {
+        id: "term-dev-1".into(),
+        viewer: 0,
+        answer: true,
+        data: b"\x1b[2J\x1b[Herror: boom".to_vec(),
+    }));
+    h.wait(100);
+    let pane = h.bounds("term-pane:term-dev-1").expect("pane");
+    let y = pane.top() + px(28.);
+    drag(
+        &mut h,
+        gpui::point(pane.left() + px(9.), y),
+        gpui::point(pane.right() - px(40.), y),
+    );
+    h.keys(if cfg!(target_os = "macos") {
+        "cmd-l"
+    } else {
+        "ctrl-shift-l"
+    });
+    h.wait(100);
+    let quote = Segment::Quote("error: boom".into()).wire();
+    assert_eq!(h.input(), format!("why?\n@terminal:term-dev-1 {quote}"));
 }
 
 #[gpui::test]

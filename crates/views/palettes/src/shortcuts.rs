@@ -254,6 +254,12 @@ pub const SHORTCUTS: &[(&str, &str, &str, &[&str])] = &[
     ("Explorer", "Copy relative path", "⇧⌥⌘C", &[]),
     ("Explorer", "Reveal in Finder", "⌥⌘R", &[]),
     ("Terminal", "New terminal tab", "⌘T", &[]),
+    (
+        "Terminal",
+        "Add terminal / selected output to chat",
+        "⌘L",
+        &["@ terminal", "mention", "quote", "composer"],
+    ),
     ("Terminal", "Close terminal tab", "⌘W", &[]),
     ("Terminal", "Previous / next tab", "⌥⌘← ⌥⌘→", &[]),
 ];

@@ -81,6 +81,13 @@ pub struct ArtifactDrag {
     pub title: String,
 }
 
+/// The intra-app drag payload of a workspace's terminal tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalDrag {
+    pub id: String,
+    pub title: String,
+}
+
 /// `normalizeFileDragPaths`: trim, forward slashes, no leading slash, dedupe.
 pub fn normalize_file_drag_paths(paths: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();

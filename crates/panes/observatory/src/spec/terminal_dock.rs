@@ -485,6 +485,66 @@ async fn dragging_a_terminal_tab_reorders_the_strip_and_survives_remount(cx: &mu
     assert_eq!(ids, vec!["sess-2", "sess-1"]);
 }
 
+#[gpui::test]
+async fn a_click_that_drifts_a_little_still_selects_the_terminal_tab(cx: &mut TestAppContext) {
+    let t = Term::default();
+    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
+    open_dock(&mut h);
+    h.click("term-act:new");
+    h.wait(100);
+    assert_eq!(active_term(&mut h), "sess-2");
+    let first = h.bounds("tab-chip:term-tab-sess-1").expect("first");
+    h.drag_points(
+        first.center(),
+        first.center() + gpui::point(gpui::px(3.), gpui::px(0.)),
+    );
+    assert_eq!(active_term(&mut h), "sess-1");
+    assert!(t.calls("ReorderTerminals").is_empty());
+}
+
+/// A tab on its way to the chat crosses its neighbors without moving them.
+#[gpui::test]
+async fn dragging_a_terminal_tab_off_the_strip_keeps_the_order(cx: &mut TestAppContext) {
+    let t = Term::default();
+    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
+    open_dock(&mut h);
+    h.click("term-act:new");
+    h.wait(100);
+    let first = h.bounds("tab-chip:term-tab-sess-1").expect("first");
+    let second = h.bounds("tab-chip:term-tab-sess-2:on").expect("second");
+    h.drag_points(
+        second.center(),
+        gpui::point(first.left(), first.top() - gpui::px(120.)),
+    );
+    h.wait(300);
+    let ids: Vec<String> = dock_tabs(&mut h).into_iter().map(|t| t.0).collect();
+    assert_eq!(ids, vec!["sess-1", "sess-2"]);
+    assert!(t.calls("ReorderTerminals").is_empty());
+}
+
+#[gpui::test]
+async fn cmd_l_in_the_terminal_adds_its_tab_not_the_open_file(cx: &mut TestAppContext) {
+    use crate::obs::ObservatoryEvent;
+    let t = Term::default();
+    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
+    h.open("src/main.go");
+    open_dock(&mut h);
+    h.click("term-pane:sess-1");
+    h.keys(&dock_chord("l"));
+    h.wait(100);
+    let events = h.events.borrow();
+    assert!(events.contains(&ObservatoryEvent::AddTerminalMention {
+        id: "sess-1".into(),
+        title: "zsh".into(),
+        selection: String::new(),
+    }));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, ObservatoryEvent::AddEditorMention { .. }))
+    );
+}
+
 /// The selected workspace stays active behind the Terminals page: its dock leaves the page's
 /// ⌘T / ⌘W alone.
 #[gpui::test]

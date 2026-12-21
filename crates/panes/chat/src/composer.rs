@@ -30,7 +30,7 @@ use recur_services::api::{PromptActionInfo, PromptCompleteHitDto, PromptComplete
 use recur_ui::logic::fuzzy::{fuzzy_filter_prepared, prepare_fuzzy};
 use recur_ui::widgets::toasts::ToastKind;
 use recur_view_core::chat::{WorkspaceArtifact, WorkspaceTerminalTab};
-use recur_view_core::file_drag::ArtifactDrag;
+use recur_view_core::file_drag::{ArtifactDrag, TerminalDrag};
 use recur_view_core::file_drag::{classify_os_drop, encode_chat_drop_id, is_chipable_file_path};
 use recur_view_core::toast;
 
@@ -1736,8 +1736,10 @@ impl AgentChat {
 
     // ---- inserting chips and drafts ----
 
-    pub(crate) fn quote_transcript_selection(
+    /// A quote chip on its own line at the end of the draft, after the chip it came `from`.
+    pub(crate) fn append_quote(
         &mut self,
+        from: Option<Segment>,
         text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1745,6 +1747,9 @@ impl AgentChat {
         self.doc.move_to(self.doc.text.len(), false);
         if !self.doc.is_empty() && !self.doc.text.ends_with('\n') {
             self.doc.break_line();
+        }
+        if let Some(from) = from {
+            self.doc.insert_chip(from, true);
         }
         self.doc.insert_chip(Segment::Quote(text.to_owned()), false);
         self.after_edit(true, cx);
@@ -1777,6 +1782,30 @@ impl AgentChat {
         }
         let dir = recur_engine::view::composer::is_dir_chip_path(&chip);
         self.insert_chip_at_caret(Segment::File { path: chip, dir }, window, cx);
+    }
+
+    /// An `@terminal` chip at the caret, or with a `selection` at the end of the draft with the
+    /// selected text quoted after it.
+    pub fn insert_terminal_mention(
+        &mut self,
+        id: &str,
+        title: &str,
+        selection: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.props.readonly {
+            return;
+        }
+        let chip = Segment::Terminal {
+            id: id.to_owned(),
+            title: title.to_owned(),
+        };
+        if selection.trim().is_empty() {
+            self.insert_chip_at_caret(chip, window, cx);
+        } else {
+            self.append_quote(Some(chip), selection, window, cx);
+        }
     }
 
     /// An `@workspace` / `@project` chip at the caret (Inbox "Ask Recur"), titled from state.
@@ -2072,6 +2101,19 @@ impl AgentChat {
         };
         self.insert_chip_at_caret(chip, window, cx);
         self.prefetch_artifacts(cx);
+    }
+
+    pub(crate) fn drop_terminal(
+        &mut self,
+        drag: &TerminalDrag,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_drop_over = false;
+        if self.app_surface() {
+            return;
+        }
+        self.insert_terminal_mention(&drag.id, &drag.title, "", window, cx);
     }
 
     /// `files.dropped` routed to this tab by its `data-chat-drop` id.

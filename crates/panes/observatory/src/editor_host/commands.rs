@@ -922,15 +922,6 @@ impl Observatory {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.props.can_add_editor_mention {
-            return;
-        }
-        if !self
-            .panels_on(recur_view_core::prefs::PanelSide::Left, cx)
-            .contains(&recur_view_core::prefs::CodePanelKey::Maestro)
-        {
-            return;
-        }
         self.sync_editors(window, cx);
         let use_split = self.focused_pane == Pane::Split && self.split_editor.is_some();
         let path = if use_split && !self.split_path.is_empty() {
@@ -960,18 +951,39 @@ impl Observatory {
         };
         let (start_line, end_line) = lines.unwrap_or((0, 0));
         let (start_col, end_col) = cols.unwrap_or((0, 0));
+        self.emit_to_chat(
+            crate::obs::ObservatoryEvent::AddEditorMention {
+                path,
+                start_line,
+                end_line,
+                start_col,
+                end_col,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Shows the agent chat, then hands it `ev`. Nothing without a chat to take it.
+    pub(crate) fn emit_to_chat(
+        &mut self,
+        ev: crate::obs::ObservatoryEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.props.can_add_editor_mention {
+            return;
+        }
+        if !self
+            .panels_on(recur_view_core::prefs::PanelSide::Left, cx)
+            .contains(&recur_view_core::prefs::CodePanelKey::Maestro)
+        {
+            return;
+        }
         let focus = self.focus_agent_panel(window, cx);
         cx.spawn(async move |this, cx| {
             focus.await;
-            let _ = this.update(cx, |_, cx| {
-                cx.emit(crate::obs::ObservatoryEvent::AddEditorMention {
-                    path,
-                    start_line,
-                    end_line,
-                    start_col,
-                    end_col,
-                });
-            });
+            let _ = this.update(cx, |_, cx| cx.emit(ev));
         })
         .detach();
     }

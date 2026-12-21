@@ -37,6 +37,8 @@ use recur_view_core::run::{run_label, workspace_run, workspace_runs};
 use recur_view_core::{AppState, call};
 use recur_view_review::style::hsla;
 
+use crate::obs::ObservatoryEvent;
+
 /// Session calls a pane makes, through `TerminalService`: the desktop's PTY manager, or another
 /// machine's.
 pub struct ServicesBackend(pub Services);
@@ -140,6 +142,12 @@ pub struct Tab {
 #[derive(Clone, Debug, PartialEq)]
 pub enum DockEvent {
     TabsChanged(usize),
+    /// ⌘L: the tab and its selected text (empty without a selection).
+    AddToChat {
+        id: String,
+        title: String,
+        selection: String,
+    },
 }
 
 /// The props `<TerminalDock>` took.
@@ -1387,6 +1395,21 @@ impl TerminalDock {
             DockKey::Rotate(dir) => self.rotate_tab(dir, window, cx),
             DockKey::NewTab => self.spawn(None, true, window, cx).detach(),
             DockKey::CloseTab => self.close_active_tab(window, cx),
+            DockKey::AddToChat => {
+                let Some(tab) = self.tabs.iter().find(|t| t.id == self.active_id) else {
+                    return;
+                };
+                let selection = self
+                    .panes
+                    .get(&tab.id)
+                    .map(|p| p.read(cx).selection_text().trim_end().to_owned())
+                    .unwrap_or_default();
+                cx.emit(DockEvent::AddToChat {
+                    id: tab.id.clone(),
+                    title: tab.title.clone(),
+                    selection,
+                });
+            }
         }
     }
 
@@ -1455,7 +1478,9 @@ impl TerminalDock {
             !recur_view_core::run::workspace_dev_cmd(&ws, &s.workspaces, &s.projects).is_empty();
         let (run_name, running) = self.dock_run(cx);
         let lit = self.props.lit;
-        let n = self.tabs.len();
+        let to_chat = !self.global();
+        // A lone tab still drags to the chat.
+        let drags = to_chat || self.tabs.len() > 1;
         let live_bg = self
             .tabs
             .iter()
@@ -1468,7 +1493,7 @@ impl TerminalDock {
         .chrome(true)
         .surface(term_bg)
         .active_key(SharedString::from(self.active_id.clone()))
-        .can_start(move |_| n > 1)
+        .can_start(move |_| drags)
         .on_reorder({
             let me = cx.entity().downgrade();
             move |order, before, _, cx| {
@@ -1486,7 +1511,13 @@ impl TerminalDock {
             .active(self.active_id == tab.id)
             .lit(lit)
             .muted(tab.exited)
-            .reorderable(n > 1)
+            .reorderable(drags)
+            .when(to_chat, |c| {
+                c.drag_payload(recur_view_core::file_drag::TerminalDrag {
+                    id: tab.id.clone(),
+                    title: tab.title.clone(),
+                })
+            })
             .when(tab.background, |c| {
                 c.icon(ChipIcon::App(IconName::Activity, None))
                     .title(format!("{} (background process)", tab.title))
@@ -1777,6 +1808,7 @@ pub(crate) enum DockKey {
     Rotate(i32),
     NewTab,
     CloseTab,
+    AddToChat,
 }
 
 pub(crate) fn dock_key(
@@ -1834,6 +1866,7 @@ pub(crate) fn dock_key(
     match key {
         "t" => Some(DockKey::NewTab),
         "w" if has_active => Some(DockKey::CloseTab),
+        "l" if has_active => Some(DockKey::AddToChat),
         _ => None,
     }
 }
@@ -2006,11 +2039,29 @@ impl crate::obs::Observatory {
                     d.set_main_bounds(main);
                     d
                 });
-                let sub = cx.guarded_subscribe(&d, |o, _, ev: &DockEvent, cx| {
-                    let DockEvent::TabsChanged(n) = ev;
-                    o.term_tab_count = *n;
-                    o.sync_side_effects(cx);
-                });
+                let sub = cx.guarded_subscribe_in(
+                    &d,
+                    window,
+                    |o, _, ev: &DockEvent, window, cx| match ev {
+                        DockEvent::TabsChanged(n) => {
+                            o.term_tab_count = *n;
+                            o.sync_side_effects(cx);
+                        }
+                        DockEvent::AddToChat {
+                            id,
+                            title,
+                            selection,
+                        } => o.emit_to_chat(
+                            ObservatoryEvent::AddTerminalMention {
+                                id: id.clone(),
+                                title: title.clone(),
+                                selection: selection.clone(),
+                            },
+                            window,
+                            cx,
+                        ),
+                    },
+                );
                 let focus = d.read(cx).focus.clone();
                 self.dock_subs = vec![sub];
                 self.dock_subs.extend(self.watch_zone(&focus, window, cx));
@@ -2061,6 +2112,7 @@ mod tests {
         assert_eq!(on("cmd-t", true), Some(DockKey::NewTab));
         assert_eq!(on("cmd-w", true), Some(DockKey::CloseTab));
         assert_eq!(on("cmd-f", true), Some(DockKey::OpenFind));
+        assert_eq!(on("cmd-l", true), Some(DockKey::AddToChat));
         assert_eq!(on("cmd-alt-left", true), Some(DockKey::Rotate(-1)));
         assert_eq!(on("cmd-alt-right", true), Some(DockKey::Rotate(1)));
         // Copy / paste ride the app's own Edit menu on macOS.
@@ -2073,12 +2125,13 @@ mod tests {
     #[test]
     fn off_macos_bare_ctrl_chords_stay_with_the_shell() {
         // Ctrl+T / Ctrl+W / Ctrl+F are readline keys; Ctrl+C is the interrupt.
-        for s in ["ctrl-t", "ctrl-w", "ctrl-f", "ctrl-c", "ctrl-v"] {
+        for s in ["ctrl-t", "ctrl-w", "ctrl-f", "ctrl-l", "ctrl-c", "ctrl-v"] {
             assert_eq!(on(s, false), None, "{s}");
         }
         assert_eq!(on("ctrl-shift-t", false), Some(DockKey::NewTab));
         assert_eq!(on("ctrl-shift-w", false), Some(DockKey::CloseTab));
         assert_eq!(on("ctrl-shift-f", false), Some(DockKey::OpenFind));
+        assert_eq!(on("ctrl-shift-l", false), Some(DockKey::AddToChat));
         assert_eq!(on("ctrl-shift-c", false), Some(DockKey::Copy));
         assert_eq!(on("ctrl-shift-v", false), Some(DockKey::Paste));
         // In the find field, the chord copies the query, not the screen.

@@ -43,7 +43,7 @@ pub struct ObservatoryProps {
     pub agent_tabs: bool,
     /// The host handles `FixFindings` (`onFixFindings`).
     pub can_fix_findings: bool,
-    /// The host handles `AddEditorMention` (`onAddEditorMention`).
+    /// The host handles `AddEditorMention` (`onAddEditorMention`) and `AddTerminalMention`.
     pub can_add_editor_mention: bool,
     /// Cover the editor and files while the worktree allocates; the chat stays usable.
     pub main_blocked: bool,
@@ -128,6 +128,12 @@ pub enum ObservatoryEvent {
         end_line: usize,
         start_col: usize,
         end_col: usize,
+    },
+    /// A terminal tab for the draft, with its selected text (empty: just the tab).
+    AddTerminalMention {
+        id: String,
+        title: String,
+        selection: String,
     },
     /// Put keys in the visible agent composer (`focusAgentComposer`).
     FocusAgentComposer,

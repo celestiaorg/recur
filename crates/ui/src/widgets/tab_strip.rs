@@ -3,13 +3,13 @@
 
 use crate::motion::{self, Easing};
 use crate::theme::Theme;
-use crate::widgets::tab_chip::TabChip;
+use crate::widgets::tab_chip::{Click, TabChip};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Bounds, CursorStyle, ElementId, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
-    canvas, deferred, div, point, px,
+    AnyElement, App, Bounds, ClickEvent, CursorStyle, ElementId, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, RenderOnce, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Window, canvas, deferred, div, point, px,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -21,6 +21,8 @@ const FLIP: Duration = Duration::from_millis(180);
 const SETTLE: Duration = Duration::from_millis(200);
 const EDGE: f32 = 28.;
 const EDGE_STEP: f32 = 12.;
+/// How far off the strip a chip with a payload still reorders.
+const AWAY: f32 = 12.;
 /// Matches Safari's smooth `scrollIntoView` for a tab hop.
 const SMOOTH: Duration = Duration::from_millis(280);
 
@@ -142,6 +144,8 @@ struct Press {
 struct Drag {
     press: Option<Press>,
     active: bool,
+    /// A chip with a payload is off the strip: the tabs keep the order they had.
+    away: bool,
     from: Option<SharedString>,
     /// Float top-left, window coordinates.
     pos: Point<Pixels>,
@@ -371,6 +375,11 @@ impl TabStrip {
         });
         let keys: Vec<SharedString> = self.items.iter().map(|i| i.key.clone()).collect();
         let reorderable = self.on_reorder.is_some();
+        let leaves: HashMap<SharedString, Click> = self
+            .items
+            .iter()
+            .filter_map(|i| Some((i.key.clone(), i.chip.payload_click()?)))
+            .collect();
 
         // Live drag order, or the caller's order.
         state.update(cx, |s, _| {
@@ -498,7 +507,9 @@ impl TabStrip {
             let reorder = self.on_reorder.clone();
             canvas(
                 |_, _, _| {},
-                move |bounds, _, window, cx| track(&st, bounds, reorder.clone(), window, cx),
+                move |bounds, _, window, cx| {
+                    track(&st, bounds, leaves, reorder.clone(), window, cx)
+                },
             )
             .absolute()
             .top_0()
@@ -822,8 +833,12 @@ fn reorder_by_pointer_x(s: &mut State, x: f32, now: Instant) {
             mids.push(f32::from(b.left()) + f32::from(b.size.width) / 2.);
         }
     }
-    let insert_at = insert_index_from_pointer_x(&mids, x);
-    let next = reorder_by_insert(&s.drag.order, from_ix as isize, insert_at);
+    let next = if s.drag.away {
+        restore_strip_order(&s.drag.order, &s.drag.before, |k| k.clone())
+    } else {
+        let insert_at = insert_index_from_pointer_x(&mids, x);
+        reorder_by_insert(&s.drag.order, from_ix as isize, insert_at)
+    };
     if next == s.drag.order {
         return;
     }
@@ -882,15 +897,17 @@ fn move_by(
 fn track(
     state: &gpui_kit::Entity<State>,
     strip_bounds: Bounds<Pixels>,
+    leaves: HashMap<SharedString, Click>,
     reorder: Option<Reorder>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (pressed, active, settle, pointer_x) = {
+    let (pressed, active, away, settle, pointer_x) = {
         let s = state.read(cx);
         (
             s.drag.press.is_some(),
             s.drag.active,
+            s.drag.away,
             s.drag.settle,
             s.drag.pointer_x,
         )
@@ -932,7 +949,9 @@ fn track(
         // Edge auto-scroll while the pointer sits in a 28px band.
         let left = f32::from(strip_bounds.left());
         let right = f32::from(strip_bounds.right());
-        let step = if pointer_x < left + EDGE {
+        let step = if away {
+            0.
+        } else if pointer_x < left + EDGE {
             -EDGE_STEP
         } else if pointer_x > right - EDGE {
             EDGE_STEP
@@ -953,6 +972,7 @@ fn track(
         }
     }
     let st = state.clone();
+    let clicks = leaves.clone();
     window.on_mouse_event(move |e: &MouseMoveEvent, _, window, cx| {
         let now = crate::motion::now(cx);
         let changed = st.update(cx, |s, _| {
@@ -969,6 +989,8 @@ fn track(
             }
             s.drag.pos = e.position - p.offset;
             s.drag.pointer_x = e.position.x.into();
+            s.drag.away = s.drag.from.as_ref().is_some_and(|k| leaves.contains_key(k))
+                && !strip_bounds.dilate(px(AWAY)).contains(&e.position);
             reorder_by_pointer_x(s, e.position.x.into(), now);
             true
         });
@@ -982,11 +1004,14 @@ fn track(
             return;
         }
         let now = crate::motion::now(cx);
-        st.update(cx, |s, _| {
+        let released = st.update(cx, |s, _| {
             if !s.drag.active {
-                s.drag.press = None;
                 s.drag.from = None;
-                return;
+                let key = s.drag.press.take()?.key;
+                let over = chip_index(&s.drag.order, &key)
+                    .and_then(|i| item_bounds(s, i))
+                    .is_some_and(|b| b.contains(&e.position));
+                return over.then_some(key);
             }
             // Settle the float onto the placeholder.
             let target = s
@@ -997,7 +1022,14 @@ fn track(
                 .and_then(|i| item_bounds(s, i))
                 .map_or(s.drag.pos, |b| b.origin);
             s.drag.settle = Some((s.drag.pos, target, now));
+            None
         });
+        // GPUI's payload drag starts, and cancels the click, below the strip's threshold.
+        if cx.has_active_drag()
+            && let Some(click) = released.and_then(|k| clicks.get(&k))
+        {
+            click(&ClickEvent::default(), window, cx);
+        }
         window.refresh();
     });
 }

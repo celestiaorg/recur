@@ -1002,6 +1002,15 @@ impl WorkspaceView {
                     c.insert_file_mention(&p, sl, el, sc, ec, window, cx)
                 });
             }
+            ObservatoryEvent::AddTerminalMention {
+                id,
+                title,
+                selection,
+            } => {
+                self.chat.update(cx, |c, cx| {
+                    c.insert_terminal_mention(id, title, selection, window, cx)
+                });
+            }
             ObservatoryEvent::FocusAgentComposer => {
                 self.chat.update(cx, |c, cx| c.focus_composer(window, cx));
             }

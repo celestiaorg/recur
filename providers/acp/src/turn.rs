@@ -542,8 +542,11 @@ struct Tool {
 
 impl Tool {
     fn merge(&mut self, u: &Value) {
+        let lazy = lazy_mcp_call(u);
         if !self.stepped {
-            if let Some(n) = u["name"].as_str() {
+            if let Some((name, _)) = &lazy {
+                self.tool.clone_from(name);
+            } else if let Some(n) = u["name"].as_str() {
                 self.tool = n.into();
             }
             if let Some(k) = u["kind"].as_str() {
@@ -553,7 +556,7 @@ impl Tool {
                 self.title = t.into();
             }
         }
-        match &u["rawInput"] {
+        match lazy.map_or(&u["rawInput"], |(_, args)| args) {
             Value::Null => {}
             Value::Object(m) if m.is_empty() => {}
             v => self.input = v.to_string(),
@@ -820,6 +823,14 @@ impl Gate {
             () = self.cancel.cancelled() => cancelled(),
         }
     }
+}
+
+/// The common name and the arguments of an MCP call Antigravity makes through
+/// its `call_mcp_tool`, which it does for tools it loads lazily (since 1.6).
+fn lazy_mcp_call(u: &Value) -> Option<(String, &Value)> {
+    let input = &u["rawInput"];
+    let (server, tool) = (input["ServerName"].as_str()?, input["ToolName"].as_str()?);
+    (u["name"] == "call_mcp_tool").then(|| (format!("mcp__{server}__{tool}"), &input["Arguments"]))
 }
 
 /// `mcp__<server>__<tool>` for an MCP call the agent names its own way:
@@ -1249,5 +1260,28 @@ mod tests {
             panic!()
         };
         assert_eq!(s.name, "mcp__recur__report_finding");
+
+        // Antigravity 1.6, as captured live.
+        let call = |status: &str| {
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "l", "name": "call_mcp_tool",
+                "kind": "execute", "title": "MCP Tool report_finding", "status": status,
+                "rawInput": {"Arguments": {"file": "a.py"}, "ServerName": "recur", "ToolName": "report_finding"}})
+        };
+        let evs = st.on_update(&call("in_progress"), false);
+        let AgentEvent::Step(s) = &evs[0] else {
+            panic!()
+        };
+        assert_eq!(
+            (s.name.as_str(), s.input.as_str()),
+            ("mcp__recur__report_finding", r#"{"file":"a.py"}"#)
+        );
+        let evs = st.on_update(&call("failed"), false);
+        let AgentEvent::ToolResult(r) = &evs[0] else {
+            panic!()
+        };
+        assert_eq!(
+            (r.name.as_str(), r.is_error),
+            ("mcp__recur__report_finding", true)
+        );
     }
 }

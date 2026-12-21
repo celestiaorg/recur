@@ -179,6 +179,26 @@ async fn take_on_fail_preserves_turn_error() {
 }
 
 #[tokio::test]
+async fn a_skipped_phase_failure_is_announced() {
+    let t = TestEngine::new(None);
+    add_ws(&t, "WS-skip", WorkspaceState::Reviewing, "reviewing");
+    let mut l = Walk::bare(&t.engine, "WS-skip");
+    let mut ph = phase("security", "", "");
+    ph.dispatch = "on_demand".into();
+    let err = LoopError::lost_finding("Security Reviewer", "server recur is not allowed");
+    let (next, done) = l
+        .take_on_fail(&CancellationToken::new(), &ph, Some(err))
+        .await;
+    assert_eq!((next.as_str(), done), ("", false), "still skipped");
+    let feed = t.store.feed("WS-skip").unwrap_or_default();
+    assert!(
+        feed.iter()
+            .any(|f| f.text.contains("security failed") && f.text.contains("not allowed")),
+        "{feed:?}"
+    );
+}
+
+#[tokio::test]
 async fn turn_context_uses_phase_timeout() {
     let t = TestEngine::new(None);
     let mut l = Walk::bare(&t.engine, "x");

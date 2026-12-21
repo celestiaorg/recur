@@ -75,7 +75,7 @@ agent's login hint (`agy`, `opencode auth login`) until a probe session opens.
 | Effort flag | the `thought_level` config option |
 | Read-only roles | the agent's `plan` mode when it has one; edit, delete and move requests are rejected |
 | Permissions | `session/request_permission` to Recur's permission callback; bypass auto-allows; Recur's own MCP tools never prompt |
-| Tool names | MCP calls normalized to `mcp__<server>__<tool>` (agy sends `mcp_<server>_<tool>`, OpenCode `<server>_<tool>`) |
+| Tool names | MCP calls normalized to `mcp__<server>__<tool>` (agy sends `mcp_<server>_<tool>`, or `call_mcp_tool` with the server and tool as arguments since 1.6; OpenCode `<server>_<tool>`) |
 | Cancel | `session/cancel`, then the process group is killed |
 | Steer | unsupported |
 | Usage | the `session/prompt` `usage` and `usage_update` (context size); dollar cost is not shown |
@@ -133,15 +133,17 @@ Manager's model proxy (`providers/acp/src/sandbox.rs`, `Provider::login`).
   for an older one, and Google answers its model calls signed with a unified
   login's token with 403 `PERMISSION_DENIED`). The proxy forwards
   `loadCodeAssist`, `streamGenerateContent`, `fetchAvailableModels`,
-  `fetchUserInfo` and `fetchAdminControls` of `daily-cloudcode-pa.googleapis.com`
-  with the Manager's token, read from its keychain item `gemini` (account
+  `fetchUserInfo`, `fetchAdminControls` and `listExperiments` of
+  `daily-cloudcode-pa.googleapis.com` with the Manager's token, read from its keychain item `gemini` (account
   `antigravity`, or `antigravity-unified` for an agy 1.6 sign-in while
   `~/.gemini/antigravity-unified-session` is there)
   or token file at each request and refreshed by `agy models`
   when it has under five minutes left; it answers `GET
   www.googleapis.com/oauth2/v2/userinfo` itself with a stand-in, so the
-  person's email and picture stay out of the box. Experiments, quota,
-  analytics, logging, config and the token refresh are refused.
+  person's email and picture stay out of the box. Quota, analytics,
+  logging, config and the token refresh are refused. Without the flags of
+  `listExperiments`, agy 1.6.0 connects to Recur's MCP server but offers the
+  model none of its tools, so a review there could not file a finding.
 
 ## Limitations
 

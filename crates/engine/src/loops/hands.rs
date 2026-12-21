@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use parking_lot::Mutex;
 use recur_agent::display::PLAN_MAX_PERSIST_CHARS;
 use recur_agent::{AgentEvent, TurnRequest};
 use recur_bundles::{
@@ -18,7 +19,7 @@ use crate::Engine;
 use crate::codes::loop_owner_code;
 use crate::loop_handle::EscalationAnswer;
 use crate::loops::converge::{cap_extension, policy_extend_rounds};
-use crate::loops::specialists::McpGuard;
+use crate::loops::specialists::{FindingWrites, McpGuard};
 use crate::plan::{cap_plan_for_persist, first_paragraph};
 use crate::publish::run_progress;
 use crate::roles::{
@@ -254,6 +255,9 @@ impl Engine {
             }
         };
         let _mcp = McpGuard::new(self, token);
+        let writes = Arc::new(Mutex::new(FindingWrites::new(
+            self.providers().for_model(&model),
+        )));
         let set = self.settings();
         let req = TurnRequest {
             workspace_id: ws.id.clone(),
@@ -272,7 +276,9 @@ impl Engine {
         };
         let (eng, id, code) = (Arc::clone(self), ws.id.clone(), rs.code.clone());
         let mut spec = AgentSpec::new(req);
+        let seen = Arc::clone(&writes);
         spec.emit = Some(Arc::new(move |ev: &AgentEvent| {
+            seen.lock().on_event(ev);
             if let AgentEvent::Init { session_id, .. } = ev {
                 eng.set_agent_session(&id, &code, session_id);
             }
@@ -284,7 +290,10 @@ impl Engine {
             Ok(r) if r.is_error => {
                 Some(crate::text::first_non_empty_str(&r.text, "<nil>").to_owned())
             }
-            Ok(_) => None,
+            Ok(_) => writes
+                .lock()
+                .lost()
+                .map(|why| format!("could not record a finding: {why}")),
             Err(e) => {
                 Some(crate::text::first_non_empty_str(&e.partial.text, &e.to_string()).to_owned())
             }

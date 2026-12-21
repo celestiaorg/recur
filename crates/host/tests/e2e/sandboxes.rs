@@ -857,6 +857,45 @@ fn cursor_opencode_and_antigravity_run_in_their_boxes_signed_by_the_manager() {
     });
 }
 
+/// Antigravity reaches Recur's tools in its box: a review there files its finding. Spends one
+/// small turn.
+#[test]
+#[ignore = "Docker, RECUR_TEST_SANDBOXES, and this machine's Antigravity login"]
+fn an_antigravity_review_files_its_finding_from_its_box() {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    rt.block_on(async {
+        let lab = Lab::signed_in().await;
+        let native = lab.profile("Native", |_| {}).await;
+        let start = SandboxStart {
+            provider: lab.provider.clone(),
+            profile: native,
+            start: WorkspaceStart {
+                project_id: lab.project.id.clone(),
+                base_branch: "main".into(),
+                mode: "review".into(),
+                model: "antigravity/gemini-4-hydrogen-low".into(),
+                text: "Review README.md. File exactly one finding on it: line 1, severity low, \
+                       message `Says too little`. Then answer with exactly: review over"
+                    .into(),
+                ..WorkspaceStart::default()
+            },
+            ..SandboxStart::default()
+        };
+        let manager = &lab.desk.services.manager;
+        let id = manager.start_sandbox(&start).await.expect("started");
+        lab.says(&id, 900, "review over").await;
+        for i in lab.desk.items(&id).await {
+            println!("{}: {} {}", i.role, i.tool, i.text);
+        }
+        let found = lab.desk.services.observatory.list_findings(&id).await;
+        let found = found.expect("findings");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].file, "README.md");
+        lab.act(&id, SandboxAction::Delete).await;
+        lab.becomes(&id, 120, "deleted", |b| b.deleted).await;
+    });
+}
+
 /// Recur's own loop runs in the box for a compatible endpoint and for ChatGPT, and the Manager
 /// signs their requests with its key and its ChatGPT login (fake ones, at the mock).
 #[test]

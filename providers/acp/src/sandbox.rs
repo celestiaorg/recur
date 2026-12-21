@@ -129,14 +129,16 @@ impl ModelLogin for OpenCodeLogin {
 const CLOUDCODE: &str = "daily-cloudcode-pa.googleapis.com";
 /// The bearer of a box's stand-in login.
 pub const AGY_STAND_IN: &str = "ya29.standin-recur";
-/// What a turn needs; experiments, quota, analytics, logging, config and the token refresh are
-/// refused. `userinfo` is answered here, so the person's email and picture stay out of the box.
+/// What a turn needs; quota, analytics, logging, config and the token refresh are refused.
+/// `listExperiments` has the flags without which agy offers the model no MCP tool. `userinfo` is
+/// answered here, so the person's email and picture stay out of the box.
 const AGY_ROUTES: &[Route] = &[
     Route::signed("POST", CLOUDCODE, "/v1internal:loadCodeAssist"),
     Route::signed("POST", CLOUDCODE, "/v1internal:streamGenerateContent"),
     Route::signed("POST", CLOUDCODE, "/v1internal:fetchAvailableModels"),
     Route::signed("POST", CLOUDCODE, "/v1internal:fetchUserInfo"),
     Route::signed("POST", CLOUDCODE, "/v1internal:fetchAdminControls"),
+    Route::signed("POST", CLOUDCODE, "/v1internal:listExperiments"),
     Route::answer(
         "GET",
         "www.googleapis.com",

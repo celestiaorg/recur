@@ -9,9 +9,10 @@ use recur_bundles::{
 use recur_domain::{Checkpoint, Group, WorkspaceState};
 use tokio_util::sync::CancellationToken;
 
+use crate::attention::chat_inbox::chat_inbox_target;
 use crate::loops::failure::LoopError;
 use crate::loops::{STATE_ADVANCE, Walk, board::BOARD_CAP_PHASE};
-use crate::text::html_escape;
+use crate::text::{html_escape, truncate};
 
 pub const ERR_VERIFY_REJECTED: &str = "verify rejected";
 pub const ERR_PHASE_FAILED: &str = "phase failed";
@@ -397,6 +398,23 @@ impl Walk {
         let err = err.unwrap_or_else(|| LoopError::msg(ERR_PHASE_FAILED));
         match action.as_str() {
             "skip" => {
+                if !cancel.is_cancelled() {
+                    let why = err.to_string();
+                    self.emit_feed(
+                        "MA",
+                        "Maestro",
+                        &format!(
+                            "Phase {} failed ({}): skipped, so its checks did not finish.",
+                            html_escape(&ph.id),
+                            html_escape(&why)
+                        ),
+                    );
+                    self.eng.publish_notify(
+                        &format!("The {} phase failed and was skipped", ph.id),
+                        &truncate(&why, 120),
+                        &chat_inbox_target(&self.id, &self.chat_code()),
+                    );
+                }
                 if ph.dispatch == "on_demand" {
                     return (String::new(), false);
                 }

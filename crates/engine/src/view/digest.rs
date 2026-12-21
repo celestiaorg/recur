@@ -60,7 +60,7 @@ pub fn finding_matches_ref(f: &DigestFindingRef, r: &str) -> bool {
     !r.is_empty() && (f.id == r || (!f.short_id.is_empty() && f.short_id == r))
 }
 
-fn is_report_finding_tool(tool: &str) -> bool {
+pub(crate) fn is_report_finding_tool(tool: &str) -> bool {
     tool.ends_with("__report_finding") || tool == "report_finding"
 }
 

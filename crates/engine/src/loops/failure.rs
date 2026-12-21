@@ -50,6 +50,19 @@ impl LoopError {
         }
     }
 
+    /// A Reviewer turn that ended well but could not record what it found.
+    pub fn lost_finding(role: &str, why: &str) -> Self {
+        let reason = format!("could not record a finding: {why}");
+        Self {
+            msg: format!("{role} turn failed: {reason}"),
+            turn: Some(TurnFailure {
+                role: role.to_owned(),
+                reason,
+                transient: true,
+            }),
+        }
+    }
+
     pub fn turn_failure(&self) -> Option<&TurnFailure> {
         self.turn.as_ref()
     }

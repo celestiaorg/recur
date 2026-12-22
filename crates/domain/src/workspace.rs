@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::serde_util::{is_false, is_zero};
-use crate::{Plan, TestResult, VerifyStep};
+use crate::{Plan, Released, TestResult, VerifyStep};
 
 string_enum! {
     /// The single dial that sets the Maestro's latitude within the hard rails
@@ -180,6 +180,9 @@ pub struct Workspace {
     /// When meaningful work last happened (unix ms). Zero on legacy rows.
     #[serde(skip_serializing_if = "is_zero")]
     pub last_activity_at: i64,
+    /// Places rows of several machines among each other (unix ms). Zero on legacy rows.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub created_at: i64,
     /// When the human last had this workspace as the visible shell (unix ms).
     #[serde(skip_serializing_if = "is_zero")]
     pub last_viewed_at: i64,
@@ -249,6 +252,14 @@ pub struct Workspace {
     /// The Agent-panel tab strip order (agent codes). Empty means the default.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub chat_tab_order: Vec<String>,
+
+    /// Grows by one with each owner. The store stamps it and `released` on
+    /// every write; changing them here has no effect.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub generation: i64,
+    /// Another machine owns this workspace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub released: Option<Released>,
 }
 
 impl Workspace {

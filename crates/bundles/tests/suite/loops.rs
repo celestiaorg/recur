@@ -460,3 +460,122 @@ fn policy_from_autonomy_maps() {
     );
     assert!(allowed_role_modes(VERB_ENSURE_PR, "x").is_empty());
 }
+
+#[test]
+fn user_policies_override_and_reset() {
+    let tmp = tempfile::tempdir().unwrap();
+    let user = tmp.path().to_string_lossy().into_owned();
+    let roots = DiscoverRoots {
+        user_dir: user.clone(),
+        default_dir: shipped_root(),
+    };
+    let shipped = discover_catalog(&roots).unwrap();
+    let mut balanced = find_policy(&shipped.policies, DEFAULT_POLICY_ID)
+        .unwrap()
+        .clone();
+    assert_eq!(fix_from(&balanced.findings_threshold), "medium");
+
+    balanced.max_rounds = 9;
+    balanced.findings_threshold = threshold_from("high");
+    save_user_policy(&user, &balanced).unwrap();
+    let mine = Policy {
+        id: new_policy_id("Night  shift!", &[]),
+        name: "Night shift".into(),
+        max_rounds: 3,
+        on_max_rounds: "proceed".into(),
+        plan_approval: "never".into(),
+        findings_threshold: threshold_from("info"),
+        ..Policy::default()
+    };
+    assert_eq!(mine.id, "user.policies.night-shift");
+    assert_eq!(
+        new_policy_id("Night shift", std::slice::from_ref(&mine.id)),
+        "user.policies.night-shift-2"
+    );
+    save_user_policy(&user, &mine).unwrap();
+
+    let cat = discover_catalog(&roots).unwrap();
+    let b = find_policy(&cat.policies, DEFAULT_POLICY_ID).unwrap();
+    assert_eq!((b.max_rounds, b.source_root.as_str()), (9, SOURCE_USER));
+    assert_eq!(fix_from(&b.findings_threshold), "high");
+    assert_eq!(b.timeout, "4h", "unedited fields are kept");
+    let n = find_policy(&cat.policies, &mine.id).unwrap();
+    assert_eq!(fix_from(&n.findings_threshold), "info");
+    assert_eq!(n.on_fail, "fail", "loader defaults apply");
+
+    let bad = Policy {
+        max_rounds: -1,
+        ..mine.clone()
+    };
+    assert!(save_user_policy(&user, &bad).is_err(), "invalid is refused");
+
+    remove_user_policy(&user, DEFAULT_POLICY_ID).unwrap();
+    let cat = discover_catalog(&roots).unwrap();
+    let b = find_policy(&cat.policies, DEFAULT_POLICY_ID).unwrap();
+    assert_eq!((b.max_rounds, b.source_root.as_str()), (4, SOURCE_DEFAULT));
+    assert!(find_policy(&cat.policies, &mine.id).is_some());
+}
+
+#[test]
+fn a_policy_saved_in_settings_wins_over_every_user_bundle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let user = tmp.path().to_string_lossy().into_owned();
+    let team = tmp.path().join("Team");
+    std::fs::create_dir_all(&team).unwrap();
+    std::fs::write(
+        team.join("bundle.toml"),
+        r#"
+[bundle]
+name = "Team"
+id = "team"
+version = "1.0.0"
+
+[[policy]]
+id = "team.policies.strict"
+name = "Strict"
+max_rounds = 3
+"#,
+    )
+    .unwrap();
+    let roots = DiscoverRoots {
+        user_dir: user.clone(),
+        default_dir: String::new(),
+    };
+    let strict = || {
+        let cat = discover_catalog(&roots).unwrap();
+        find_policy(&cat.policies, "team.policies.strict")
+            .unwrap()
+            .clone()
+    };
+    let mut p = strict();
+    p.max_rounds = 7;
+    save_user_policy(&user, &p).unwrap();
+    assert_eq!(
+        (strict().max_rounds, strict().bundle_name.as_str()),
+        (7, "Policies")
+    );
+    remove_user_policy(&user, &p.id).unwrap();
+    assert_eq!(
+        (strict().max_rounds, strict().bundle_name.as_str()),
+        (3, "Team")
+    );
+}
+
+#[test]
+fn any_policy_name_can_be_saved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let user = tmp.path().to_string_lossy().into_owned();
+    let mut taken = Vec::new();
+    for name in ["रात की पाली", &"夜".repeat(60), &"night ".repeat(30), "!"] {
+        let id = new_policy_id(name, &taken);
+        let p = Policy {
+            id: id.clone(),
+            name: name.into(),
+            max_rounds: 3,
+            ..Policy::default()
+        };
+        save_user_policy(&user, &p).unwrap();
+        taken.push(id);
+    }
+    assert_eq!(taken[1], "user.policies.policy-2");
+}

@@ -72,11 +72,14 @@ fn message_child_schema_requires_workspace_and_message() {
 }
 
 #[test]
-fn create_workspace_description_prefers_child() {
+fn create_workspace_description_says_when_a_child_pays_off() {
     let tools = host_tools();
     let tool = tools
         .iter()
         .find(|t| t.name() == "create_workspace")
         .unwrap();
-    assert!(tool.description().contains("Prefer a child"));
+    assert!(
+        tool.description()
+            .contains("pays off for independent tasks")
+    );
 }

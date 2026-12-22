@@ -122,6 +122,19 @@ async fn loop_code_tab_opens_the_editor_for_a_changed_file(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn cmd_l_from_the_editor_adds_a_file_mention(cx: &mut TestAppContext) {
+    let mut h = mount(cx, Overrides::default(), |_| {}, |_| {});
+    open_main_go(&mut h);
+    h.click("view-mode:Code");
+    h.focus_editor();
+    h.keys("secondary-l");
+    assert!(h.events.borrow().iter().any(|event| matches!(
+        event,
+        crate::obs::ObservatoryEvent::AddEditorMention { path, .. } if path == "src/main.go"
+    )));
+}
+
+#[gpui::test]
 async fn save_keeps_the_file_tab_selected(cx: &mut TestAppContext) {
     let writes = Calls::default();
     let w = writes.clone();
@@ -724,7 +737,7 @@ fn markdown(body: &str) -> Asset {
     }
 }
 
-fn artifact_assets(bodies: Vec<(&'static str, &'static str)>) -> Overrides {
+pub(super) fn artifact_assets(bodies: Vec<(&'static str, &'static str)>) -> Overrides {
     Overrides::default().fetch_asset(move |_, url| {
         match bodies.iter().find(|(p, _)| url.ends_with(p)) {
             Some((_, b)) => Ok(markdown(b)),
@@ -740,7 +753,7 @@ fn created(workspace_id: &str, artifact: Artifact) -> AppEvent {
     })
 }
 
-fn presented(workspace_id: &str, artifact: Artifact) -> AppEvent {
+pub(super) fn presented(workspace_id: &str, artifact: Artifact) -> AppEvent {
     AppEvent::ArtifactPresented(ArtifactEvent {
         workspace_id: workspace_id.into(),
         artifact,
@@ -840,7 +853,47 @@ fn artifact_in(workspace: &str, id: &str, title: &str) -> Artifact {
     }
 }
 
-fn artifact(id: &str, title: &str) -> Artifact {
+#[gpui::test]
+async fn a_presented_artifact_leaves_a_hidden_center_hidden_and_counts_as_unseen(
+    cx: &mut TestAppContext,
+) {
+    let opts = artifact_assets(vec![("art-1.md", "# Report\n")]);
+    let mut h = mount(cx, opts, |_| {}, |_| {});
+    h.click("obs-center-toggle");
+    h.event(presented(WS, artifact("art-1", "Report")));
+    assert!(h.read(|o, cx| o.center_hidden(cx)));
+    assert!(h.open_files().is_empty());
+    assert_eq!(
+        h.read(|o, cx| o.pane_badge_count(CodePanelKey::Artifacts, cx)),
+        1
+    );
+}
+
+#[gpui::test]
+async fn an_artifact_presented_behind_pr_detail_leaves_a_hidden_center_hidden(
+    cx: &mut TestAppContext,
+) {
+    let opts = artifact_assets(vec![("art-1.md", "# Report\n")]);
+    let mut h = mount(cx, opts, |_| {}, |_| {});
+    h.click("obs-center-toggle");
+    h.state_update(|s, cx| {
+        let ws = s.workspaces.iter_mut().find(|w| w.id == WS).expect("ws");
+        ws.host_pr_id = "pr-old".into();
+        s.selected_pr_id = "pr-old".into();
+        s.view = recur_view_core::ViewName::PrDetail;
+        cx.notify();
+    });
+    assert!(h.read(|o, cx| o.portal_agent_to_pr(cx) && !o.center_hidden(cx)));
+    h.event(presented(WS, artifact("art-1", "Report")));
+    h.state_update(|s, cx| {
+        s.view = recur_view_core::ViewName::Detail;
+        cx.notify();
+    });
+    assert!(h.read(|o, cx| o.center_hidden(cx)));
+    assert!(h.open_files().is_empty());
+}
+
+pub(super) fn artifact(id: &str, title: &str) -> Artifact {
     artifact_in(WS, id, title)
 }
 
@@ -1194,6 +1247,164 @@ async fn opt_cmd_r_toggles_review_from_the_editor_not_while_files_is_focused(
 }
 
 #[gpui::test]
+async fn a_new_workspace_opens_on_the_review_until_the_editor_is_chosen(
+    cx: &mut TestAppContext,
+    restarted: &mut TestAppContext,
+) {
+    let store = SessionStore::default();
+    let opts = || store.install(Overrides::default());
+    let mut h = mount_unchosen(cx, |_| {}, opts(), |_| {}, |_| {});
+    assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Review);
+    assert!(h.has("obs-review-host"));
+    h.click("panel-toggle:search");
+    h.wait(1000);
+    assert_eq!(store.0.lock()[WS].main_surface, "");
+    h.click("obs-editor-toggle");
+    h.wait(1000);
+    assert_eq!(store.0.lock()[WS].main_surface, "editor");
+    h.quit();
+    let mut h = mount_unchosen(restarted, |_| {}, opts(), |_| {}, |_| {});
+    assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Editor);
+    assert!(h.has("obs-editors"));
+}
+
+#[gpui::test]
+async fn a_file_opened_behind_a_hidden_center_reopens_on_the_default_review(
+    cx: &mut TestAppContext,
+    restarted: &mut TestAppContext,
+) {
+    let store = SessionStore::default();
+    let opts = || store.install(Overrides::default());
+    let mut h = mount_unchosen(cx, |_| {}, opts(), |_| {}, |_| {});
+    h.state_update(|s, cx| s.set_center_hidden(WS, true, cx));
+    h.settle();
+    h.update(|o, window, cx| {
+        let req = crate::obs::OpenRequest::new("src/main.go").keep_center(true);
+        o.open_path(req, window, cx).detach();
+    });
+    h.wait(1000);
+    h.quit();
+    assert_eq!(store.0.lock()[WS].main_surface, "review");
+    let mut h = mount_unchosen(restarted, |_| {}, opts(), |_| {}, |_| {});
+    assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Review);
+}
+
+#[gpui::test]
+async fn the_main_working_copy_opens_on_the_editor(cx: &mut TestAppContext) {
+    let seed = |s: &mut Seed| {
+        s.workspaces
+            .iter_mut()
+            .find(|w| w.id == WS)
+            .unwrap()
+            .is_main = true;
+    };
+    let mut h = mount_unchosen(cx, seed, Overrides::default(), |_| {}, |_| {});
+    assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Editor);
+}
+
+#[gpui::test]
+async fn a_hidden_center_stays_hidden_over_the_default_review(cx: &mut TestAppContext) {
+    let mut h = mount_unchosen(cx, |_| {}, Overrides::default(), |_| {}, |_| {});
+    assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Review);
+    h.state_update(|s, cx| s.set_center_hidden(WS, true, cx));
+    h.settle();
+    assert!(h.read(|o, cx| o.center_hidden(cx)));
+    h.state_update(|s, cx| s.set_center_hidden(WS, false, cx));
+    h.settle();
+    assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Review);
+    assert!(h.has("obs-review-host"));
+}
+
+#[gpui::test]
+async fn the_default_review_refreshes_under_a_terminal_in_place_of_the_editor(
+    cx: &mut TestAppContext,
+) {
+    let paths = std::sync::Arc::new(parking_lot::Mutex::new(strings(&["src/a.go"])));
+    let listed = paths.clone();
+    let opts = Overrides::default().diff_vs_base(move |_, _| {
+        let file = |path: &String| recur_domain::FileDiff {
+            path: path.clone(),
+            status: "m".into(),
+            ..Default::default()
+        };
+        Ok(recur_domain::FileDiffResult {
+            files: Some(listed.lock().iter().map(file).collect()),
+            truncated: false,
+        })
+    });
+    let center =
+        |st: &mut recur_view_core::LocalStorage| st.set("recur.terminalPlacement", "center");
+    let mut h = mount_unchosen(cx, |_| {}, opts, center, |_| {});
+    let shown = |h: &mut H| {
+        h.read(|o, cx| {
+            let files = o.review_surface.as_ref().unwrap().read(cx).files_view();
+            let files = files.read(cx).stack().files();
+            files.iter().map(|f| f.path.clone()).collect::<Vec<_>>()
+        })
+    };
+    h.wait(1000);
+    assert_eq!(shown(&mut h), strings(&["src/a.go"]));
+    h.state_update(|s, cx| s.toggle_terminal_dock(WS, cx));
+    h.wait(100);
+    assert!(h.read(|o, cx| o.term_is_center(cx)));
+    paths.lock().push("src/b.go".into());
+    h.fs_changed();
+    h.wait(crate::obs::REVIEW_REFRESH_MS + 1000);
+    h.state_update(|s, cx| s.toggle_terminal_dock(WS, cx));
+    h.wait(1000);
+    assert!(h.has("obs-review-host"));
+    assert_eq!(shown(&mut h), strings(&["src/a.go", "src/b.go"]));
+}
+
+#[gpui::test]
+async fn a_workspace_being_created_loads_its_review_once_the_worktree_lands(
+    cx: &mut TestAppContext,
+) {
+    let calls = std::sync::Arc::new(parking_lot::Mutex::new((0, 0)));
+    let (diffs, commits) = (calls.clone(), calls.clone());
+    let opts = Overrides::default()
+        .list_workspaces(|_, ()| {
+            let mut all = Seed::e2e().workspaces;
+            all.iter_mut()
+                .find(|w| w.id == WS)
+                .unwrap()
+                .worktree_path
+                .clear();
+            Ok(all)
+        })
+        .diff_vs_base(move |_, _| {
+            diffs.lock().0 += 1;
+            Ok(Default::default())
+        })
+        .list_commits(move |_, _| {
+            commits.lock().1 += 1;
+            Ok(Vec::new())
+        });
+    let mut h = mount_unchosen(cx, |_| {}, opts, |_| {}, |_| {});
+    h.wait(1000);
+    assert_eq!(h.read(|o, cx| o.worktree_path(cx)), "");
+    assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Editor);
+    assert_eq!(*calls.lock(), (0, 0));
+    h.state_update(|s, cx| s.set_workspaces_from_list(Seed::e2e().workspaces, cx));
+    h.wait(1000);
+    assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Review);
+    let (diffs, commits) = *calls.lock();
+    assert!(diffs > 0 && commits > 0, "{diffs} diffs, {commits} commits");
+}
+
+#[gpui::test]
+async fn open_in_split_leaves_the_default_review_for_the_editor(cx: &mut TestAppContext) {
+    let mut h = mount_unchosen(cx, |_| {}, Overrides::default(), |_| {}, |_| {});
+    assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Review);
+    h.update(|o, _, cx| o.open_ctx(40., 40., "src/main.go", false, "main.go", false, cx));
+    h.click("ctx:open-split");
+    h.wait(1000);
+    assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Editor);
+    assert!(h.has("obs-editors"));
+    assert!(h.read(|o, _| o.split_open && o.split_path == "src/main.go"));
+}
+
+#[gpui::test]
 async fn review_changes_is_remembered_on_hold_warm_remount_and_cold_reload(
     cx: &mut TestAppContext,
     restarted: &mut TestAppContext,
@@ -1204,6 +1415,7 @@ async fn review_changes_is_remembered_on_hold_warm_remount_and_cold_reload(
     h.click("obs-review-toggle");
     assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Review);
     h.switch_to(PROJECT, b);
+    h.click("obs-editor-toggle");
     assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Editor);
     h.switch_to(PROJECT, a);
     assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Review);
@@ -1770,7 +1982,7 @@ async fn the_plan_view_is_remembered_across_a_restart(
     set_plan(&mut h, true);
     h.click("obs-plan-toggle");
     h.switch_to(PROJECT, "LOOP-2229");
-    assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Editor);
+    assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Review);
     h.switch_to(PROJECT, WS);
     assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Plan);
     h.wait(1000);
@@ -1799,8 +2011,9 @@ async fn saved_sides_and_dock_kinds_naming_the_plan_are_ignored(cx: &mut TestApp
             ..Default::default()
         },
     );
-    let mut h = mount(
+    let mut h = mount_unchosen(
         cx,
+        |_| {},
         store.install(Overrides::default()),
         |st| st.set("recur.codePanelSides", r#"{"plan":"right"}"#),
         |_| {},
@@ -1817,8 +2030,8 @@ async fn saved_sides_and_dock_kinds_naming_the_plan_are_ignored(cx: &mut TestApp
     );
     assert_eq!(
         h.read(|o, cx| o.main_surface(cx)),
-        MainSurface::Editor,
-        "a saved artifacts view is the editor now"
+        MainSurface::Review,
+        "a saved artifacts view is no choice"
     );
 }
 

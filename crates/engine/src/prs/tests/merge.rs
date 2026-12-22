@@ -295,25 +295,59 @@ async fn squash_merge_commit_message_on_disk() {
     t.close().await;
 }
 
-#[tokio::test]
-async fn no_pr_squash_uses_generated_title() {
+async fn no_pr_squash_subject(conventional: bool, commits: &[&str]) -> String {
     let repo = init_repo();
     let t = TestEngine::new(Some(describe_pr_converge()));
     let proj = add_project(&t.store, &repo.path);
+    if conventional {
+        std::fs::create_dir(std::path::Path::new(&repo.path).join(".recur")).unwrap();
+        std::fs::write(
+            std::path::Path::new(&repo.path).join(".recur/project.toml"),
+            "conventional_commits = true\n",
+        )
+        .unwrap();
+    }
     let ws = t.engine.create_workspace(&proj, "", "").await.unwrap();
     t.store.update_workspace(&ws.id, |w| {
         w.replace_goal(WIRE, LABEL);
     });
-    std::fs::write(std::path::Path::new(&ws.worktree_path).join("f.txt"), "x\n").unwrap();
-    crate::testing::git(&ws.worktree_path, &["add", "-A"]);
-    crate::testing::git(&ws.worktree_path, &["commit", "-m", "add f"]);
+    for (i, msg) in commits.iter().enumerate() {
+        std::fs::write(
+            std::path::Path::new(&ws.worktree_path).join(format!("f{i}.txt")),
+            "x\n",
+        )
+        .unwrap();
+        crate::testing::git(&ws.worktree_path, &["add", "-A"]);
+        crate::testing::git(&ws.worktree_path, &["commit", "-m", msg]);
+    }
     t.engine
         .merge_workspace(&ws.id, &MergeMethod::Squash)
         .await
         .unwrap();
     let subj = git_out(&repo.path, &["log", "-1", "--pretty=%s", "main"]).unwrap();
-    assert_eq!(subj.trim(), "Cover the checkout flake");
     t.close().await;
+    subj.trim().to_owned()
+}
+
+#[tokio::test]
+async fn no_pr_squash_uses_generated_title() {
+    let generated = "Cover the checkout flake";
+    let long = "x".repeat(81);
+    for (conventional, commits, want) in [
+        (false, &["add f", "add g"][..], generated),
+        (false, &["add f"], "add f"),
+        (false, &[long.as_str()], generated),
+        (true, &["add f"], generated),
+        (true, &["Fixed both: add f"], generated),
+        (true, &["feat: add f"], "feat: add f"),
+        (true, &["feat(ui)!: add f"], "feat(ui)!: add f"),
+    ] {
+        assert_eq!(
+            no_pr_squash_subject(conventional, commits).await,
+            want,
+            "{conventional} {commits:?}"
+        );
+    }
 }
 
 #[tokio::test]

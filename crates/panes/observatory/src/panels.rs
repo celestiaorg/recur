@@ -1,5 +1,5 @@
 //! The side docks and the main column's surfaces: which panel each side shows, the left
-//! gutter and PR-detail agent dock, branch review versus editor (and editor-hidden), focus
+//! gutter and PR-detail agent dock, branch review versus editor, hiding the center, focus
 //! zones and the ⌘1 / ⌘2 / ⌘3 workbench focus, the terminal maximize overlay, findings, and
 //! the editor's native full screen.
 
@@ -8,12 +8,11 @@ use recur_ui::guard::Guarded;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::{App, AppContext as _, Context, Task, Window};
+use gpui_kit::{App, AppContext as _, Context, Entity, Task, Window};
 use recur_domain::Finding;
 use recur_ui::widgets::ToastKind;
 use recur_view_core::prefs::{CodePanelKey, PanelSide, TerminalPlacement};
-use recur_view_core::{call, toast};
-use recur_view_review::file_list::WorkingIndex;
+use recur_view_core::{call_read, toast};
 use recur_view_review::files_changed::CommitFoot;
 use recur_view_review::review_diff::{ReviewTab, write_review_tab};
 use recur_view_review::surface::{ReviewSurface, SurfaceEvent, SurfaceProps};
@@ -65,7 +64,57 @@ impl Observatory {
             self.set_pr_agent_dock_open(!open, cx);
         } else if self.has_left(cx) {
             let open = self.left_gutter_open();
+            if open {
+                self.show_center(cx);
+            }
             self.set_left_gutter_open(!open, cx);
+        }
+    }
+
+    /// Brings a hidden center back on the view it had.
+    pub(crate) fn show_center(&mut self, cx: &mut Context<Self>) {
+        let id = self.props.workspace_id.clone();
+        self.state.update(cx, |s, cx| {
+            if s.center_hidden(&id) {
+                s.set_center_hidden(&id, false, cx);
+            }
+        });
+    }
+
+    /// Hides the center column: the left column (shown if it was hidden) takes its width, and
+    /// keys in the center go to the chat.
+    fn hide_center(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.props.workspace_id.clone();
+        if id.is_empty() || self.props.main_blocked || !self.has_left(cx) {
+            return;
+        }
+        let in_center = self.tabs_focus.contains_focused(window, cx)
+            || (self.main_focus.contains_focused(window, cx)
+                && (self.term_is_center(cx) || !self.in_dock(window, cx)));
+        self.review_unhid_for.clear();
+        self.set_editor_fullscreen(false, window, cx);
+        self.set_left_gutter_open(true, cx);
+        self.state
+            .update(cx, |s, cx| s.set_center_hidden(&id, true, cx));
+        if !in_center {
+            return;
+        }
+        if self
+            .panels_on(PanelSide::Left, cx)
+            .contains(&CodePanelKey::Maestro)
+        {
+            self.focus_agent_panel(window, cx).detach();
+        } else {
+            window.focus(&self.left_focus, cx);
+        }
+    }
+
+    /// The toolbar's center toggle.
+    pub(crate) fn toggle_center(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.center_hidden(cx) {
+            self.show_center(cx);
+        } else {
+            self.hide_center(window, cx);
         }
     }
 
@@ -205,10 +254,10 @@ impl Observatory {
         } else {
             MainSurface::Editor
         };
-        if pref == self.main_surface_pref {
+        if Some(pref) == self.main_surface_pref {
             return;
         }
-        self.main_surface_pref = pref;
+        self.main_surface_pref = Some(pref);
         self.persist_or_clear_editor_session(cx);
         cx.notify();
     }
@@ -218,19 +267,7 @@ impl Observatory {
         self.set_main_surface(MainSurface::Editor, cx);
         if !restore.is_empty() {
             self.state
-                .update(cx, |s, cx| s.set_editor_hidden(&restore, true, cx));
-        }
-    }
-
-    /// Review lives where editor-hidden hides; lift it and restore on close.
-    fn unhide_for_review(&mut self, cx: &mut Context<Self>) {
-        let id = self.props.workspace_id.clone();
-        if !id.is_empty() && self.editor_hidden(cx) {
-            self.review_unhid_for = id.clone();
-            self.state
-                .update(cx, |s, cx| s.set_editor_hidden(&id, false, cx));
-        } else {
-            self.review_unhid_for.clear();
+                .update(cx, |s, cx| s.set_terminal_dock_open(&restore, true, cx));
         }
     }
 
@@ -243,7 +280,7 @@ impl Observatory {
         if self.props.main_blocked {
             return;
         }
-        if self.main_surface(cx) == surface && !self.term_is_center(cx) {
+        if self.surface_showing(surface, cx) {
             self.close_review_surface(cx);
         } else {
             self.show_surface(surface, cx);
@@ -252,21 +289,26 @@ impl Observatory {
 
     /// Switches the main column to a view other than the editor (the review, the pull
     /// request, the plan); nothing when it shows. The terminal in place
-    /// of the editor covers them too, so it gives way.
+    /// of the editor covers them too, so it gives way (closing the review brings it back), and a
+    /// hidden center shows.
     pub fn show_surface(&mut self, surface: MainSurface, cx: &mut Context<Self>) {
         let covered = self.term_is_center(cx);
         if self.props.main_blocked {
             return;
         }
-        if self.main_surface(cx) == surface && !covered {
+        if self.surface_showing(surface, cx) {
             return;
         }
         let from_editor = self.main_surface(cx) == MainSurface::Editor;
         let opening_review = surface == MainSurface::Review && self.main_surface(cx) != surface;
         self.set_main_surface(surface, cx);
         if from_editor || covered {
-            self.unhide_for_review(cx);
+            self.review_unhid_for.clear();
+            if covered {
+                self.review_unhid_for = self.props.workspace_id.clone();
+            }
         }
+        self.show_editor_place(cx);
         if opening_review && self.working_dirty_count() > 0 {
             self.set_review_tab(ReviewTab::Uncommitted, cx);
         }
@@ -399,26 +441,41 @@ impl Observatory {
     pub(crate) fn show_editor_surface(&mut self, cx: &mut Context<Self>) {
         self.review_unhid_for.clear();
         self.set_main_surface(MainSurface::Editor, cx);
+        self.show_editor_place(cx);
+    }
+
+    /// Makes room for the center's view: a hidden center shows, and the terminal in place of
+    /// the editor gives way.
+    pub(crate) fn show_editor_place(&mut self, cx: &mut Context<Self>) {
         let id = self.props.workspace_id.clone();
-        if !id.is_empty() && self.editor_hidden(cx) {
-            self.state
-                .update(cx, |s, cx| s.set_editor_hidden(&id, false, cx));
+        if self.state.read(cx).editor_hidden(&id) {
+            self.state.update(cx, |s, cx| s.show_editor(&id, cx));
         }
     }
 
-    /// ⌥⌘E.
-    pub(crate) fn toggle_editor_surface(&mut self, cx: &mut Context<Self>) {
+    /// A command about to work in the editor: a hidden center shows it.
+    pub(crate) fn show_hidden_editor(&mut self, cx: &mut Context<Self>) {
+        if self.center_hidden(cx) {
+            self.show_editor_surface(cx);
+        }
+    }
+
+    /// ⌥⌘E: to the editor; on it, hides the center (in place of the editor, the terminal takes
+    /// it).
+    pub(crate) fn toggle_editor_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.props.workspace_id.clone();
         if id.is_empty() || self.props.main_blocked {
             return;
         }
         self.review_unhid_for.clear();
-        if self.main_surface(cx) != MainSurface::Editor || self.editor_hidden(cx) {
+        if !self.surface_showing(MainSurface::Editor, cx) {
             self.show_editor_surface(cx);
-            return;
+        } else if self.term_placement(cx) == TerminalPlacement::Center {
+            self.state
+                .update(cx, |s, cx| s.set_terminal_dock_open(&id, true, cx));
+        } else {
+            self.hide_center(window, cx);
         }
-        self.state
-            .update(cx, |s, cx| s.set_editor_hidden(&id, true, cx));
     }
 
     /// The toolbar's placement menu: this workspace's own placement, or back to the default.
@@ -431,6 +488,21 @@ impl Observatory {
         let p = TerminalPlacement::parse(key);
         self.state
             .update(cx, |s, cx| s.set_terminal_placement(&id, p, cx));
+    }
+
+    /// The commit composer, made on first use: the review's Uncommitted tab or the explorer
+    /// draws it.
+    pub(crate) fn commit_foot_part(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<recur_ui::isolated::Part<Self>> {
+        if let Some(f) = &self.commit_foot {
+            return f.clone();
+        }
+        let f = recur_ui::isolated::Part::of(cx, Self::render_commit_foot);
+        self.inputs.commit_view.redraws(f.entity_id());
+        self.commit_foot = Some(f.clone());
+        f
     }
 
     /// The `ReviewSurface` props (`<ReviewSurface …>`), mounted for git roots.
@@ -456,7 +528,7 @@ impl Observatory {
         let mut unstaged = self.unstaged_files.clone();
         unstaged.sort();
         let tab = self.review_strip_tab(cx);
-        let active = self.main_surface(cx) == MainSurface::Review;
+        let active = self.main_surface(cx) == MainSurface::Review && !self.center_hidden(cx);
         if !(active && tab == ReviewTab::Uncommitted) && !self.cards.is_empty() {
             cx.defer_in(window, |o, _, cx| o.release_cards(cx));
         }
@@ -480,38 +552,21 @@ impl Observatory {
             return;
         }
         self.review_sig = Some(sig.clone());
-        let foot = match self.commit_foot.clone() {
-            Some(f) => f,
-            None => {
-                let f = recur_ui::isolated::Part::of(cx, Self::render_commit_foot);
-                self.inputs.commit_view.redraws(f.entity_id());
-                self.commit_foot = Some(f.clone());
-                f
-            }
-        };
-        let staged: std::collections::HashSet<String> = sig.staged.into_iter().collect();
-        let mixed = sig
-            .unstaged
-            .into_iter()
-            .filter(|p| staged.contains(p))
-            .collect();
+        let foot = self.commit_foot_part(cx);
         let props = SurfaceProps {
             project_id: sig.project_id,
             workspace_id: sig.workspace_id,
             base_label: sig.base_label,
             refresh: sig.refresh,
             active: sig.active,
+            chosen: self.main_surface_pref.is_some(),
             tab: sig.tab,
             count: sig.count,
             exclude_matchers: Some(Rc::new(recur_code::glob::compile_excludes(&sig.excludes))),
             findings_by_path: Some(Rc::new(sig.findings)),
             dirty_paths: Some(Rc::new(sig.dirty.into_iter().collect())),
             restore: sig.restore,
-            working_index: Some(Rc::new(WorkingIndex {
-                staged,
-                mixed,
-                conflicted: sig.conflicted.into_iter().collect(),
-            })),
+            working_index: Some(Rc::new(self.working_index())),
             commit_foot: Some(CommitFoot {
                 view: foot.into(),
                 fit: self.commit_fit.clone(),
@@ -571,7 +626,16 @@ impl Observatory {
                             SurfaceEvent::DiscardAll => o.discard_all_working(window, cx),
                         }
                     });
-                self.review_subs = vec![sub];
+                // The explorer pins the composer while the review's file list is hidden.
+                let mut list_open = files.read(cx).sidebar_open();
+                let list = cx.guarded_observe(&files, move |_, f, cx| {
+                    let open = f.read(cx).sidebar_open();
+                    if open != list_open {
+                        list_open = open;
+                        cx.notify();
+                    }
+                });
+                self.review_subs = vec![sub, list];
                 self.review_surface = Some(r);
             }
         }
@@ -676,7 +740,7 @@ impl Observatory {
         }
         let svc = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let f = call(cx, svc.observatory.list_findings(&id), "Findings failed").await;
+            let f = call_read(cx, svc.observatory.list_findings(&id), "Findings failed").await;
             this.update(cx, |o, cx| {
                 if let Some(f) = f
                     && o.props.workspace_id == id
@@ -994,10 +1058,21 @@ impl Observatory {
         })
     }
 
-    /// ⌘2 `focusCodePanel`.
+    /// ⌘2 `focusCodePanel`: a hidden center shows first, and takes the keys once it is laid out.
     pub(crate) fn focus_code_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let token = self.root_token;
         self.clear_term_max(cx);
+        if self.center_hidden(cx) {
+            self.show_center(cx);
+            cx.on_next_frame(window, move |_, window, cx| {
+                cx.on_next_frame(window, move |o, window, cx| {
+                    if o.root_token == token {
+                        o.focus_code_panel(window, cx);
+                    }
+                });
+            });
+            return;
+        }
         let pane = if self.split_open && self.focused_pane == Pane::Split {
             Pane::Split
         } else {
@@ -1022,11 +1097,27 @@ impl Observatory {
         });
     }
 
+    /// Opens the terminal dock on session `id`'s tab with keys in it.
+    pub fn focus_terminal(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let token = self.root_token;
+        self.focus_terminal_panel_on(token, Some(id), window, cx);
+    }
+
     /// ⌘3 `focusTerminalPanel`: open the dock and put keys in its shell (retrying while
     /// the first pane spawns).
     pub(crate) fn focus_terminal_panel(
         &mut self,
         token: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_terminal_panel_on(token, None, window, cx);
+    }
+
+    fn focus_terminal_panel_on(
+        &mut self,
+        token: u64,
+        tab: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1050,8 +1141,14 @@ impl Observatory {
                         }
                         o.ensure_dock(window, cx);
                         if let Some((_, d)) = o.dock.clone() {
-                            d.update(cx, |d, cx| d.focus_active(window, cx));
-                            return d.read(cx).contains_focus(window, cx);
+                            let shown = d.update(cx, |d, cx| match &tab {
+                                Some(t) => d.show_tab(t, window, cx),
+                                None => {
+                                    d.focus_active(window, cx);
+                                    true
+                                }
+                            });
+                            return shown && d.read(cx).contains_focus(window, cx);
                         }
                         false
                     })
@@ -1088,11 +1185,13 @@ impl Observatory {
         }
         let code_or_terminal =
             |o: &mut Observatory, window: &mut Window, cx: &mut Context<Observatory>| {
-                if o.editor_hidden(cx) && o.term_open(cx) && !o.props.workspace_id.is_empty() {
+                if o.center_hidden(cx) && o.maestro_panel_visible(cx) {
+                    o.focus_agent_composer(token, cx);
+                } else if o.term_is_center(cx) || (o.center_hidden(cx) && o.term_open(cx)) {
                     o.focus_terminal_panel(token, window, cx);
-                    return;
+                } else if !o.center_hidden(cx) {
+                    o.focus_code_panel(window, cx);
                 }
-                o.focus_code_panel(window, cx);
             };
         match zone {
             FocusZone::Terminal => {
@@ -1110,7 +1209,8 @@ impl Observatory {
                 code_or_terminal(self, window, cx);
             }
             _ => {
-                if self.editor_hidden(cx)
+                if self.center_hidden(cx)
+                    || self.term_is_center(cx)
                     || self.view_mode != recur_editor::view_state::EditorViewMode::Code
                 {
                     code_or_terminal(self, window, cx);
@@ -1198,10 +1298,10 @@ impl Observatory {
         }
     }
 
-    /// `restoreTargetRect`: back to `.obs-main` when the editor was hidden, else the slot.
+    /// `restoreTargetRect`: back to `.obs-main` when it had the center, else the slot.
     pub(crate) fn restore_target_rect(&self) -> OverlayRect {
         let obs = self.bounds.obs.get();
-        if self.overlay_keep_editor_hidden {
+        if self.overlay_keep_center {
             return Self::rect_of(self.bounds.main.get(), obs);
         }
         let slot = self.bounds.slot.get();
@@ -1216,7 +1316,7 @@ impl Observatory {
     fn animate_term_fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reversing = self.term_max_phase == TermMaxPhase::Exit;
         if !reversing {
-            self.overlay_keep_editor_hidden = self.editor_hidden(cx);
+            self.overlay_keep_center = self.term_is_center(cx);
         }
         let obs = self.bounds.obs.get();
         let dock = self.bounds.dock.get();
@@ -1242,7 +1342,7 @@ impl Observatory {
         cx.notify();
     }
 
-    /// `animateTermShrink`: back to the slot (or `.obs-main` when the editor was hidden).
+    /// `animateTermShrink`: back to the slot (or `.obs-main` when it had the center).
     fn animate_term_shrink(&mut self, cx: &mut Context<Self>) {
         let obs = self.bounds.obs.get();
         let dock = self.bounds.dock.get();

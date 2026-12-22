@@ -499,9 +499,15 @@ while next; do :; done
         AcpConfig {
             data_dir: dir.join("data"),
             env_scrub: Vec::new(),
+            chatgpt: None,
         },
     );
     assert_eq!(p.locate().unwrap(), bin);
+    std::fs::write(dir.join("opts"), r#"{"sessionId":"s1"}"#).unwrap();
+    assert!(p.models(&Settings::default()).await.unwrap().is_empty());
+    std::fs::write(dir.join("opts"), OPTIONS).unwrap();
+    let models = p.models(&Settings::default()).await.unwrap();
+    assert_eq!(models.len(), 2, "an empty probe is not cached");
     let st = p.status(&Settings::default()).await;
     assert!(st.installed && st.authenticated, "{st:?}");
     assert_eq!(
@@ -524,7 +530,7 @@ while next; do :; done
             .filter(|l| l.contains(r#""method":"initialize""#))
             .count()
     };
-    assert_eq!(inits(&logged(dir)), 1, "models() reused the status probe");
+    assert_eq!(inits(&logged(dir)), 3, "models() reused the status probe");
     assert_eq!(p.model_label("fake/b"), "Fake B");
     assert_eq!(p.model_label("other"), "other");
     assert_eq!(p.cached_models(&Settings::default()).len(), 2);
@@ -569,6 +575,7 @@ async fn opencode_live_smoke() {
         AcpConfig {
             data_dir: tempfile::tempdir().unwrap().keep(),
             env_scrub: Vec::new(),
+            chatgpt: None,
         },
     );
     let st = p.status(&Settings::default()).await;
@@ -628,6 +635,7 @@ async fn antigravity_live_smoke() {
         AcpConfig {
             data_dir: tempfile::tempdir().unwrap().keep(),
             env_scrub: Vec::new(),
+            chatgpt: None,
         },
     );
     let st = p.status(&Settings::default()).await;

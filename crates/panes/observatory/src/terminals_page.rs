@@ -3,16 +3,20 @@
 //! visit and stays while hidden, so its shells keep streaming; turning the page off drops it
 //! (the shells keep running and the next dock adopts them).
 
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    Styled, Subscription, Window, div,
+    Styled, Subscription, Window, div, px,
 };
 use recur_services::api::GLOBAL_TERMINALS;
 use recur_services::events::MenuState;
+use recur_ui::Theme;
 use recur_ui::guard::Guarded;
+use recur_ui::text::{TextStyled as _, text};
 use recur_view_core::menu::menu_state_idle;
 use recur_view_core::state::ShellEvent;
 use recur_view_core::{ObserveState as _, Topics, ViewContext, ViewName};
+use recur_view_review::style::hsla;
 
 use crate::dock::{DockEvent, DockProps, TerminalDock};
 
@@ -143,12 +147,30 @@ impl TerminalsPage {
 }
 
 impl TerminalsPage {
-    fn render_view(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_view(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = Theme::of(cx).tokens;
+        let others = !self.vcx.state.read(cx).machines.is_empty();
         div()
             .debug_selector(|| "v-terminals".into())
             .size_full()
             .flex()
             .flex_col()
+            .when(others, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "terminals-here".into())
+                        .flex_none()
+                        .px(px(12.))
+                        .py(px(6.))
+                        .border_b_1()
+                        .border_color(hsla(t.line_soft))
+                        .child(
+                            text("This machine's shells. For another machine, open a workspace's terminal.")
+                                .size(11.5)
+                                .color(t.faint),
+                        ),
+                )
+            })
             .children(self.dock().cloned())
     }
 }

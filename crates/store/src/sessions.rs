@@ -159,7 +159,7 @@ fn insert_session_tx(c: &Connection, s: &Session) -> Result<()> {
 /// Messages only this session still joins (message_content and
 /// session_message rows cascade), then the session (leftover join rows for
 /// forks and session_context cascade).
-fn delete_session_tx(c: &Connection, session_id: &str) -> Result<()> {
+pub(crate) fn delete_session_tx(c: &Connection, session_id: &str) -> Result<()> {
     c.execute(
         "
 		DELETE FROM message
@@ -622,6 +622,15 @@ impl Store {
         )
     }
 
+    /// Drops the provider session ref so the next turn starts a new session.
+    pub fn clear_session_ref(&self, id: &str) -> Result<()> {
+        self.exec_update(
+            "UPDATE session SET provider_session_ref = NULL, updated_at = ? WHERE id = ?",
+            params![now_ms(), id],
+            || format!("clear session ref {id:?}"),
+        )
+    }
+
     /// Records which provider last ran (or is selected for) the session.
     pub fn update_session_provider(&self, id: &str, provider: &str) -> Result<()> {
         if id.is_empty() || provider.trim().is_empty() {
@@ -738,6 +747,23 @@ impl Store {
             params![title, now_ms(), id],
             || format!("patch session title {id:?}"),
         )
+    }
+
+    /// Drops config_json.policyId from every session set to `policy_id` and returns their
+    /// (session, workspace, workflow) ids.
+    pub fn clear_session_policy(&self, policy_id: &str) -> Result<Vec<(String, String, String)>> {
+        let Some(db) = &self.db else {
+            return Ok(Vec::new());
+        };
+        let ctx = || format!("clear session policy {policy_id:?}");
+        db.with(|c| {
+            c.prepare("UPDATE session SET config_json = json_remove(config_json, '$.policyId') WHERE json_valid(config_json) AND json_extract(config_json, '$.policyId') = ? RETURNING id, workspace_id, COALESCE(json_extract(config_json, '$.loopId'), '')")
+                .ctx(ctx)?
+                .query_map([policy_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .ctx(ctx)?
+                .collect::<rusqlite::Result<_>>()
+                .ctx(ctx)
+        })
     }
 
     /// Sets config_json.simplify without replacing the rest of the object.

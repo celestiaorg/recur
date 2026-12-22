@@ -851,16 +851,31 @@ impl Manager {
         Ok(())
     }
 
-    /// Aborts whichever merge or rebase is in progress, judged by
-    /// `MERGE_HEAD` / `REBASE_HEAD` rather than the caller's intent.
+    /// Aborts whichever merge or rebase is in progress, judged by the
+    /// worktree's git state rather than the caller's intent.
     pub async fn abort_in_progress_update(&self, worktree: &str) -> Result<()> {
         if self.ref_set(worktree, "MERGE_HEAD").await {
             return self.abort_update_with_base(worktree, "merge").await;
         }
-        if self.ref_set(worktree, "REBASE_HEAD").await {
+        if rebase_in_progress(worktree).await {
             return self.abort_update_with_base(worktree, "rebase").await;
         }
         self.abort_update_with_base(worktree, "merge").await
+    }
+
+    /// Undoes a failed or interrupted update in a worktree that was clean
+    /// before it. False when the worktree is still not clean.
+    pub async fn undo_update(&self, worktree: &str) -> bool {
+        let _ = if self.update_in_progress(worktree).await {
+            self.abort_in_progress_update(worktree).await
+        } else {
+            // A merge killed in its commit hook has staged changes but no
+            // MERGE_HEAD, which `merge --abort` refuses.
+            self.run_in(worktree, ["reset", "--merge"])
+                .await
+                .map(|_| ())
+        };
+        !self.update_in_progress(worktree).await && self.is_clean(worktree).await.unwrap_or(false)
     }
 
     /// Aborts an in-progress merge or rebase in the worktree.
@@ -879,14 +894,7 @@ impl Manager {
 
     /// Whether a merge or rebase is in progress (or conflicts remain).
     pub async fn update_in_progress(&self, worktree: &str) -> bool {
-        if self.ref_set(worktree, "MERGE_HEAD").await || self.ref_set(worktree, "REBASE_HEAD").await
-        {
-            return true;
-        }
-        match self.run_in(worktree, ["status", "--porcelain"]).await {
-            Ok(st) => porcelain_has_conflict(&st),
-            Err(_) => false,
-        }
+        worktree_unmerged(worktree).await
     }
 
     /// The commit hash `r` points at, or empty on error.
@@ -898,7 +906,7 @@ impl Manager {
     }
 
     /// Whether the worktree has no staged or unstaged changes.
-    pub(crate) async fn is_clean(&self, worktree: &str) -> Result<bool> {
+    pub async fn is_clean(&self, worktree: &str) -> Result<bool> {
         let out = self
             .run_in(worktree, ["status", "--porcelain"])
             .await
@@ -960,6 +968,8 @@ impl Manager {
         // its last worktree (fails, ignored, when not empty).
         let parent = path::dir(path);
         if self.under_managed_root(&parent) {
+            // Not under an add, which made it a moment ago.
+            let _serial = add_lock(&self.repo_path).lock_owned().await;
             let _ = std::fs::remove_dir(&parent);
         }
         Ok(())
@@ -1436,16 +1446,39 @@ pub async fn inspect_discard_risk(worktree: &str) -> DiscardRisk {
     }
 }
 
+/// Whether a rebase is in progress, by the state directories `git status`
+/// checks. `REBASE_HEAD` is no signal: it can outlive a finished rebase.
+async fn rebase_in_progress(worktree: &str) -> bool {
+    let out = command([
+        "-C",
+        worktree,
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "rebase-merge",
+        "--git-path",
+        "rebase-apply/rebasing",
+    ])
+    .output()
+    .await;
+    out.is_ok_and(|out| {
+        String::from_utf8_lossy(&out)
+            .lines()
+            .any(|p| std::path::Path::new(p).exists())
+    })
+}
+
 /// Merge/rebase conflicts or an in-progress merge/rebase.
 async fn worktree_unmerged(worktree: &str) -> bool {
-    for r in ["MERGE_HEAD", "REBASE_HEAD"] {
-        if let Ok(out) = command(["-C", worktree, "rev-parse", "-q", "--verify", r])
-            .output()
-            .await
-            && !String::from_utf8_lossy(&out).into_owned().trim().is_empty()
-        {
-            return true;
-        }
+    if let Ok(out) = command(["-C", worktree, "rev-parse", "-q", "--verify", "MERGE_HEAD"])
+        .output()
+        .await
+        && !out.trim_ascii().is_empty()
+    {
+        return true;
+    }
+    if rebase_in_progress(worktree).await {
+        return true;
     }
     match command(["-C", worktree, "status", "--porcelain"])
         .output()
@@ -1454,6 +1487,95 @@ async fn worktree_unmerged(worktree: &str) -> bool {
         Ok(out) => porcelain_has_conflict(&String::from_utf8_lossy(&out)),
         Err(_) => false,
     }
+}
+
+/// How long a clone may take.
+const CLONE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// Clones `url` into a new folder of `parent` named after it, and returns that folder. Nothing
+/// here can answer a prompt, so a clone that needs one fails.
+pub async fn clone(url: &str, parent: &str) -> Result<String> {
+    let url = url.trim();
+    let name = url.trim_end_matches('/');
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    let name = name.rsplit(['/', ':']).next().unwrap_or_default();
+    if name.is_empty() || name.starts_with('.') || name == url {
+        return Err(Error::msg(format!("{url:?} is not a repository URL")));
+    }
+    let dest = std::path::Path::new(&canon_path(parent)?).join(name);
+    let dest = dest.to_string_lossy().into_owned();
+    let (said, done) = command(["clone", "--quiet", "--", url, &dest])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .current_dir(parent)
+        .timeout(CLONE_TIMEOUT)
+        .combined_output()
+        .await;
+    match done {
+        Ok(()) => Ok(dest),
+        Err(e) => {
+            let said = String::from_utf8_lossy(&said);
+            Err(match said.trim() {
+                "" => e.wrap("git clone"),
+                said => Error::msg(said),
+            })
+        }
+    }
+}
+
+/// Clones a bundle into `dest`, which is new, on `branch`. `origin` is `url`, or nothing when that
+/// is empty.
+pub async fn clone_bundle(bundle: &str, dest: &str, branch: &str, url: &str) -> Result<()> {
+    let mut args = vec!["clone", "--quiet"];
+    if !branch.is_empty() {
+        args.extend(["--branch", branch]);
+    }
+    args.extend(["--", bundle, dest]);
+    command(args).timeout(CLONE_TIMEOUT).output().await?;
+    match url {
+        "" => {
+            // Its branches would go with the remote.
+            let refs = "+refs/remotes/origin/*:refs/heads/*";
+            let keep = [
+                "-C",
+                dest,
+                "fetch",
+                "--quiet",
+                "--update-head-ok",
+                ".",
+                refs,
+            ];
+            let _ = command(keep).output().await;
+            let head = ["-C", dest, "branch", "--quiet", "-D", "HEAD"];
+            let _ = command(head).output().await;
+            command(["-C", dest, "remote", "remove", "origin"])
+                .output()
+                .await?;
+        }
+        url => {
+            command(["-C", dest, "remote", "set-url", "origin", url])
+                .output()
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Clones `url`, which names a host, into `dest`, which is new. Nothing here can answer a prompt,
+/// so a clone that needs one fails.
+pub async fn clone_into(url: &str, dest: &str) -> Result<()> {
+    if crate::join_key(url).is_none() {
+        return Err(Error::msg(format!("{url:?} is not a repository URL")));
+    }
+    let (said, done) = command(["clone", "--quiet", "--", url, dest])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
+        .timeout(CLONE_TIMEOUT)
+        .combined_output()
+        .await;
+    done.map_err(|e| match String::from_utf8_lossy(&said).trim() {
+        "" => e.wrap("git clone"),
+        said => Error::msg(said),
+    })
 }
 
 /// Whether `path` is the root of a git work tree (checkout or linked
@@ -1630,10 +1752,10 @@ pub fn normalize_branch_prefix(prefix: &str) -> String {
     }
 }
 
-/// Splits a `{project}.{slug}` workspace id at the last dot. Legacy ids (no
-/// dot) and empty segments return `None`.
+/// Splits a workspace id's readable part (`{project}.{slug}`) at the last dot.
+/// Legacy ids (no dot) and empty segments return `None`.
 pub fn split_workspace_id(id: &str) -> Option<(String, String)> {
-    let id = id.trim();
+    let id = recur_domain::readable_workspace_id(id.trim());
     let i = id.rfind('.')?;
     if i == 0 || i == id.len() - 1 {
         return None;
@@ -1655,7 +1777,7 @@ pub fn workspace_slug(id: &str) -> String {
 }
 
 /// The directory under the worktrees root for a workspace id:
-/// `{project}.{slug}` → `{project}/{slug}`; legacy ids stay one segment.
+/// `{project}.{slug}_{unique}` → `{project}/{slug}`; legacy ids stay one segment.
 pub fn worktree_rel_path(workspace_id: &str) -> String {
     let workspace_id = workspace_id.trim();
     match split_workspace_id(workspace_id) {
@@ -1901,7 +2023,7 @@ fn resolve_path_prefix(path: &str) -> std::io::Result<String> {
 
 /// Git reads every sibling's `.git/worktrees/<name>/commondir` during `worktree add` and dies
 /// on one a concurrent add has created but not yet written, so adds to one repo take turns.
-fn add_lock(repo: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+pub(crate) fn add_lock(repo: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     static LOCKS: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
     > = std::sync::LazyLock::new(Default::default);
@@ -2080,6 +2202,7 @@ mod tests {
     fn worktree_rel_path_cases() {
         for (id, want) in [
             ("recur.flaky-ramen", "recur/flaky-ramen"),
+            ("recur.flaky-ramen_k7mq2xf9", "recur/flaky-ramen"),
             ("flaky-ramen", "flaky-ramen"),
             ("LOOP-1", "LOOP-1"),
             ("my-app.bubbly-pretzel-2", "my-app/bubbly-pretzel-2"),
@@ -2088,7 +2211,37 @@ mod tests {
             assert_eq!(worktree_rel_path(id), want, "worktree_rel_path({id:?})");
         }
         assert_eq!(workspace_slug("recur.flaky-ramen"), "flaky-ramen");
+        assert_eq!(workspace_slug("recur.flaky-ramen_k7mq2xf9"), "flaky-ramen");
         assert_eq!(workspace_slug("flaky-ramen"), "flaky-ramen");
+    }
+
+    #[tokio::test]
+    async fn the_folder_of_a_project_stays_while_a_worktree_is_added_to_it() {
+        let repo = crate::testutil::init_repo();
+        let root = temp_dir();
+        let m = mgr(&repo.path, &root.path);
+        let (wt, _) = m
+            .add("kitchen.bubbly-pretzel", "bubbly-pretzel", "main")
+            .await
+            .expect("add");
+        // Another is being added.
+        let adding = add_lock(&repo.path).lock_owned().await;
+        let removed = m.remove(&wt.path);
+        tokio::pin!(removed);
+        let gone = async {
+            while exists(&wt.path) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        };
+        tokio::select! {
+            r = &mut removed => panic!("it does not wait for the add: {r:?}"),
+            () = gone => {}
+        }
+        assert!(exists(&format!("{}/kitchen", root.path)));
+        drop(adding);
+        removed.await.expect("remove");
+        assert!(!exists(&format!("{}/kitchen", root.path)));
     }
 
     #[tokio::test]
@@ -3158,6 +3311,34 @@ mod tests {
             parents.split_whitespace().count() <= 2,
             "expected linear history, got {parents}"
         );
+    }
+
+    #[tokio::test]
+    async fn leftover_rebase_head_is_not_in_progress() {
+        let repo = crate::testutil::init_repo();
+        let root = temp_dir();
+        let m = mgr(&repo.path, &root.path);
+        let (wt, _) =
+            add_branch_commit(&m, "LOOP-rbh", "rebase-head", "same.txt", "branch side\n").await;
+        m.run_in(&wt.path, ["update-ref", "REBASE_HEAD", "HEAD"])
+            .await
+            .expect("leave a REBASE_HEAD");
+        assert!(!m.update_in_progress(&wt.path).await);
+        assert!(!inspect_discard_risk(&wt.path).await.unmerged);
+
+        write(&repo.path, "same.txt", "base side\n");
+        commit_in_repo(&m, "same.txt").await;
+        for backend in ["--merge", "--apply"] {
+            m.run_in(&wt.path, ["rebase", backend, "main"])
+                .await
+                .expect_err("expected a conflict");
+            write(&wt.path, "same.txt", "resolved\n");
+            m.run_in(&wt.path, ["add", "same.txt"]).await.expect("add");
+            assert!(m.update_in_progress(&wt.path).await, "{backend}");
+            assert!(inspect_discard_risk(&wt.path).await.unmerged, "{backend}");
+            m.abort_in_progress_update(&wt.path).await.expect("abort");
+            assert!(!m.update_in_progress(&wt.path).await, "{backend}");
+        }
     }
 
     #[tokio::test]

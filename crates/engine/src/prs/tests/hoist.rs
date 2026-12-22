@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::support::*;
 use crate::bus::EngineEvent;
+use crate::clients::ClientId;
 use crate::codes::chat_turn_key;
 use crate::testing::{TempRepo, init_repo, wait_for};
 use crate::workspace::create::{CreatingAlloc, PHASE_CREATING};
@@ -135,6 +136,7 @@ async fn ensure_host_creates_hidden_workspace() {
     });
     let host = px.eng().ensure_pr_chat_host("gh-acme-9").await.unwrap();
     assert!(host.is_pr_chat_host());
+    assert!(recur_domain::is_permanent(&host.id), "{}", host.id);
     assert_eq!(host.host_pr_id, "gh-acme-9");
     assert_eq!(host.worktree_path, repo.path);
     assert_eq!(
@@ -474,7 +476,8 @@ async fn colliding(px: &Px, pr_id: &str, host_id: &str) -> (TempRepo, Workspace,
 async fn hoist_transfers_host_focus() {
     let px = Px::new();
     let (_repo, w, _, _) = colliding(&px, "gh-acme-8o", "W-host-focus").await;
-    px.eng().set_workspace_chat_focus("W-host-focus", "PA");
+    px.eng()
+        .set_workspace_chat_focus(ClientId::IN_PROCESS, "W-host-focus", "PA");
     px.eng().ensure_pr_chat_host("gh-acme-8o").await.unwrap();
     assert!(px.eng().is_chat_focused(&w.id, "PA2"));
     assert!(px.te.events.all().iter().any(|e| matches!(

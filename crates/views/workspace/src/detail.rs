@@ -277,7 +277,13 @@ impl WorkspaceDetail {
                 continue;
             };
             if *id == bound && shown {
-                root = root.child(div().flex_1().min_h_0().flex().flex_col().child(v));
+                root = root
+                    .children(recur_view_widgets::offline::workspace_strips(
+                        self.state(),
+                        id,
+                        cx,
+                    ))
+                    .child(div().flex_1().min_h_0().flex().flex_col().child(v));
             } else {
                 v.update(cx, |v, cx| v.sync(window, cx));
             }

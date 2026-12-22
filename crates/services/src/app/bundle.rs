@@ -13,7 +13,7 @@ use recur_bundles::{
     PromptCompleteHit, PromptRunContext, RunContext, RunCtx, SearchAction, Snippet, Symbol,
     TerminalTheme, Theme,
 };
-use recur_domain::{SETTING_LINEAR_API_KEY, SETTING_LINEAR_TEAM_KEY, effective_update_base_method};
+use recur_domain::effective_update_base_method;
 
 use super::rt::rt;
 use super::{AppServices, err};
@@ -24,7 +24,7 @@ use crate::api::{
     PromptResultDto, RoleInfo, RunContextDto, RunResultDto, SnippetInfo, SymbolInfo,
     TerminalPaletteInfo, TerminalThemeInfo, ThemeInfo, ThemePreviewInfo,
 };
-use crate::{Error, Result};
+use crate::{AppEvent, Error, Result};
 
 #[derive(Default)]
 struct Cached {
@@ -332,14 +332,19 @@ fn to_prompt_run_context(rc: &PromptContextDto, prompt: &PromptAction) -> Prompt
     }
 }
 
-/// The Linear bundle settings fall back to the process environment.
-fn bundle_setting_process_fallback(id: &str) -> String {
-    let env = match id {
-        SETTING_LINEAR_API_KEY => "LINEAR_API_KEY",
-        SETTING_LINEAR_TEAM_KEY => "LINEAR_TEAM_KEY",
-        _ => return String::new(),
-    };
-    std::env::var(env).unwrap_or_default().trim().to_owned()
+pub(crate) fn to_policy_info(p: &recur_bundles::Policy) -> PolicyInfo {
+    PolicyInfo {
+        id: p.id.clone(),
+        name: p.name.clone(),
+        hint: p.hint.clone(),
+        max_rounds: p.max_rounds,
+        on_max_rounds: p.on_max_rounds.clone(),
+        plan_approval: p.plan_approval.clone(),
+        extend_rounds: p.extend_rounds,
+        fix_from: recur_bundles::fix_from(&p.findings_threshold).into(),
+        bundle_name: p.bundle_name.clone(),
+        source_root: p.source_root.clone(),
+    }
 }
 
 impl AppServices {
@@ -381,24 +386,8 @@ impl AppServices {
         Ok(self.config.bundles_cache_dir.to_string_lossy().into_owned())
     }
 
-    /// The bundle's `[[setting]]` values by name, Settings first, then the
-    /// process environment for the Linear keys.
     fn bundle_setting_env(&self, cat: &Catalog, bundle_id: &str) -> BTreeMap<String, String> {
-        let mut out = BTreeMap::new();
-        if bundle_id.trim().is_empty() {
-            return out;
-        }
-        let set = self.store().settings().migrate_bundle_values();
-        for st in recur_bundles::settings_for_bundle(&cat.settings, bundle_id) {
-            let mut val = set.bundle_value(&st.id);
-            if val.is_empty() {
-                val = bundle_setting_process_fallback(&st.id);
-            }
-            if !val.is_empty() {
-                out.insert(st.name.clone(), val);
-            }
-        }
-        out
+        recur_bundles::bundle_setting_values(&cat.settings, bundle_id, self.store().settings())
     }
 
     /// Stamps the workspace merge base, update method, looking-at surface and
@@ -433,9 +422,6 @@ impl AppServices {
             _ => "",
         }
         .into();
-        if ws.is_pr_chat_host() {
-            rc.surface = "github_pr".into();
-        }
         self.engine.fill_prompt_pr(rc, &ws);
         if rc.surface.is_empty() {
             rc.surface = "workspace".into();
@@ -505,12 +491,6 @@ impl AppServices {
                 message: String::new(),
             });
         }
-        if recur_bundles::is_script_interpreter(&prompt.complete_interpreter) {
-            return Err(Error::new(format!(
-                "prompt {:?} complete is {}: use CompiledCompleteModule",
-                id, prompt.complete_interpreter
-            )));
-        }
         let ctx = RunCtx::background().with_timeout(recur_bundles::PROMPT_COMPLETE_TIMEOUT);
         let mut arg = req.arg.trim().to_owned();
         let params = if req.params.is_empty() {
@@ -545,9 +525,13 @@ impl AppServices {
         }
         self.fill_prompt_git_env(&mut rc, &req.workspace_id);
         rc.bundle_settings = self.bundle_setting_env(&cat, &prompt.bundle_id);
-        let res = recur_bundles::run_prompt_complete_shebang(&ctx, &prompt, rc)
-            .await
-            .map_err(err)?;
+        let res = if recur_bundles::is_script_interpreter(&prompt.complete_interpreter) {
+            let cache = self.cache_dir()?;
+            recur_bundles::run_prompt_complete_type_script(&ctx, &cache, &prompt, &rc).await
+        } else {
+            recur_bundles::run_prompt_complete_shebang(&ctx, &prompt, rc).await
+        }
+        .map_err(err)?;
         Ok(PromptCompleteResultDto {
             hits: Some(res.hits.into_iter().map(to_hit).collect()),
             message: res.message,
@@ -786,21 +770,49 @@ impl BundleService for AppServices {
 
     async fn list_policies(&self) -> Result<Vec<PolicyInfo>> {
         let cat = self.catalog().await?;
-        Ok(cat
-            .policies
-            .iter()
-            .map(|p| PolicyInfo {
-                id: p.id.clone(),
-                name: p.name.clone(),
-                hint: p.hint.clone(),
-                max_rounds: p.max_rounds,
-                on_max_rounds: p.on_max_rounds.clone(),
-                plan_approval: p.plan_approval.clone(),
-                extend_rounds: p.extend_rounds,
-                bundle_name: p.bundle_name.clone(),
-                source_root: p.source_root.clone(),
-            })
-            .collect())
+        Ok(cat.policies.iter().map(to_policy_info).collect())
+    }
+
+    async fn save_policy(&self, p: &PolicyInfo) -> Result<PolicyInfo> {
+        let cat = self.catalog().await?;
+        let mut pol = recur_bundles::find_policy(&cat.policies, p.id.trim())
+            .cloned()
+            .unwrap_or_default();
+        if pol.id.is_empty() {
+            let taken: Vec<String> = cat.policies.iter().map(|p| p.id.clone()).collect();
+            pol.id = recur_bundles::new_policy_id(&p.name, &taken);
+        }
+        pol.name = p.name.trim().to_owned();
+        pol.hint = p.hint.trim().to_owned();
+        pol.max_rounds = p.max_rounds;
+        pol.on_max_rounds.clone_from(&p.on_max_rounds);
+        pol.plan_approval.clone_from(&p.plan_approval);
+        pol.extend_rounds = p.extend_rounds;
+        pol.findings_threshold = recur_bundles::threshold_from(&p.fix_from);
+        let (dir, id) = (self.roots().user_dir.clone(), pol.id.clone());
+        self.off_thread(move || recur_bundles::save_user_policy(&dir, &pol).map_err(err))
+            .await?;
+        self.invalidate_catalog().await?;
+        // Paired desktops reload what this machine offers on it.
+        self.hub.publish(AppEvent::SettingsUpdated);
+        self.list_policies()
+            .await?
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| Error::new(format!("policy {id} did not load")))
+    }
+
+    async fn delete_policy(&self, id: &str) -> Result<()> {
+        let (dir, id) = (self.roots().user_dir.clone(), id.trim().to_owned());
+        let gone = id.clone();
+        self.off_thread(move || recur_bundles::remove_user_policy(&dir, &gone).map_err(err))
+            .await?;
+        self.invalidate_catalog().await?;
+        if recur_bundles::find_policy(&self.catalog().await?.policies, &id).is_none() {
+            rt!(self, id => |s| s.engine.forget_policy(&id).await.map_err(err))?;
+        }
+        self.hub.publish(AppEvent::SettingsUpdated);
+        Ok(())
     }
 
     async fn list_prompt_actions(&self) -> Result<Vec<PromptActionInfo>> {

@@ -9,7 +9,7 @@
 //! (role instructions are prepended to the first user message of an agent),
 //! and no tool allowlist (read-only roles run in Cursor's plan mode).
 //!
-//! Steering (D49) prefers SteerRun: `complete_delivered` keeps the current
+//! Steering (D49) prefers SteerRun: `OUTCOME_COMPLETE_DELIVERED` keeps the current
 //! Send. Otherwise CancelRun plus one follow-up Send of the joined steers on
 //! the same agent, still inside this turn, so the engine never sees a failed
 //! specialist turn.
@@ -31,8 +31,7 @@ use tokio_util::sync::CancellationToken;
 use crate::bridge::Bridge;
 use crate::client::{
     AgentOptions, DISALLOWED_BUILTINS, Image, LocalOptions, McpServer, ModelParameterValue,
-    ModelSelection, SETTING_SOURCES_MINIMAL, STEER_COMPLETE_DELIVERED, SandboxOptions,
-    run_created_on_this_bridge,
+    ModelSelection, STEER_COMPLETE_DELIVERED, SandboxOptions, run_created_on_this_bridge,
 };
 use crate::connect::{Client, Error};
 use crate::steer::{SteerBuf, ack_all, blank, follow_up_users};
@@ -54,7 +53,7 @@ pub(crate) const MCP_CREATE_WORKSPACE: &str = "mcp__recur__create_workspace";
 
 /// Blocks Cursor's native subagents (it has no per-run tool allowlist).
 /// Parent Agent chats are pointed at create_workspace.
-pub(crate) const CURSOR_SUBAGENT_PROMPT: &str = "Cursor's built-in subagents are disabled by policy in Recur. Never spawn a Cursor subagent or background agent. For anything beyond a very simple task, call mcp__recur__create_workspace: that is the Recur subagent; you are re-engaged with its report when it finishes. Redirect a running child, or resume a finished one, with mcp__recur__message_child.";
+pub(crate) const CURSOR_SUBAGENT_PROMPT: &str = "Cursor's built-in subagents are disabled by policy in Recur. Never spawn a Cursor subagent or background agent. To delegate, call mcp__recur__create_workspace: that is the Recur subagent; you are re-engaged with its report when it finishes. Redirect a running child, or resume a finished one, with mcp__recur__message_child.";
 
 /// Nested workspaces execute here.
 pub(crate) const CURSOR_CHILD_SUBAGENT_PROMPT: &str = "Cursor's built-in subagents are disabled by policy in Recur. Never spawn a Cursor subagent or background agent. Execute the assigned task here.";
@@ -83,13 +82,10 @@ pub(crate) struct CursorRunner {
     pub(crate) bridge: Arc<Bridge>,
     /// Sent per call so a settings change applies without a bridge restart.
     api_key: String,
-    /// Suppresses ambient Cursor config (~/.cursor and the repo's own
-    /// .cursor/rules + AGENTS.md). Off by default: a repo's rules are
-    /// project context, as Claude lets CLAUDE.md load.
-    pub(crate) strict_config: AtomicBool,
     /// The bridge lacks `run.observe`: recovery goes straight to cancel+Send.
     pub(crate) skip_observe: bool,
-    /// SteerRun is unimplemented: later steers go straight to cancel+Send.
+    /// SteerRun answered Connect `unimplemented`: later steers go straight to
+    /// cancel+Send.
     steer_unavailable: AtomicBool,
     /// Outstanding pool handouts.
     pub(crate) in_use: AtomicI32,
@@ -105,7 +101,6 @@ impl CursorRunner {
         Self {
             bridge,
             api_key: api_key.to_owned(),
-            strict_config: AtomicBool::new(false),
             skip_observe: false,
             steer_unavailable: AtomicBool::new(false),
             in_use: AtomicI32::new(0),
@@ -647,14 +642,6 @@ impl CursorRunner {
         };
         if !req.worktree.as_os_str().is_empty() {
             local.cwd = vec![req.worktree.to_string_lossy().into_owned()];
-        }
-        if self.strict_config.load(Ordering::SeqCst) {
-            // Empty would mean "SDK defaults": naming the narrowest layer is
-            // the only way to suppress project and user config.
-            local.setting_sources = SETTING_SOURCES_MINIMAL
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect();
         }
         // Native skills are stubbed by the install patch, so setting sources
         // can still load AGENTS.md and .cursor/rules.

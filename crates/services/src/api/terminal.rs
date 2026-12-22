@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use recur_term::Info as TermInfo;
 
-use super::TerminalDockChrome;
+use super::{TerminalDockChrome, WorkspacePort};
 use crate::Result;
 
 /// The workspace id of the Terminals page's shells: not a store workspace, so they start in
@@ -65,6 +65,10 @@ pub trait TerminalService: Send + Sync {
     /// so the UI can restore open/maximized/editor-hidden before first paint.
     async fn list_terminal_dock_chrome(&self) -> Result<Vec<TerminalDockChrome>>;
 
+    /// The workspace's own port (`$RECUR_PORT`) and those its terminals' programs listen on:
+    /// what another machine may forward.
+    async fn list_ports(&self, workspace_id: &str) -> Result<Vec<WorkspacePort>>;
+
     /// ListTerminals returns the workspace's live sessions in tab order. The dock calls
     /// this on mount to re-adopt shells that outlived a navigation.
     async fn list_terminals(&self, workspace_id: &str) -> Result<Vec<TermInfo>>;
@@ -78,6 +82,10 @@ pub trait TerminalService: Send + Sync {
     /// path whose directory is gone is an error: a shell in the checkout would
     /// target the wrong branch.
     async fn open_terminal(&self, workspace_id: &str, cols: i64, rows: i64) -> Result<TermInfo>;
+
+    /// ReadTerminal returns the session's last `tail_lines` lines of output as plain text
+    /// (0 for the default), without attaching to it.
+    async fn read_terminal(&self, id: &str, tail_lines: i64) -> Result<String>;
 
     /// ReorderTerminals persists a new dock tab-strip order. ids must be a
     /// permutation of the workspace's current session ids.

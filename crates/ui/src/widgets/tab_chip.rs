@@ -11,9 +11,10 @@ use crate::text::{AlphaMask, LineHeight, TextStyled, text};
 use crate::theme::Theme;
 use crate::widgets::decode_text::decode_text;
 use gpui_kit::{
-    App, Bounds, ClickEvent, CursorStyle, ElementId, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, px,
+    App, AppContext, Bounds, ClickEvent, CursorStyle, Div, ElementId, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, RenderOnce,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div,
+    prelude::FluentBuilder, px,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -40,10 +41,11 @@ pub fn busy_wash_alpha(x: f32, width: f32, t: f32) -> f32 {
     }
 }
 
-type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub(crate) type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type KeyDown = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App) -> bool>;
 type Press = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
 type Guard = Rc<dyn Fn(&mut App) -> bool>;
+type Payload = Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div>>;
 
 /// What draws the chip's leading icon.
 #[derive(Clone)]
@@ -79,6 +81,7 @@ pub struct TabChip {
     on_press: Option<Press>,
     on_context_menu: Option<Press>,
     click_guard: Option<Guard>,
+    payload: Option<Payload>,
     lift: f32,
     surface: Option<crate::color::Color>,
     pub(crate) first: bool,
@@ -108,6 +111,7 @@ pub fn tab_chip(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Tab
         on_press: None,
         on_context_menu: None,
         click_guard: None,
+        payload: None,
         lift: 1.,
         surface: None,
         first: false,
@@ -207,6 +211,18 @@ impl TabChip {
     pub fn click_guard(mut self, f: impl Fn(&mut App) -> bool + 'static) -> Self {
         self.click_guard = Some(Rc::new(f));
         self
+    }
+    /// What the chip drops on targets outside its strip (their `on_drop::<T>`). The strip's
+    /// floating chip is what shows under the pointer.
+    pub fn drag_payload<T: 'static>(mut self, value: T) -> Self {
+        self.payload = Some(Box::new(move |chip| {
+            chip.on_drag(value, |_, _, _, cx| cx.new(|_| gpui_kit::Empty))
+        }));
+        self
+    }
+    /// The click of a chip with a payload.
+    pub(crate) fn payload_click(&self) -> Option<Click> {
+        self.on_click.clone().filter(|_| self.payload.is_some())
     }
     /// The floating chip's lift while it settles: 1 is the full drag shadow, 0 none.
     pub fn lift(mut self, lift: f32) -> Self {
@@ -418,6 +434,9 @@ impl TabChip {
                     f(e, w, cx);
                 }
             });
+        }
+        if let Some(payload) = self.payload.filter(|_| !self.floating) {
+            chip = payload(chip);
         }
         if let Some(f) = self.on_press.clone() {
             chip = chip.on_mouse_down(MouseButton::Left, move |e, w, cx| f(e, w, cx));

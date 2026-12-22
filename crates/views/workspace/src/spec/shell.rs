@@ -1047,6 +1047,72 @@ async fn hiding_the_left_panel_still_works_after_visiting_the_linked_pr(cx: &mut
     assert!(s.has("obs-left"));
 }
 
+#[gpui::test]
+async fn a_hidden_center_gives_the_composer_the_chats_real_width(cx: &mut TestAppContext) {
+    let opts = Overrides::default().list_loop_agents(|_, _| Ok(Vec::new()));
+    let mut s = plain(cx, opts);
+    s.open(ACTIVE);
+    let state = s.state.clone();
+    s.cx.update(|_, cx| {
+        state.update(cx, |s, cx| {
+            s.set_panel(recur_view_core::prefs::PanelKey::MaestroDock, 400., cx)
+        })
+    });
+    let width = |s: &mut S| s.bounds("wsv-simplify").expect("simplify").size.width;
+    let cramped = width(&mut s);
+    s.click("obs-center-toggle");
+    assert!(!s.has("obs-main"));
+    assert!(width(&mut s) > cramped, "its label is back");
+    s.click("obs-center-toggle");
+    assert_eq!(width(&mut s), cramped);
+}
+
+#[gpui::test]
+async fn opt_cmd_r_in_the_composer_beside_a_hidden_center_opens_the_review(
+    cx: &mut TestAppContext,
+) {
+    let opts = Overrides::default().list_loop_agents(|_, _| Ok(Vec::new()));
+    let mut s = plain(cx, opts);
+    s.open(ACTIVE);
+    s.click("obs-center-toggle");
+    assert!(!s.has("obs-main"));
+    let view =
+        s.cx.update(|_, cx| crate::WorkspaceDetail::current(cx)?.read(cx).bound_view(cx))
+            .expect("a bound workspace");
+    let chat = view.read_with(s.cx, |v, _| v.chat().clone());
+    s.cx.update(|window, cx| chat.update(cx, |c, cx| c.focus_composer(window, cx)));
+    s.settle();
+    s.cx.simulate_keystrokes("secondary-alt-r");
+    s.settle();
+    assert!(s.has("obs-main"));
+    assert_eq!(center(&mut s), MainSurface::Review);
+}
+
+#[gpui::test]
+async fn a_filed_plan_leaves_a_hidden_center_hidden(cx: &mut TestAppContext) {
+    let opts = Overrides::default().list_loop_agents(|_, _| Ok(Vec::new()));
+    let mut s = boot(
+        cx,
+        |seed| edit_ws(seed, ACTIVE, |w| w.plan = None),
+        opts,
+        |_| {},
+    );
+    s.open(ACTIVE);
+    s.click("obs-center-toggle");
+    let mut ws = seed_ws(ACTIVE);
+    ws.plan = Some(Default::default());
+    let state = s.state.clone();
+    s.cx.update(|_, cx| state.update(cx, |s, cx| s.replace_workspace(ws, cx)));
+    s.settle();
+    assert!(s.toasted(
+        ToastKind::Success,
+        "Plan filed: review and approve it in the Plan view"
+    ));
+    assert!(!s.has("obs-main"));
+    s.click("obs-center-toggle");
+    assert_eq!(center(&mut s), MainSurface::Review);
+}
+
 // ---- escalated loops: the question is an inline card in the Loop chat ----
 
 const ESCALATED: &str = "LOOP-2218";

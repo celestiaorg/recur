@@ -4,13 +4,14 @@
 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use recur_ui::file_icons::file_icon;
 use recur_ui::guard::Guarded;
 use recur_ui::text::{LineHeight, TextStyled, span, text};
 use recur_ui::tooltip::titled;
+use recur_ui::widgets::{Select, SelectEvent, SelectOption, TriggerStyle};
 use recur_ui::{IconName, Theme, icon};
 use recur_view_core::prefs::CodePanelKey;
 use recur_view_review::style::hsla;
@@ -134,6 +135,7 @@ impl Observatory {
     pub(crate) fn render_head_extras(
         &mut self,
         kind: CodePanelKey,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let t = Theme::of(cx).tokens;
@@ -149,19 +151,26 @@ impl Observatory {
                 } else {
                     base
                 };
-                let count = self.review_paths(cx).len();
+                let uncommitted = self.scope_uncommitted;
+                let count = self.explorer_paths(cx).len();
                 let browse = self.browse_all;
+                let menu = self.scope_menu(&base, window, cx);
                 let changed = seg_text_btn("scope-changed", !browse, None, cx)
                     .debug_selector(|| "obs-scope:changed".into())
                     .gap(px(4.))
                     .h_full()
-                    .px(px(8.))
+                    .pl(px(8.))
+                    .pr(px(6.))
                     .child(
-                        text("Changed")
-                            .size(11.)
-                            .weight(500.)
-                            .line_height(LineHeight::Normal)
-                            .nowrap(),
+                        text(if uncommitted {
+                            "Uncommitted"
+                        } else {
+                            "Changed"
+                        })
+                        .size(11.)
+                        .weight(500.)
+                        .line_height(LineHeight::Normal)
+                        .nowrap(),
                     )
                     .child(
                         div().ml(px(1.)).child(
@@ -176,6 +185,11 @@ impl Observatory {
                     .on_click(
                         cx.guarded_listener(|o, _, window, cx| o.set_browse(false, window, cx)),
                     );
+                let changed_tip = if uncommitted {
+                    "Show uncommitted files".to_string()
+                } else {
+                    format!("Show files changed since {base}")
+                };
                 let all = seg_text_btn("scope-all", browse, None, cx)
                     .debug_selector(|| "obs-scope:all".into())
                     .gap(px(4.))
@@ -201,11 +215,16 @@ impl Observatory {
                             seg(cx)
                                 .h(px(24.))
                                 .items_stretch()
-                                .child(titled(
-                                    "scope-changed-t",
-                                    format!("Show files changed since {base}"),
-                                    changed,
-                                ))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_stretch()
+                                        .rounded(px(4.))
+                                        .when(!browse, |d| d.bg(hsla(t.pane_2)))
+                                        .child(titled("scope-changed-t", changed_tip, changed))
+                                        .child(div().flex_none().w(px(1.)).bg(hsla(t.line)))
+                                        .child(menu),
+                                )
                                 .child(titled(
                                     "scope-all-t",
                                     "Browse the full repository tree",
@@ -217,6 +236,59 @@ impl Observatory {
             }
             _ => None,
         }
+    }
+
+    /// The Changed segment's chevron menu: since base, or uncommitted.
+    fn scope_menu(
+        &mut self,
+        base: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Select> {
+        let menu = match &self.scope_menu {
+            Some((m, _)) => m.clone(),
+            None => {
+                let style = TriggerStyle {
+                    height: Some(20.),
+                    pad_x: Some(4.),
+                    radius: Some(4.),
+                    square_left: true,
+                    gap: Some(0.),
+                    chevron_size: Some(10.),
+                    hide_value: true,
+                    ..Default::default()
+                };
+                let m = cx.new(|cx| {
+                    Select::new(Vec::new(), window, cx)
+                        .label("Changed scope")
+                        .ghost()
+                        .menu_variant(recur_ui::logic::menu_space::MenuVariant::Ghost)
+                        .trigger_style(style)
+                });
+                let sub =
+                    cx.guarded_subscribe_in(&m, window, |o, _, ev: &SelectEvent, window, cx| {
+                        if let SelectEvent::Change(key) = ev {
+                            o.set_changed_scope(key == "uncommitted", window, cx);
+                        }
+                    });
+                self.scope_menu = Some((m.clone(), sub));
+                m
+            }
+        };
+        let options = vec![
+            SelectOption::new("base", format!("Since {base}")),
+            SelectOption::new("uncommitted", "Uncommitted"),
+        ];
+        let value = if self.scope_uncommitted {
+            "uncommitted"
+        } else {
+            "base"
+        };
+        menu.update(cx, |m, cx| {
+            m.set_options(options, cx);
+            m.set_value(value, cx);
+        });
+        menu
     }
 
     /// The Findings view's status chips and its Fix button.

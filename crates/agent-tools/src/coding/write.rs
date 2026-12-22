@@ -1,3 +1,4 @@
+use super::{check_fresh, note_seen};
 use crate::json::{Shape, Ty, field, strict_unmarshal};
 use crate::path::{mkdir_all, resolve_path, write_file};
 use crate::tool::{Call, Tool, ToolError};
@@ -34,8 +35,10 @@ impl Tool for WriteTool {
             return Err("content is required".into());
         };
         let abs = resolve_path(&c.worktree, file_path)?;
+        check_fresh(&c.session_id, &abs)?;
         mkdir_all(&dir(&abs))?;
         write_file(&abs, content.as_bytes())?;
+        note_seen(&c.session_id, &abs);
         Ok(format!("wrote {file_path}"))
     }
 }

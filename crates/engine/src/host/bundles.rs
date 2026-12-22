@@ -11,6 +11,7 @@ use recur_bundles::{
 };
 use recur_domain::PERMISSION_MODE_DENY;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::Engine;
@@ -88,6 +89,34 @@ fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The contents of a directory, so an approval names what it approves.
+fn tree_digest(dir: &Path) -> std::io::Result<String> {
+    fn files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                files(&path, out)?;
+            } else {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut all = Vec::new();
+    files(dir, &mut all)?;
+    all.sort();
+    let mut h = Sha256::new();
+    for path in all {
+        let name = path.strip_prefix(dir).unwrap_or(&path).to_string_lossy();
+        let body = std::fs::read(&path)?;
+        for part in [name.as_bytes(), &body] {
+            h.update((part.len() as u64).to_be_bytes());
+            h.update(part);
+        }
+    }
+    Ok(recur_base::hex(h.finalize()))
 }
 
 /// Removes the install stage however the install future ends, including
@@ -191,6 +220,7 @@ impl Engine {
                 "from": path,
                 "to": dst.to_string_lossy(),
                 "replaces": overwrite,
+                "sha256": tree_digest(stage).map_err(host_err)?,
             });
             if let (Value::Object(m), Value::Object(c)) = (&mut input, contributions(&parsed)) {
                 m.extend(c);

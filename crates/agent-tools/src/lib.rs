@@ -16,5 +16,6 @@ pub use catalog::{coding_tools, host_tools};
 pub use host::*;
 pub use names::RECUR_MCP_PREFIX;
 pub use tool::{
-    Call, HALT_NAMES, Permitter, Registry, Tool, ToolError, advertised_name, bare_name, halt_after,
+    Block, Call, HALT_NAMES, HostPermitter, Permitter, Registry, Tool, ToolError, advertised_name,
+    bare_name, halt_after,
 };

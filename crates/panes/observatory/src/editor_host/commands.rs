@@ -213,6 +213,7 @@ impl Observatory {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<()> {
+        self.show_hidden_editor(cx);
         self.sync_editors(window, cx);
         let split =
             self.focused_pane == Pane::Split && self.split_open && self.split_editor.is_some();
@@ -275,6 +276,7 @@ impl Observatory {
                     work_dir: root.clone(),
                     clipboard,
                     timeout_ms: 0,
+                    workspace_id: o.props.workspace_id.clone(),
                 };
                 let tab = recur_view_core::editor_env::editor_prefs(cx).tab_size as i64;
                 let run = o
@@ -415,6 +417,7 @@ impl Observatory {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_hidden_editor(cx);
         self.sync_editors(window, cx);
         let Some(ed) = self.focused_editor() else {
             toast(ToastKind::Error, "Open a file in the editor first", cx);
@@ -919,15 +922,6 @@ impl Observatory {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.props.can_add_editor_mention {
-            return;
-        }
-        if !self
-            .panels_on(recur_view_core::prefs::PanelSide::Left, cx)
-            .contains(&recur_view_core::prefs::CodePanelKey::Maestro)
-        {
-            return;
-        }
         self.sync_editors(window, cx);
         let use_split = self.focused_pane == Pane::Split && self.split_editor.is_some();
         let path = if use_split && !self.split_path.is_empty() {
@@ -938,6 +932,10 @@ impl Observatory {
         if path.is_empty() || is_scratch_path(&path) {
             return;
         }
+        let preview = (!use_split && self.show_preview())
+            .then_some(self.file_preview.as_ref())
+            .flatten()
+            .and_then(|(_, fp)| fp.read(cx).selected_source(cx));
         let focused = if self.show_diff() {
             self.merge_editor.as_ref().map(|(_, e)| e.clone())
         } else if use_split {
@@ -946,31 +944,46 @@ impl Observatory {
             self.main_editor.clone()
         };
         let sel = focused.and_then(|e| e.read(cx).mention_selection());
+        let (lines, cols) = match (preview, sel) {
+            (Some(p), _) => (Some((p.start_line, p.end_line)), p.cols),
+            (None, Some(s)) => (Some((s.start_line, s.end_line)), s.cols),
+            (None, None) => (None, None),
+        };
+        let (start_line, end_line) = lines.unwrap_or((0, 0));
+        let (start_col, end_col) = cols.unwrap_or((0, 0));
+        self.emit_to_chat(
+            crate::obs::ObservatoryEvent::AddEditorMention {
+                path,
+                start_line,
+                end_line,
+                start_col,
+                end_col,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Shows the agent chat, then hands it `ev`. Nothing without a chat to take it.
+    pub(crate) fn emit_to_chat(
+        &mut self,
+        ev: crate::obs::ObservatoryEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.props.can_add_editor_mention {
+            return;
+        }
+        if !self
+            .panels_on(recur_view_core::prefs::PanelSide::Left, cx)
+            .contains(&recur_view_core::prefs::CodePanelKey::Maestro)
+        {
+            return;
+        }
         let focus = self.focus_agent_panel(window, cx);
         cx.spawn(async move |this, cx| {
             focus.await;
-            let _ = this.update(cx, |_, cx| {
-                let ev = match sel {
-                    Some(s) => {
-                        let (sc, ec) = s.cols.unwrap_or((0, 0));
-                        crate::obs::ObservatoryEvent::AddEditorMention {
-                            path,
-                            start_line: s.start_line,
-                            end_line: s.end_line,
-                            start_col: sc,
-                            end_col: ec,
-                        }
-                    }
-                    None => crate::obs::ObservatoryEvent::AddEditorMention {
-                        path,
-                        start_line: 0,
-                        end_line: 0,
-                        start_col: 0,
-                        end_col: 0,
-                    },
-                };
-                cx.emit(ev);
-            });
+            let _ = this.update(cx, |_, cx| cx.emit(ev));
         })
         .detach();
     }

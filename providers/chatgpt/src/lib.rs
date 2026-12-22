@@ -6,6 +6,7 @@
 pub mod auth;
 pub mod login;
 mod oidc;
+mod sandbox;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -214,6 +215,14 @@ impl Provider for ChatGPTProvider {
                 account,
             }));
         run_harness(&config, &client, Some(self.data_dir.clone()), req, cx).await
+    }
+
+    /// This machine's ChatGPT login, which signs a sandbox's requests.
+    fn login(&self) -> Option<Arc<dyn recur_agent::ModelLogin>> {
+        Some(Arc::new(sandbox::ChatGptLogin {
+            auth: Arc::clone(&self.auth),
+            settings: self.settings.read().clone(),
+        }))
     }
 
     /// History lives in the Recur store, so any stored handle is foreign.

@@ -1,0 +1,235 @@
+---
+title: Other machines
+description: Run agents on another computer and work with them from this window
+---
+
+# Other machines
+
+One Recur window can show this computer and others: an always-on Mac mini, a Linux server, a second laptop. You get one list of projects and workspaces, and each row shows where the workspace runs. Agents, code, worktrees and logins stay on the machine that runs the workspace. This window displays them and sends commands, and closing it doesn't stop anything.
+
+For a phone, see [Recur on your phone](/concepts/phone). To give one workspace an isolated box with no logins and only the network you allow, see [Sandboxes](/concepts/sandboxes), which compares the two and lists common setups.
+
+## Add a machine that runs Recur
+
+1. On the other machine, open **Settings > Machines**, turn on **Allow remote control**, and choose **Pair a desktop**, then **Copy link**. On a machine without a screen, run `recur host pair` and copy the link it prints.
+2. On this machine, open **Settings > Machines**, choose **Add machine…**, paste the link under **It already runs Recur**, and choose **Add machine**.
+
+Its projects and workspaces now appear in the sidebar. The link works once and expires after 10 minutes. If it expired, create a new one on the other machine.
+
+The machines connect through an encrypted relay, so there's nothing to configure on your network, and they connect directly when your networks allow it. Traffic is end-to-end encrypted; the relay can't read it. The link contains everything needed: a one-time code and the address of the machine. Phones use the same link.
+
+## Add a machine over ssh
+
+Use this when you can already ssh to the machine and Recur isn't installed there yet.
+
+1. Open **Settings > Machines**, choose **Add machine…**, enter `user@host`, and choose **Continue**.
+2. Recur connects with your own ssh (its config, keys and agent), inspects the machine, and shows its plan line by line: what's installed where, what's missing and the command that installs it, and whether it restarts after a reboot. Nothing changes yet.
+3. Choose **Install and add**. Recur installs `recur-host` in your home folder there, runs it as a user service, and pairs.
+
+Root is never used, unless you log in as root, in which case the plan says so.
+
+If ssh fails, Recur shows the ssh error and the next step. Common fixes: run `ssh host` once in a terminal to accept a new host key, and add your key to the agent with `ssh-add`, since Recur can't prompt for a password.
+
+Requirements: Linux with glibc 2.39 (Debian 13, Ubuntu 24.04, Fedora 40 or newer) on x86-64 or arm64, or macOS.
+
+With a Manager, the Manager makes the ssh connection, with its own ssh config and host names. On a machine without a screen:
+
+```sh
+recur host add user@host     # shows the plan and asks; --yes skips the prompt
+```
+
+You can cancel at any point and try again. Anything already started either finishes on its own or is cleaned up by the next attempt.
+
+### Update and uninstall
+
+The machine's page shows its Recur version when it differs from yours. **Update…** updates it to your app's version (or the Manager's). It waits until no agent is working there, or interrupts them if you choose to, and rolls back automatically if the new version doesn't start.
+
+Terminals keep running through an update or a restart of `recur-host`, including dev servers and watchers, and show their recent output when it's back. A reboot of the machine ends them.
+
+**Uninstall…** stops and removes `recur-host`. Its data and worktrees stay unless you turn on **Delete its data and worktrees too**.
+
+To install Recur on the machine yourself instead, use **It already runs Recur** in the same dialog and pair as above.
+
+## Set up the other machine yourself
+
+Recur runs there in one of two ways. Both serve the same projects, and only one can run at a time.
+
+**With a screen.** Install the app, open **Settings > Machines** and turn on **Allow remote control**.
+
+**Without a screen.** Install the `recur-host` package (Linux, no desktop libraries needed) or the app, and run the host as a service:
+
+```sh
+recur host install      # starts it as a service; `recur host` runs it in this terminal instead
+recur host status
+```
+
+On Linux, a user service stops when you log out unless you run `loginctl enable-linger`. `sudo recur host install --system` installs a system service instead.
+
+If you open the app on a computer where the host is already running, the app says so and offers to stop the host.
+
+### A memory cap per terminal
+
+On a busy Linux machine, one runaway job in a terminal can exhaust memory, and the kernel then kills processes to free some, not necessarily that one. To confine each job to its own terminal, set a cap on the host. For the user service, run `systemctl --user edit recur-host`, add these lines, and restart it with `systemctl --user restart recur-host`:
+
+```ini
+[Service]
+Environment=RECUR_TERMINAL_MEMORY_MAX=16G
+Environment=RECUR_TERMINAL_MEMORY_SWAP_MAX=4G
+```
+
+- `RECUR_TERMINAL_MEMORY_MAX`: memory for each terminal and everything it runs.
+- `RECUR_TERMINAL_MEMORY_SWAP_MAX`: swap for each terminal (`0` means none).
+
+Values look like `16G` or `512M`, with a minimum of `256M`. The settings survive host updates. Each terminal opened after the restart runs in its own systemd scope with those limits, and a job that exceeds them is killed in its terminal only.
+
+The cap is off unless set. It requires systemd with cgroup v2 and a per-user systemd instance, which a user service with `loginctl enable-linger` has. Without those, terminals start uncapped and the host logs the reason once. It has no effect on macOS.
+
+## Connect by address instead
+
+With Tailscale or ssh, you can skip the relay. Under **It already runs Recur**, choose **Connect by address instead**, and enter the machine's address and the code from **Pair a desktop** on that machine. You can also paste a link into the address field.
+
+| Address | When to use it |
+|---|---|
+| `ssh://user@mini` | ssh already works between the two machines. Nothing else to open or configure: Recur uses your own ssh, with its config, keys and agent. Recur can't prompt for passwords or passphrases, so the key must be in the agent |
+| `ws://100.101.102.103:7391` | Both machines are on a tailnet and the machine listens on its tailnet address. Set it in **Settings > Machines > Tailscale address** on that machine, or with `recur host install --listen 100.101.102.103:7391`. Tailscale encrypts the traffic |
+| `wss://mini.your-tailnet.ts.net` | The machine listens only on localhost and runs `tailscale serve --bg 7391` |
+
+Add `?port=N` to an `ssh://` address if the host listens on a port other than 7391. Recur refuses plain `ws://` to any other network, and a host that isn't bound to loopback or a tailnet address won't listen unless you pass `--allow-unencrypted`.
+
+To use only Tailscale or ssh, set **Relay** to **Off** in **Settings > Machines** on that machine, or run `recur config set remoteRelay off`. **Pair a desktop** then shows a code and the address to enter.
+
+## Use a paid or your own relay
+
+By default, machines connect through n0's free public relays. They're meant for development and light use, and have bandwidth limits. For more, buy a relay at [iroh.computer](https://iroh.computer), or run `iroh-relay` yourself.
+
+On the machine others connect to, open **Settings > Machines**, choose **Relay > Your own or paid relay**, and enter its address and, if required, its token. The token is stored like a key: it's never shown again or sent to other machines' settings. On a machine without a screen, run `recur config set remoteRelay https://relay.example.com`, add the token to `secrets.json` in its data folder as `"remoteRelayToken": "…"`, and restart `recur-host`.
+
+Pairing links then include that relay and its token, so phones and desktops use it too. Devices paired earlier keep the old relay, so pair them again after you change the relay or its token.
+
+## Sign in to the agents there
+
+Agents use the accounts of the machine they run on. Open **Settings > Machines**, then **Settings** next to the machine. The left nav switches to that machine's sections:
+
+- **Overview**
+- **Agents**: each provider's status, keys and permission mode, and GitHub
+- **Models**, **Workflows**, **Pull requests**, **MCP**, **Skills**
+- **General**: limits, time limits, branch names and similar
+
+These are the same panes you know, and changes are saved on that machine. **All settings** at the top goes back. While the machine is offline, only **Overview** has content.
+
+- **ChatGPT**: **Continue with ChatGPT** shows a link and a code. Open the link on any device.
+- **Cursor**: **Connect** opens the sign-in page on this machine.
+- **Claude Code**, **Codex**, **GitHub**, **Antigravity** and **OpenCode**: sign in on the machine itself. Run the command Settings shows in a terminal there (a Recur terminal in one of its workspaces works): `claude auth login`, `codex login --device-auth`, `gh auth login`.
+
+To start from your current settings, choose **Copy settings from this Mac…** (**this computer** on Linux) under **Overview**. Pick the groups to copy: models, workflows, pull requests, MCP servers, skills, general and API keys, each with a count of values that differ. API keys are off unless you turn them on. Sign-ins, paths, appearance and editor settings are never copied. A model whose provider isn't set up on that machine is left unchanged, and an MCP server that runs a program by its full path is copied as is; Recur lists both before copying. The copy is one-time: later changes here stay here.
+
+Keys you enter are sent to the machine and can't be read back; Settings only shows that a key is set. A `recur-host` stores them in `secrets.json` in its data folder, readable only by its user. Keys the app saved in the Keychain on that computer must be entered again.
+
+## One list
+
+The same repository on several machines is one project. Recur matches projects by git remote, regardless of URL format: `git@github.com:acme/app.git` and `https://github.com/acme/app` are the same project. A folder without a remote isn't matched.
+
+- The project's name, picture, settings and **Working copy** come from this computer if it has the repository. Right-click the project to see working copies on other machines.
+- A project that exists only on other machines looks like any other project. You can drag it among yours or into a group. Its settings come from the Manager, or from the machine with most of its workspaces.
+
+Only pair machines you trust about the projects they share.
+
+A workspace running on another machine has a small icon on the right. Hover it to see the machine's name, which also appears in the title bar when the workspace is open.
+
+A pull request known to several machines is one row, linked to its workspace wherever that is. Its details (title, checks, diff) come from this computer if it has the project. Your drafts and actions go to the machine that has the workspace.
+
+In **New workspace** and in schedules, **Runs on** picks the machine, and Recur remembers it per project. The models, workflows and prompt actions you can pick are that machine's.
+
+A machine that doesn't have the project yet is listed under **Recur sets these up**. Recur clones the project there from its git remote, with that machine's credentials, or sends it from a machine that has it, into a folder under `~/Recur`. The name, picture, color and base branch come along. Environment, secrets and commands don't: commands that run on a machine come from the code's `.recur/project.toml` or from you, on that machine.
+
+To add a project on another machine, use **New project** and choose the machine. Pick a folder on it, or clone a repository into one; cloning uses that machine's git and credentials.
+
+## Dev servers
+
+A dev server in a workspace on another machine opens at `localhost` here. Start it as you would locally, with the run button or in a terminal. Then click its address in the terminal or chat, or open **Ports** (the globe) in the terminal strip and choose a port. Hot reload, WebSockets and event streams work.
+
+Recur uses the same port number here if it's free. If it isn't, for example because two workspaces use the same port, Recur picks another and tells you which. The list shows what's forwarded, with a stop button for each. A forward survives a dropped connection, follows the workspace when it moves, and ends when the app quits.
+
+Only the workspace's own ports can be forwarded: its `$RECUR_PORT`, and any port that programs in its terminals listen on, including ones bound to localhost only. Forwarded ports are reachable on this computer only, by anything running on it, like a local dev server.
+
+Nothing is forwarded until you open it, unless you turn on **Forward this project's ports automatically** in the list. Then ports are forwarded while one of the project's workspaces is open. Auto-forwarded ports skip well-known service ports (PostgreSQL's 5432, Redis's 6379, anything below 1024), which stay free for this computer, and use another number instead; the list shows which. Open such a port yourself to forward it at its own number.
+
+A page from another machine runs in your browser as `localhost`, alongside your own dev servers, so only open what you'd run locally. A `localhost` link that Recur can't open shows which machine it's on and why. The phone doesn't open forwarded ports.
+
+## A Manager
+
+With one or a few computers, this app manages your machines and there's nothing to set up. If one machine is always on, make it the **Manager**: every app and phone pairs with it once and sees everything, and workspaces on other machines keep updating and sending notifications while your laptop sleeps.
+
+Open **Settings > Machines > Manager**, choose **Use another…**, and pick one of the machines you've added. No new code is needed. An offline machine shows why and can be picked once it's connected. For a machine you haven't added, choose **Add a new machine…** and paste its pairing link.
+
+From then on, the Manager's machines appear in the list below, and adding, renaming or forgetting a machine there is done by the Manager for everyone who uses it. Machines you added directly stay connected directly. You can have at most one Manager. **Leave** restores the previous setup and deletes nothing.
+
+**Run work on this machine** is a separate setting, off by default. When on, the Manager can start chats, run commands and read files on this computer, as you can, while Recur is open. Your computer connects out to the Manager, so it works behind a router and reconnects after sleep. Turning the switch off ends access immediately. On a machine without a screen, `recur host join <link>`, with the link from **Pair a desktop** on the Manager, does the same (`recur host join ssh://user@mini ABCD-EFGH` works too), and `recur host leave` ends it.
+
+When the Manager is offline, work on this computer isn't affected. Workspaces on other machines keep their last state, dimmed.
+
+If two machines both claim the same workspace, Recur shows the one that had it first and reports the conflict in **Settings > Machines**. Nothing changes until you choose, and **Continue elsewhere…** waits for your choice. The copy you don't choose keeps running on its machine until you stop it.
+
+## Backups
+
+The Manager (or this app, if you have none) backs up each workspace on other machines shortly after every turn: chats, plan, findings, artifacts and code, committed or not. Secrets, project environment, logins and ignored files are never included. The machine never waits for a backup, and slow connections are backed up less often.
+
+While a machine is asleep, offline or gone, you can read its workspaces from the backup. A banner shows when the backup was taken, and the workspace is read-only. Hover a workspace's machine in the title bar to see when it was last backed up, or why it wasn't.
+
+**Settings > Machines > Backups** shows how much space backups use, deletes a workspace's backup, and can back up the Manager's own machine too. **Back up workspaces** on a machine's own page turns backups off for that machine. One machine's backups can use at most half of the total backup space; when that's why a workspace has no backup, its machine in the title bar says so. Backups of a deleted workspace are kept for a week.
+
+## Move a workspace
+
+Choose **Move to…**: right-click the workspace in the sidebar, click its machine in the title bar, use **Go to** (⌘K), or press ⇧⌘M. Then pick a machine. A machine that can't take the workspace says why, and a machine that doesn't have the project gets it first.
+
+While the target machine gets ready, the editor and files are blocked behind a note that says where the workspace is going, and you can still read the chat. The final handover takes a few seconds. The workspace then arrives with its chats, plan, findings, open files, unsaved text and code, committed or not. Nothing else in the window changes. Subagent workspaces move with their parent, and can also be moved on their own.
+
+- **An agent is working**: the move waits for its turn to end, or stops it, as you choose. A question waiting for your answer moves along. A permission request must be answered first.
+- **Messages you send** during the move are queued and sent once it arrives. A workflow pauses at its next step and resumes on the new machine. Scheduled check-backs move along; schedules stay on their machine.
+- **Terminals** don't move. Programs running in them are listed beforehand, and end. Language servers restart on the new machine.
+- **The next message** to an agent carries the chat so far, since the agent's own session stays behind. A long chat is resent from its last compaction, as after a fork, which costs those tokens once.
+- **Ignored files** (`node_modules`, build output) stay behind, and the project's setup command runs. If the project copies ignored files into workspaces (`.env`), Recur asks once per machine whether to copy them there. Environment, logins and keys never move.
+
+**Cancel** works until the old machine has released the workspace. If a machine or the connection fails mid-move, the workspace stays usable where it was, or the move completes when the machine is back. A move that hasn't started a day later is canceled the next time Recur starts. A banner over the workspace always shows which of these happened. The old copy is removed once everything has arrived. If it changed in the meantime, it stays until you keep or discard it.
+
+A move is refused during a merge or rebase, with changed submodules, or with files that can't be moved (over 100 MB, or files that may contain credentials and are neither committed nor ignored). Recur lists them.
+
+## Continue from a backup
+
+When a machine is lost, offline for a long time or forgotten, its workspaces can continue elsewhere from their last backup: **Continue elsewhere…** in the banner over the workspace, or **Continue on…** in **Settings > Machines > Backups**. Recur shows how old the backup is and what it doesn't include, and asks first.
+
+Work done on the old machine after that backup exists only there. When the machine comes back, it learns the workspace moved on: its copy becomes read-only, and a banner offers **Keep as a workspace** or discard. Until a Manager reaches it, the old machine doesn't know and keeps working on its copy.
+
+## What stays where
+
+| On the machine with the project | On this computer |
+|---|---|
+| Projects, workspaces, chats, terminals, worktrees | Window layout, themes, editor settings, sidebar folds |
+| Agents, language servers, git, `gh`, provider accounts and keys | The list of machines and this device's token for each, in the Keychain |
+| Schedules, workflows, bundles that agents use | A copy of each machine's lists, shown while it's offline |
+
+- Dropped files are sent to the machine.
+- Sign-in pages, issues and pull request links open on this computer.
+- **Open in** offers editors that work over ssh (Cursor, VS Code, Zed), and **Copy ssh command** gives you a shell in the workspace. For a machine you reach by `ws://` or `wss://`, set its **SSH name** in its settings first.
+- The **Terminals** page shows only this computer's shells. Use a workspace's terminal for another machine.
+- **Issues** are the ones this computer's accounts and projects can see.
+
+## When a machine is out of reach
+
+Its rows stay, dimmed, and chats, files and diffs remain readable, from the last backup if there is one. Nothing is sent or saved until it's back: the composer, its terminals, pull request actions and answers to its questions are disabled and say why. Your drafts and unsaved edits are kept, and everything reconnects automatically. In the Inbox, its workspaces are in a separate **Offline** group, since their state is unknown.
+
+If the connection drops in the middle of an action, Recur asks for the result when it reconnects. If the machine restarted in the meantime, Recur says the action **may or may not have run** and leaves it to you. Check before you retry.
+
+Agents on the machine keep working while you're away. Permission requests wait for you.
+
+## Security
+
+- A paired desktop can open a terminal, so pairing grants the same access as ssh to that account. Only pair computers you'd give that access.
+- Remote control is off by default, and when on, it listens only on that computer.
+- Codes and links work once. Each device gets its own token, which the other machine stores only as a hash.
+- A relay passes only encrypted traffic. It sees which two machines talk, not what they say.
+- A paired device can't create pairing codes or revoke other devices through Recur. It could from a terminal, as with ssh.
+- Lost a laptop? On the machine, use **Settings > Machines > Revoke**, or `recur host devices` and `recur host revoke <id>`. The device is disconnected immediately.
+- A Manager can do anything you can on every machine it manages. It can only do that on this computer with **Run work on this machine**, which this computer asks you to approve.
+- One machine can't reach another through a Manager, or act on another machine's workspaces.
+- **Forget this machine** removes it from this window only. The machine still lists this device as paired until you revoke it there.

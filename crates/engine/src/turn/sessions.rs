@@ -206,6 +206,25 @@ impl Engine {
         })
     }
 
+    /// A chat tab's session: an Ask Recur tab without a workspace, else the
+    /// workspace tab's. Specialists have one per conductor tab, so none.
+    pub(crate) fn chat_tab_session(&self, workspace_id: &str, code: &str) -> Option<Session> {
+        if workspace_id.is_empty() {
+            self.app_session_by_code(code)
+        } else if is_specialist_chat_code(code) {
+            None
+        } else {
+            self.store.session_for_loop_agent(workspace_id, code)
+        }
+    }
+
+    /// The provider session a chat tab's next turn resumes ("" for none).
+    pub(crate) fn chat_resume_handle(&self, workspace_id: &str, code: &str) -> String {
+        self.chat_tab_session(workspace_id, code)
+            .map(|s| s.provider_session_ref)
+            .unwrap_or_default()
+    }
+
     /// The role, name and provider of a chat tab's durable session, the
     /// provider taken from the tab's own model (never the Settings default,
     /// which would clobber `session.provider`).
@@ -234,6 +253,27 @@ impl Engine {
         self.store
             .session_for_loop_agent(workspace_id, code)
             .map(|s| AgentConfig::parse(&s.config_json))
+    }
+
+    /// Open findings a chat's walk answers for: on the working copy, those
+    /// filed since the chat engaged; elsewhere every open finding.
+    pub(crate) fn chat_open_findings(
+        &self,
+        workspace_id: &str,
+        code: &str,
+    ) -> Vec<recur_domain::Finding> {
+        let open = self.store.open_findings(workspace_id).unwrap_or_default();
+        let after = match code.trim() {
+            "" => String::new(),
+            c => self
+                .session_config(workspace_id, c)
+                .map(|c| c.findings_after)
+                .unwrap_or_default(),
+        };
+        if after.is_empty() {
+            return open;
+        }
+        open.into_iter().filter(|f| f.created_at >= after).collect()
     }
 
     /// The last dock selection of a coding-agent tab: session config first
@@ -341,6 +381,14 @@ impl Engine {
         if !g.is_empty() {
             cfg.goal = g.to_owned();
             cfg.goal_display = display.trim().to_owned();
+            if cfg.findings_after.is_empty()
+                && self
+                    .store
+                    .workspace(workspace_id)
+                    .is_some_and(|w| w.is_main)
+            {
+                cfg.findings_after = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+            }
         }
         if started {
             cfg.loop_started = true;

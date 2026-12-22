@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::io;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use recur_domain::CopyFilesPreview;
@@ -200,6 +201,50 @@ fn copy_capped(
     Ok(n)
 }
 
+/// The files, not folders, under `root` that match.
+pub fn files(root: &str, patterns: &str) -> Result<Vec<String>> {
+    let cancel = CancellationToken::new();
+    let ctx = Ctx {
+        cancel: &cancel,
+        deadline: Some(Instant::now() + PREVIEW_TIMEOUT),
+    };
+    let pats = parse_patterns(patterns);
+    if has_negation(patterns) || pats.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut all = list(&ctx, root, &pats, MAX_PREVIEW_FILES)?;
+    all.retain(|f| !f.ends_with('/'));
+    Ok(all)
+}
+
+/// The path of a file that may be read below `root`: a regular one, and no link on the way leads
+/// out of it.
+pub fn inside(root: &str, rel: &str) -> Result<std::path::PathBuf> {
+    let path = join_under_root(root, rel)?;
+    stays(root, &path)?;
+    let m = fs::symlink_metadata(&path).map_err(|e| Error::path(&path, e))?;
+    match m.is_file() {
+        true => Ok(path.into()),
+        false => Err(Error::msg("not a file")),
+    }
+}
+
+/// Writes a new file below `root`, which only this user can read.
+pub fn put_new(root: &str, rel: &str, bytes: &[u8]) -> Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let path = join_under_root(root, rel)?;
+    stays(root, &path)?;
+    Error::mkdir_all(&path::dir(&path))?;
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|e| Error::path(&path, e))?;
+    f.write_all(bytes).map_err(|e| Error::path(&path, e))
+}
+
 enum CopyErr {
     Exists,
     Other(String),
@@ -230,6 +275,7 @@ fn copy_one(src_root: &str, dest_root: &str, rel: &str) -> std::result::Result<(
             "file larger than {MAX_COPY_FILE_BYTES} bytes"
         )));
     }
+    stays(dest_root, &to)?;
     Error::mkdir_all(&path::dir(&to))?;
     // std clones on APFS and uses copy_file_range (a reflink on btrfs/XFS).
     fs::copy(&from, &to).map_err(|e| Error::path(&to, e))?;
@@ -246,8 +292,22 @@ fn copy_dir(ctx: &Ctx<'_>, src_root: &str, dest_root: &str, rel: &str) -> Result
         Err(e) if e.kind() == io::ErrorKind::NotFound => true,
         Err(e) => return Err(Error::path(&to, e)),
     };
+    stays(dest_root, &to)?;
     copy_tree(ctx, &from, &to)?;
     Ok(new)
+}
+
+/// Refuses a path that a link of the checked out code leads out of `root`.
+fn stays(root: &str, to: &str) -> Result<()> {
+    let mut dir = Path::new(to).parent();
+    while let Some(d) = dir.filter(|d| fs::symlink_metadata(d).is_err()) {
+        dir = d.parent();
+    }
+    let real = |p: &Path| fs::canonicalize(p).map_err(|e| Error::msg(e.to_string()));
+    match dir {
+        Some(d) if real(d)?.starts_with(real(Path::new(root))?) => Ok(()),
+        _ => Err(Error::msg("a link leads out of the workspace")),
+    }
 }
 
 /// Merges the tree at `from` into `to`: missing directories, symlinks and
@@ -267,7 +327,10 @@ fn copy_tree(ctx: &Ctx<'_>, from: &str, to: &str) -> Result<()> {
         let res = match (d, err) {
             (_, Some(e)) => Err(e),
             (None, None) => Ok(()),
-            (Some(d), None) if d.is_dir() => fs::create_dir_all(&dst),
+            (Some(d), None) if d.is_dir() => match fs::symlink_metadata(&dst) {
+                Ok(m) if m.is_symlink() => Err(io::Error::other("a link is there")),
+                _ => fs::create_dir_all(&dst),
+            },
             (Some(_), None) if fs::symlink_metadata(&dst).is_ok() => Ok(()),
             (Some(d), None) if d.is_symlink() => {
                 fs::read_link(p).and_then(|t| std::os::unix::fs::symlink(t, &dst))

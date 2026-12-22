@@ -33,10 +33,10 @@ Do not release over a red `main`. CI cancels superseded runs on `main`, so pushi
 
 ## 2. Pick the version
 
-Read the fragments in `src-docs/changelog.d/` and the commits since the last tag (`git log --oneline vLAST..main`). Semver, pre-1.0:
+Read the fragments in `src-docs/changelog.d/` and the commits since the last tag (`git log --oneline vLAST..main`). While Recur is below 1.0:
 
-- New features or behavior changes (any `Added`, `Changed`, `Removed`): bump the minor, `0.6.0` -> `0.7.0`.
-- Only `Fixed` / `Security`: bump the patch, `0.6.0` -> `0.6.1`.
+- Default to a patch bump, even with `Added`, `Changed` or `Removed` entries: `0.9.2` -> `0.9.3`.
+- Bump the minor only for a large or significant new feature: `0.9.3` -> `0.10.0`. If in doubt, bump the patch.
 
 Propose the number and confirm it with the user before writing anything.
 

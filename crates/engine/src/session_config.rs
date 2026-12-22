@@ -68,6 +68,10 @@ pub struct AgentConfig {
     pub prompt_group: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub native_history_after: String,
+    /// Working copy: when this chat engaged its run (RFC3339). Open findings
+    /// filed earlier belong to other chats and do not gate its walk.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub findings_after: String,
 }
 
 impl AgentConfig {

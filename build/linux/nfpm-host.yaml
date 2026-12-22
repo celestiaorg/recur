@@ -1,0 +1,58 @@
+# The headless host's .deb / .rpm / .pkg.tar.zst for `mise run linux:package`, which sets ARCH,
+# VERSION and PKG_DIR: /opt/recur and /usr/bin/recur, no window, menu entry or display
+# libraries. The `recur` package owns the same paths, so a machine has one of the two (the app
+# can serve devices itself). Signed as nfpm.yaml is.
+name: recur-host
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+maintainer: recur.build
+vendor: recur.build
+homepage: https://recur.build
+license: Elastic-2.0
+description: Recur without a window, for a machine your other devices drive.
+section: devel
+
+contents:
+  - src: ${PKG_DIR}/recur-host
+    dst: /opt/recur/recur-host
+    expand: true
+  - src: ${PKG_DIR}/recur-cli
+    dst: /opt/recur/recur-cli
+    expand: true
+  - src: /opt/recur/recur-cli
+    dst: /usr/bin/recur
+    type: symlink
+
+conflicts:
+  - recur
+# JavaScriptCore runs bundle TypeScript. The HTTP client reads the system CA store at startup.
+depends:
+  - ca-certificates
+  - tzdata
+  - libjavascriptcoregtk-6.0-1
+recommends:
+  - git
+overrides:
+  rpm:
+    depends:
+      - ca-certificates
+      - tzdata
+      - javascriptcoregtk6.0
+    recommends:
+      - git
+  archlinux:
+    # Arch ships JavaScriptCore inside webkitgtk-6.0.
+    depends:
+      - ca-certificates
+      - tzdata
+      - webkitgtk-6.0
+    recommends:
+      - git
+
+deb:
+  signature:
+    key_file: ${RECUR_PGP_KEY}
+rpm:
+  signature:
+    key_file: ${RECUR_PGP_KEY}

@@ -542,12 +542,11 @@ impl PrList {
         if pid.is_empty() {
             return String::new();
         }
-        self.state()
-            .read(cx)
-            .project(pid)
+        let s = self.state().read(cx);
+        s.project(pid)
             .map(|p| p.name.clone())
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| pid.to_string())
+            .unwrap_or_else(|| recur_domain::bare_id(pid).to_string())
     }
 
     /// `rowSub`: the workspace (or project), then the branch.
@@ -555,7 +554,8 @@ impl PrList {
         let loc = if p.workspace_id.is_empty() {
             self.project_name(&p.project_id, cx)
         } else {
-            p.workspace_id.clone()
+            let id = recur_domain::readable_workspace_id(&p.workspace_id);
+            self.state().read(cx).on_machine_label(&p.workspace_id, id)
         };
         [loc, p.branch.clone()]
             .into_iter()
@@ -913,13 +913,15 @@ impl PrList {
                     .child(icon(IconName::QueuePopOut).size(px(13.))),
             ));
         }
-        let sub = div().mt(px(3.)).flex().items_center().gap(px(8.)).child(
-            text(self.row_sub(p, cx))
-                .mono()
-                .size(10.)
-                .color(t.faint)
-                .nowrap(),
-        );
+        let sub_text = self.row_sub(p, cx);
+        let sel = format!("prrow-sub:{id}={sub_text}");
+        let sub = div()
+            .debug_selector(move || sel)
+            .mt(px(3.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(text(sub_text).mono().size(10.).color(t.faint).nowrap());
         let main = div().min_w_0().child(title_row).child(sub);
 
         // `.pr-people` and `.pr-why`

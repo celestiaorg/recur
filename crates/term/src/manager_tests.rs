@@ -7,6 +7,8 @@ use parking_lot::Mutex;
 use super::*;
 use crate::process::group_gone;
 
+const V: ViewerId = 0;
+
 /// Captures emitted events so tests can assert on the stream a client would have seen.
 #[derive(Default)]
 struct Collector {
@@ -19,7 +21,7 @@ impl Collector {
     fn manager(self: &Arc<Self>) -> Manager {
         let c = self.clone();
         Manager::new(move |ev| match ev {
-            Event::Data { id, data } => c
+            Event::Data { id, data, .. } => c
                 .data
                 .lock()
                 .entry(id)
@@ -29,7 +31,7 @@ impl Collector {
                 c.exit.lock().insert(id, exit_code);
             }
             Event::Idle { id, .. } => *c.idle.lock().entry(id).or_default() += 1,
-            Event::Busy { .. } | Event::Open { .. } => {}
+            Event::Busy { .. } | Event::Open { .. } | Event::Detached { .. } => {}
         })
     }
 
@@ -93,7 +95,7 @@ fn open_streams_shell_output_to_attached_client() {
     let m = c.manager();
     let s = open(&m);
     let id = &s.info.id;
-    m.attach(id).unwrap();
+    m.attach(V, id).unwrap();
     m.write(id, "echo recur-marker\n").unwrap();
     wait_for("echoed command output", || {
         c.output(id).contains("recur-marker")
@@ -109,18 +111,18 @@ fn detach_keeps_shell_running_and_replays_on_reattach() {
     let m = c.manager();
     let s = open(&m);
     let id = &s.info.id;
-    m.attach(id).unwrap();
+    m.attach(V, id).unwrap();
     wait_for("initial shell output", || !c.output(id).is_empty());
-    m.detach(id).unwrap();
+    m.detach(V, id).unwrap();
     let before = c.output(id);
     m.write(id, "echo while-detached\n").unwrap();
     let mut replay = String::new();
     wait_for("detached output in the replay buffer", || {
-        replay = String::from_utf8_lossy(&m.attach(id).unwrap()).into_owned();
+        replay = String::from_utf8_lossy(&m.attach(V, id).unwrap()).into_owned();
         if replay.contains("while-detached") {
             return true;
         }
-        m.detach(id).unwrap();
+        m.detach(V, id).unwrap();
         false
     });
     assert_eq!(c.output(id), before, "term.data was emitted while detached");
@@ -135,7 +137,7 @@ fn flow_control_stalls_without_acks_and_resumes_after() {
     let m = c.manager();
     let s = open(&m);
     let id = &s.info.id;
-    m.attach(id).unwrap();
+    m.attach(V, id).unwrap();
     m.write(id, "yes recur-flood\n").unwrap();
     wait_for("output to pass the high-water mark", || {
         c.output_len(id) > HIGH_WATER
@@ -153,7 +155,7 @@ fn flow_control_stalls_without_acks_and_resumes_after() {
         stalled <= limit,
         "buffered {stalled} bytes, over the {limit} ceiling"
     );
-    m.ack(id, stalled).unwrap();
+    m.ack(V, id, stalled).unwrap();
     wait_for("the stream to resume after an ack", || {
         c.output_len(id) > stalled
     });
@@ -167,12 +169,12 @@ fn detach_releases_a_stalled_read_loop() {
     let m = c.manager();
     let s = open(&m);
     let id = s.info.id.clone();
-    m.attach(&id).unwrap();
+    m.attach(V, &id).unwrap();
     m.write(&id, "yes recur-flood\n").unwrap();
     wait_for("output to pass the high-water mark", || {
         c.output_len(&id) > HIGH_WATER
     });
-    m.detach(&id).unwrap();
+    m.detach(V, &id).unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let m2 = m.clone();
     std::thread::spawn(move || {
@@ -184,13 +186,95 @@ fn detach_releases_a_stalled_read_loop() {
     m.close_all();
 }
 
+/// Two viewers, one stuck: the shell runs at the pace of the one that still acks, the stuck one is
+/// dropped with `term.detached`, and attaching it again hands back the replay.
+#[test]
+fn a_stuck_viewer_is_detached_and_the_other_keeps_streaming() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let m = Manager::new(move |ev| {
+        let _ = tx.send(ev);
+    });
+    m.set_stall_limit(Duration::from_millis(300));
+    let s = open(&m);
+    let id = &s.info.id;
+    m.attach(1, id).unwrap();
+    m.attach(2, id).unwrap();
+    m.write(id, "yes recur-flood\n").unwrap();
+    let mut got = [0usize; 3];
+    let mut detached = false;
+    while got[1] < 4 * HIGH_WATER {
+        match rx.recv_timeout(Duration::from_secs(20)).unwrap() {
+            Event::Data {
+                viewer,
+                answer,
+                data,
+                ..
+            } => {
+                assert_eq!(answer, viewer == 1, "only the first viewer answers queries");
+                assert!(!(detached && viewer == 2), "data after term.detached");
+                got[viewer as usize] += data.len();
+                if viewer == 1 {
+                    m.ack(1, id, data.len()).unwrap();
+                }
+            }
+            Event::Detached { viewer, .. } => {
+                assert_eq!(viewer, 2);
+                detached = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(detached);
+    assert!(got[2] <= HIGH_WATER + 2 * READ_CHUNK);
+    let replay = m.attach(2, id).unwrap();
+    assert!(String::from_utf8_lossy(&replay).contains("recur-flood"));
+    m.detach_viewer(1);
+    m.detach_viewer(2);
+    assert!(m.session(id).st.lock().viewers.is_empty());
+    m.close_all();
+}
+
+/// Attaching mid-stream repeats nothing: what the other viewer has pending is in the replay.
+#[test]
+fn every_viewer_sees_the_whole_stream_once() {
+    let out: Arc<Mutex<HashMap<ViewerId, Vec<u8>>>> = Arc::default();
+    let o = out.clone();
+    let m = Manager::new(move |ev| {
+        if let Event::Data { viewer, data, .. } = ev {
+            o.lock().entry(viewer).or_default().extend(data);
+        }
+    });
+    let s = open(&m);
+    let id = &s.info.id;
+    m.attach(1, id).unwrap();
+    m.write(
+        id,
+        "for i in $(seq 1 3000); do echo line-$i-; done; echo all-'done'\n",
+    )
+    .unwrap();
+    wait_for("output", || out.lock().contains_key(&1));
+    let replay = m.attach(2, id).unwrap();
+    wait_for("both streams to finish", || {
+        let out = out.lock();
+        let has = |v: ViewerId| {
+            out.get(&v)
+                .is_some_and(|b| String::from_utf8_lossy(b).contains("all-done"))
+        };
+        has(1) && (has(2) || String::from_utf8_lossy(&replay).contains("all-done"))
+    });
+    let mut second = replay;
+    second.extend(out.lock().get(&2).into_iter().flatten());
+    assert_eq!(second, out.lock()[&1]);
+    m.close_all();
+}
+
 #[test]
 fn exit_keeps_tombstone_until_close() {
     let c = Arc::new(Collector::default());
     let m = c.manager();
     let s = open(&m);
     let id = &s.info.id;
-    m.attach(id).unwrap();
+    m.attach(V, id).unwrap();
     m.write(id, "exit 3\n").unwrap();
     wait_for("term.exit", || c.exited(id).is_some());
     assert_eq!(c.exited(id), Some(3));
@@ -381,9 +465,9 @@ fn open_rejects_missing_working_directory() {
 #[test]
 fn operations_on_unknown_session_error() {
     let m = silent();
-    assert!(m.attach("nope").is_err());
-    assert!(m.detach("nope").is_err(), "detach");
-    assert!(m.ack("nope", 1).is_err(), "ack");
+    assert!(m.attach(V, "nope").is_err());
+    assert!(m.detach(V, "nope").is_err(), "detach");
+    assert!(m.ack(V, "nope", 1).is_err(), "ack");
     assert!(m.write("nope", "x").is_err(), "write");
     assert!(m.resize("nope", 80, 24).is_err(), "resize");
     assert!(m.clear_replay("nope").is_err(), "clear_replay");
@@ -459,7 +543,7 @@ fn shell_env_reaches_the_pty() {
             &["RECUR_TEST_MARK=marked".into()],
         )
         .unwrap();
-    m.attach(&info.id).unwrap();
+    m.attach(V, &info.id).unwrap();
     m.write(
         &info.id,
         "echo \"[$TERM_PROGRAM:$RECUR_TEST_MARK:${COLUMNS:-unset}]\"\n",
@@ -485,7 +569,7 @@ fn interrupt_kills_foreground_keeps_shell() {
     let m = c.manager();
     let s = open(&m);
     let id = &s.info.id;
-    m.attach(id).unwrap();
+    m.attach(V, id).unwrap();
     wait_for("initial shell output", || !c.output(id).is_empty());
     m.write(id, "/bin/sleep 60\n").unwrap();
     let fg = wait_foreground_job(&m, id);
@@ -509,7 +593,7 @@ fn close_kills_job_that_ignores_hangup() {
         let m = c.manager();
         let s = open(&m);
         let id = &s.info.id;
-        m.attach(id).unwrap();
+        m.attach(V, id).unwrap();
         wait_for("initial shell output", || !c.output(id).is_empty());
         m.write(id, "/bin/sh -c \"trap '' HUP; /bin/sleep 60\"\n")
             .unwrap();
@@ -537,7 +621,7 @@ fn close_spares_nohup_background_job() {
         .open("ws-1", dir.path().to_str().unwrap(), 80, 24, &env)
         .unwrap();
     let id = &info.id;
-    m.attach(id).unwrap();
+    m.attach(V, id).unwrap();
     wait_for("initial shell output", || !c.output(id).is_empty());
     m.write(id, "nohup /bin/sleep 60 >/dev/null 2>&1 & echo BG=${!}:\n")
         .unwrap();
@@ -572,7 +656,7 @@ fn watch_idle_when_command_exits_keeps_shell() {
     let m = c.manager();
     let s = open(&m);
     let id = &s.info.id;
-    m.attach(id).unwrap();
+    m.attach(V, id).unwrap();
     wait_for("initial shell output", || !c.output(id).is_empty());
     m.write(id, "/bin/sleep 0.25\n").unwrap();
     wait_for("term.idle after sleep", || c.idle_count(id) >= 1);
@@ -590,7 +674,7 @@ fn interrupt_on_idle_shell_is_noop() {
     let m = c.manager();
     let s = open(&m);
     let id = &s.info.id;
-    m.attach(id).unwrap();
+    m.attach(V, id).unwrap();
     wait_for("initial shell output", || !c.output(id).is_empty());
     let start = Instant::now();
     m.interrupt(id).unwrap();
@@ -612,7 +696,7 @@ fn interrupt_escalates_when_sigint_is_ignored() {
     let m = c.manager();
     let s = open(&m);
     let id = &s.info.id;
-    m.attach(id).unwrap();
+    m.attach(V, id).unwrap();
     wait_for("initial shell output", || !c.output(id).is_empty());
     m.write(
         id,
@@ -682,7 +766,7 @@ fn open_with_seeds_replay_and_title() {
         )
         .unwrap();
     assert_eq!(info.title, "dev");
-    let raw = m.attach(&info.id).unwrap();
+    let raw = m.attach(V, &info.id).unwrap();
     let text = String::from_utf8_lossy(&raw);
     assert!(
         text.contains("prior-scrollback"),
@@ -764,7 +848,7 @@ fn busy_reflects_the_foreground_job() {
     let m = c.manager();
     let s = open(&m);
     let id = &s.info.id;
-    m.attach(id).unwrap();
+    m.attach(V, id).unwrap();
     wait_for("initial shell output", || !c.output(id).is_empty());
     assert!(!m.list("ws-1")[0].busy);
     m.write(id, "/bin/sleep 60\n").unwrap();
@@ -783,6 +867,8 @@ fn event_names_match_the_go_bus() {
     assert_eq!(
         Event::Data {
             id: "a".into(),
+            viewer: V,
+            answer: true,
             data: vec![]
         }
         .name(),
@@ -888,14 +974,14 @@ fn hide_detaches_and_keeps_the_process_running() {
     let logs = tempfile::tempdir().unwrap();
     let s = open_background(&m, "ws-1", "sleep 30", logs.path());
     let id = &s.info.id;
-    m.attach(id).unwrap();
+    m.attach(V, id).unwrap();
     m.set_active("ws-1", id);
     m.hide(id).unwrap();
     let info = &m.list("ws-1")[0];
     assert!(info.hidden && !info.exited && !info.active);
     assert_eq!(m.active_id("ws-1"), "");
-    assert!(!m.session(id).st.lock().attached);
-    m.attach(id).unwrap();
+    assert!(m.session(id).st.lock().viewers.is_empty());
+    m.attach(V, id).unwrap();
     assert!(!m.list("ws-1")[0].hidden);
     m.close_all();
 }

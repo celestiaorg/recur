@@ -16,6 +16,7 @@ use crate::manifest::{
 use crate::setting::Setting;
 use crate::snippet::Snippet;
 use crate::symbol::Symbol;
+use crate::user_policies::USER_POLICIES_DIR;
 use crate::{Error, err};
 
 /// Source label for bundles under the shipped root.
@@ -123,7 +124,7 @@ pub fn discover_catalog(roots: &DiscoverRoots) -> Result<Catalog, Error> {
         if dir.trim().is_empty() {
             continue;
         }
-        let entries = match read_dir_sorted(dir) {
+        let mut entries = match read_dir_sorted(dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => {
@@ -134,6 +135,8 @@ pub fn discover_catalog(roots: &DiscoverRoots) -> Result<Catalog, Error> {
                 ));
             }
         };
+        // What Settings saved wins over the other user bundles.
+        entries.sort_by_key(|(name, _)| name == USER_POLICIES_DIR);
         for (name, is_dir) in entries {
             if !is_dir || name.starts_with('.') {
                 continue;

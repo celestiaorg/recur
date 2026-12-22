@@ -22,6 +22,7 @@ use recur_ui::{Color, IconName, Span, Text, TextStyled, Tokens, span};
 use super::doc::{El, Node};
 use super::inline::{self, Context as InlineCx, Ink, Inline, Piece};
 use super::mirror::{Mirror, RunSpec, TextSpec};
+use super::source::{self, SourcePos};
 use super::style::{Sheet, copied_green};
 
 /// A laid-out block and its outer vertical margins (they collapse with neighbors).
@@ -113,6 +114,10 @@ pub struct Build<'a, 'w> {
     /// Builds elements that are never laid out (a windowed document's index): skips the
     /// measuring only layout needs.
     pub dry: bool,
+    /// The source span of the innermost block with a `data-sourcepos`.
+    pub pos: Option<SourcePos>,
+    /// Each selectable text's selection key and source span.
+    pub sources: Vec<(u64, SourcePos)>,
 }
 
 /// A rendered text block: its inputs (for the mirror), its links and where it painted.
@@ -191,11 +196,15 @@ impl Build<'_, '_> {
         ElementId::from(("md-t", self.n.text))
     }
 
-    fn select_key(&self) -> u64 {
+    fn select_key(&mut self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (self.env.select, self.n.text).hash(&mut h);
-        h.finish()
+        let key = h.finish();
+        if let Some(pos) = self.pos {
+            self.sources.push((key, pos));
+        }
+        key
     }
 
     /// The spans for a block's inline content, as recur-ui text, and their resolved runs (for
@@ -610,6 +619,14 @@ impl Build<'_, '_> {
     }
 
     fn block(&mut self, e: &El, flow: Flow, pos: Pos) -> Option<Laid> {
+        let outer = self.pos;
+        self.pos = e.attr("data-sourcepos").and_then(source::parse).or(outer);
+        let laid = self.block_at(e, flow, pos);
+        self.pos = outer;
+        laid
+    }
+
+    fn block_at(&mut self, e: &El, flow: Flow, pos: Pos) -> Option<Laid> {
         let sh = self.env.sheet;
         let fs = flow.size;
         Some(match e.tag.as_str() {
@@ -760,7 +777,10 @@ impl Build<'_, '_> {
             if !li.is("li") {
                 continue;
             }
+            let outer = self.pos;
+            self.pos = li.attr("data-sourcepos").and_then(source::parse).or(outer);
             let kids = self.blocks(&li.children, inner, "li");
+            self.pos = outer;
             let (body, first, last) = stack(kids);
             let marker = match marker_kind {
                 Some(shape) => symbol_marker(
@@ -1163,7 +1183,13 @@ impl Build<'_, '_> {
                 );
                 self.n.block += 1;
                 let sep = if ci + 1 == cells.len() { "\n" } else { "\t" };
+                let outer = self.pos;
+                self.pos = cell
+                    .attr("data-sourcepos")
+                    .and_then(source::parse)
+                    .or(outer);
                 let text = self.text(&inl, cf, sep);
+                self.pos = outer;
                 let tid = self.n.text;
                 let (maxc, minc) = if self.dry {
                     (0., 0.)

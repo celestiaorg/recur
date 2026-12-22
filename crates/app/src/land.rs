@@ -1201,6 +1201,11 @@ impl Shell {
             }
             return out;
         }
+        let s = self.state.read(cx);
+        // The workspace says it is out of reach.
+        if view == ViewName::Detail && s.offline(&s.selected_workspace_id) {
+            return out;
+        }
         if view != ViewName::Detail {
             return out;
         }
@@ -2289,7 +2294,7 @@ fn open_issue_url(
         {
             return;
         }
-        cx.update(|cx| cx.open_url(&url));
+        cx.update(|cx| recur_content::links::open_external_url(&url, cx));
     })
     .detach();
 }

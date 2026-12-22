@@ -475,7 +475,7 @@ fn open_pr_result_forge_cases() {
     };
     assert_eq!(
         format_open_pr_tool_result(&local, "", false, true, true, ""),
-        "PR #2 is already open (Local)."
+        "PR #2 is already open (Local); updated it with the new commits and any title and description sent."
     );
     assert_eq!(
         format_open_pr_tool_result(&local, "", false, false, false, ""),
@@ -483,7 +483,7 @@ fn open_pr_result_forge_cases() {
     );
     assert_eq!(
         format_open_pr_tool_result(&local, "GitHub", true, true, true, ""),
-        "PR #2 is already open (Local). GitHub create failed; retry Open PR."
+        "PR #2 is already open (Local); updated it with the new commits and any title and description sent. GitHub create failed; retry Open PR."
     );
     assert_eq!(
         format_open_pr_tool_result(&local, "GitHub", true, false, false, ""),
@@ -513,7 +513,13 @@ async fn open_pr_host_tool_reports_the_pr() {
     assert_eq!(pr.title, "Agent title");
     assert_eq!(recur_forge::model::pr_description(&pr), "Agent body");
     let again = recur_agent_tools::Host::open_pr(&host, &ws.id, "PA", "", "", false).await;
-    assert_eq!(again, format!("PR #{} is already open (Local).", pr.number));
+    assert_eq!(
+        again,
+        format!(
+            "PR #{} is already open (Local); updated it with the new commits and any title and description sent.",
+            pr.number
+        )
+    );
     let refused = recur_agent_tools::Host::open_pr(&host, "missing", "PA", "", "", false).await;
     assert_eq!(refused, "open_pr: workspace \"missing\" not found");
 }

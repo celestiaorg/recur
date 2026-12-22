@@ -14,8 +14,8 @@
 //!   (the read-only guard, which `bypassPermissions` cannot override);
 //! - `AskUserQuestion` (headless `-p` cannot collect answers; Recur's
 //!   `mcp__recur__ask_user` does), `Skill` (Recur owns skill loading) and the
-//!   subagent builtins `Agent`, `EnterWorktree`, `ExitWorktree` (delegation
-//!   goes through `mcp__recur__create_workspace`) and `ReportFindings` (it
+//!   subagent builtins `Agent`, `EnterWorktree`, `ExitWorktree`, `SendMessage`,
+//!   `ListAgents` (delegation goes through `mcp__recur__create_workspace`) and `ReportFindings` (it
 //!   reports to Claude Code's UI; Recur stores `mcp__recur__report_finding`)
 //!   and the todo builtins `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate`,
 //!   `TodoWrite` (todos live on the workspace plan via
@@ -23,7 +23,8 @@
 //!   `Monitor`, `TaskStop`, `CronCreate`, `CronDelete`, `CronList`,
 //!   `ScheduleWakeup` (Recur owns `run_background`, `schedule_wakeup` and
 //!   schedules; the runner also sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`)
-//!   whenever builtins are visible, even with no allowlist.
+//!   and `PushNotification`, `RemoteTrigger`, `DesignSync` (Claude Code's own
+//!   app and cloud features) whenever builtins are visible, even with no allowlist.
 //!
 //! `tools = Some("")` disables the whole toolbox, so no deny list is passed.
 //! The permission prompt tool is exempt from `--allowedTools`; Claude calls it
@@ -44,8 +45,15 @@ pub const EDIT_BUILTINS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
 pub const ASK_USER_BUILTIN: &str = "AskUserQuestion";
 /// Claude's native skill loader; always denied when builtins show.
 pub const SKILL_BUILTIN: &str = "Skill";
-/// In-process subagent and worktree tools; always denied when builtins show.
-pub const SUBAGENT_BUILTINS: [&str; 3] = ["Agent", "EnterWorktree", "ExitWorktree"];
+/// In-process subagent, worktree and cross-session messaging tools; always
+/// denied when builtins show.
+pub const SUBAGENT_BUILTINS: [&str; 5] = [
+    "Agent",
+    "EnterWorktree",
+    "ExitWorktree",
+    "SendMessage",
+    "ListAgents",
+];
 /// Claude Code's host-UI findings tool; always denied when builtins show.
 pub const REPORT_FINDINGS_BUILTIN: &str = "ReportFindings";
 /// Claude Code's todo and task-list tools; always denied when builtins show.
@@ -69,6 +77,10 @@ pub const BACKGROUND_BUILTINS: [&str; 6] = [
     "CronList",
     "ScheduleWakeup",
 ];
+
+/// Claude Code's own notification, cloud-trigger and design tools; always
+/// denied when builtins show.
+pub const CLOUD_BUILTINS: [&str; 3] = ["PushNotification", "RemoteTrigger", "DesignSync"];
 
 /// Keeps `--append-system-prompt` well under Linux's 128 KiB single-argument
 /// exec limit (MAX_ARG_STRLEN). Larger prompts go through
@@ -98,6 +110,7 @@ pub fn disallowed_tools(allowed: Option<&[String]>) -> Vec<&'static str> {
     out.push(REPORT_FINDINGS_BUILTIN);
     out.extend(TODO_BUILTINS);
     out.extend(BACKGROUND_BUILTINS);
+    out.extend(CLOUD_BUILTINS);
     out
 }
 
@@ -139,6 +152,27 @@ pub fn join_append_prompt(base: &str, extra: &str) -> String {
         (_, true) => base.to_owned(),
         _ => format!("{base}\n\n{extra}"),
     }
+}
+
+/// The user text of a turn. A resumed session keeps the
+/// `--append-system-prompt` it started with, so on one the turn's own notes
+/// (and the role and mode notes when they changed) ride in the user message.
+pub fn prompt_text(req: &TurnRequest) -> String {
+    if req.resume_session.is_empty() {
+        return req.prompt.clone();
+    }
+    let standing = match req.refresh_standing {
+        true => join_append_prompt(&req.system_prompt, &req.append_system_prompt),
+        false => String::new(),
+    };
+    let notes = join_append_prompt(&standing, &req.turn_append_prompt);
+    if notes.is_empty() {
+        return req.prompt.clone();
+    }
+    format!(
+        "<system-reminder>\n{notes}\n</system-reminder>\n\n{}",
+        req.prompt
+    )
 }
 
 /// Whether the prompt goes on stream-json stdin instead of `-p`: needed for
@@ -248,13 +282,25 @@ pub fn build(req: &TurnRequest, stream_input: bool) -> Vec<String> {
     args
 }
 
+/// How long Claude waits on one Recur tool call: its maximum, since a
+/// permission prompt waits on a human. Unset, it gives up after 60 seconds
+/// without response headers and 5 minutes without progress.
+const MCP_CALL_TIMEOUT_MS: i32 = i32::MAX;
+
 /// The inline `--mcp-config` value: the Recur MCP over HTTP, Playwright over
 /// stdio, and Settings → MCP servers (HTTP with headers, or stdio). With
 /// `--strict-mcp-config` only these load. Empty when there are none.
 pub fn mcp_config_json(req: &TurnRequest) -> String {
     let mut servers: BTreeMap<String, Value> = BTreeMap::new();
     if !req.mcp_url.is_empty() {
-        servers.insert("recur".into(), json!({"type": "http", "url": req.mcp_url}));
+        servers.insert(
+            "recur".into(),
+            json!(BTreeMap::from([
+                ("type", json!("http")),
+                ("url", json!(req.mcp_url)),
+                ("timeout", json!(MCP_CALL_TIMEOUT_MS)),
+            ])),
+        );
     }
     if req.playwright {
         servers.insert("playwright".into(), playwright_server());
@@ -300,13 +346,16 @@ fn playwright_server() -> Value {
 /// file is removed when this drops (after the process exits).
 pub type SpilledPrompt = Option<tempfile::TempPath>;
 
-/// Moves an `--append-system-prompt` value over [`MAX_INLINE_APPEND_PROMPT`]
-/// bytes into `--append-system-prompt-file`.
-pub fn spill_append_prompt(mut args: Vec<String>) -> std::io::Result<(Vec<String>, SpilledPrompt)> {
+/// Moves an `--append-system-prompt` value over `max` bytes into
+/// `--append-system-prompt-file` ([`MAX_INLINE_APPEND_PROMPT`]).
+pub fn spill_append_prompt(
+    mut args: Vec<String>,
+    max: usize,
+) -> std::io::Result<(Vec<String>, SpilledPrompt)> {
     use std::io::Write;
-    let Some(i) = (0..args.len().saturating_sub(1)).find(|&i| {
-        args[i] == "--append-system-prompt" && args[i + 1].len() > MAX_INLINE_APPEND_PROMPT
-    }) else {
+    let Some(i) = (0..args.len().saturating_sub(1))
+        .find(|&i| args[i] == "--append-system-prompt" && args[i + 1].len() > max)
+    else {
         return Ok((args, None));
     };
     let mut f = tempfile::Builder::new()
@@ -374,12 +423,12 @@ mod tests {
     fn disallowed_tools_cases() {
         assert_eq!(
             disallowed_tools(None).join(","),
-            "AskUserQuestion,Skill,Agent,EnterWorktree,ExitWorktree,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,TodoWrite,Monitor,TaskStop,CronCreate,CronDelete,CronList,ScheduleWakeup"
+            "AskUserQuestion,Skill,Agent,EnterWorktree,ExitWorktree,SendMessage,ListAgents,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,TodoWrite,Monitor,TaskStop,CronCreate,CronDelete,CronList,ScheduleWakeup,PushNotification,RemoteTrigger,DesignSync"
         );
         let ro = strs(&["Read", "Bash", "mcp__recur__ask_user"]).unwrap();
         assert_eq!(
             disallowed_tools(Some(&ro)).join(","),
-            "Edit,Write,NotebookEdit,AskUserQuestion,Skill,Agent,EnterWorktree,ExitWorktree,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,TodoWrite,Monitor,TaskStop,CronCreate,CronDelete,CronList,ScheduleWakeup"
+            "Edit,Write,NotebookEdit,AskUserQuestion,Skill,Agent,EnterWorktree,ExitWorktree,SendMessage,ListAgents,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,TodoWrite,Monitor,TaskStop,CronCreate,CronDelete,CronList,ScheduleWakeup,PushNotification,RemoteTrigger,DesignSync"
         );
     }
 
@@ -399,6 +448,38 @@ mod tests {
             "--append-system-prompt",
             "You are the Maestro.\n\nName the chat."
         ));
+    }
+
+    #[test]
+    fn a_resumed_session_gets_the_turns_notes_in_the_user_message() {
+        let fresh = TurnRequest {
+            system_prompt: "Role.".into(),
+            append_system_prompt: "ASK mode.".into(),
+            turn_append_prompt: "## Git\nBranch: main".into(),
+            ..req("hi")
+        };
+        assert_eq!(prompt_text(&fresh), "hi");
+        let resumed = TurnRequest {
+            resume_session: "s1".into(),
+            ..fresh.clone()
+        };
+        assert_eq!(
+            prompt_text(&resumed),
+            "<system-reminder>\n## Git\nBranch: main\n</system-reminder>\n\nhi"
+        );
+        let remount = TurnRequest {
+            refresh_standing: true,
+            ..resumed.clone()
+        };
+        assert_eq!(
+            prompt_text(&remount),
+            "<system-reminder>\nRole.\n\nASK mode.\n\n## Git\nBranch: main\n</system-reminder>\n\nhi"
+        );
+        let plain = TurnRequest {
+            resume_session: "s1".into(),
+            ..req("hi")
+        };
+        assert_eq!(prompt_text(&plain), "hi");
     }
 
     #[test]
@@ -493,20 +574,20 @@ mod tests {
         assert!(has_pair(
             &build(&ro, false),
             "--disallowedTools",
-            "Edit,Write,NotebookEdit,AskUserQuestion,Skill,Agent,EnterWorktree,ExitWorktree,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,TodoWrite,Monitor,TaskStop,CronCreate,CronDelete,CronList,ScheduleWakeup"
+            "Edit,Write,NotebookEdit,AskUserQuestion,Skill,Agent,EnterWorktree,ExitWorktree,SendMessage,ListAgents,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,TodoWrite,Monitor,TaskStop,CronCreate,CronDelete,CronList,ScheduleWakeup,PushNotification,RemoteTrigger,DesignSync"
         ));
         let mut coder = req("hi");
         coder.allowed_tools = strs(&["Read", "Edit", "Write", "Bash", "NotebookEdit"]);
         assert!(has_pair(
             &build(&coder, false),
             "--disallowedTools",
-            "AskUserQuestion,Skill,Agent,EnterWorktree,ExitWorktree,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,TodoWrite,Monitor,TaskStop,CronCreate,CronDelete,CronList,ScheduleWakeup"
+            "AskUserQuestion,Skill,Agent,EnterWorktree,ExitWorktree,SendMessage,ListAgents,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,TodoWrite,Monitor,TaskStop,CronCreate,CronDelete,CronList,ScheduleWakeup,PushNotification,RemoteTrigger,DesignSync"
         ));
         let bare = build(&req("hi"), false);
         assert!(has_pair(
             &bare,
             "--disallowedTools",
-            "AskUserQuestion,Skill,Agent,EnterWorktree,ExitWorktree,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,TodoWrite,Monitor,TaskStop,CronCreate,CronDelete,CronList,ScheduleWakeup"
+            "AskUserQuestion,Skill,Agent,EnterWorktree,ExitWorktree,SendMessage,ListAgents,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,TodoWrite,Monitor,TaskStop,CronCreate,CronDelete,CronList,ScheduleWakeup,PushNotification,RemoteTrigger,DesignSync"
         ));
         assert!(has_flag(&bare, "--disable-slash-commands"));
     }
@@ -561,7 +642,7 @@ mod tests {
         };
         assert_eq!(
             mcp_config_json(&linear),
-            r#"{"mcpServers":{"linear":{"headers":{"Authorization":"Bearer lin_api_x"},"type":"http","url":"https://mcp.linear.app/mcp"},"recur":{"type":"http","url":"http://127.0.0.1:9/tok/mcp"}}}"#
+            r#"{"mcpServers":{"linear":{"headers":{"Authorization":"Bearer lin_api_x"},"type":"http","url":"https://mcp.linear.app/mcp"},"recur":{"timeout":2147483647,"type":"http","url":"http://127.0.0.1:9/tok/mcp"}}}"#
         );
         assert_eq!(mcp_config_json(&TurnRequest::default()), "");
         let qa = TurnRequest {
@@ -582,7 +663,8 @@ mod tests {
             system_prompt: sys.clone(),
             ..req("go")
         };
-        let (args, spilled) = spill_append_prompt(build(&r, false)).unwrap();
+        let (args, spilled) =
+            spill_append_prompt(build(&r, false), MAX_INLINE_APPEND_PROMPT).unwrap();
         assert!(args.iter().all(|a| a.len() < 128 << 10));
         let i = args
             .iter()
@@ -597,7 +679,8 @@ mod tests {
             system_prompt: "short".into(),
             ..req("go")
         };
-        let (args, spilled) = spill_append_prompt(build(&small, false)).unwrap();
+        let (args, spilled) =
+            spill_append_prompt(build(&small, false), MAX_INLINE_APPEND_PROMPT).unwrap();
         assert!(spilled.is_none());
         assert!(has_pair(&args, "--append-system-prompt", "short"));
     }

@@ -47,7 +47,7 @@ pub fn chat_image_mime_for_ext(ext: &str) -> Option<&'static str> {
 }
 
 /// One image attached to a turn (bytes already validated).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UserImage {
     pub id: String,
     pub name: String,

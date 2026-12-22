@@ -12,8 +12,11 @@ use gpui_kit::{
 use parking_lot::Mutex;
 use recur_app::{Shell, ShellOptions};
 use recur_domain::RunCommand;
+use recur_services::AppEvent;
 use recur_services::api::TermInfo;
+use recur_services::events::MachinesChanged;
 use recur_services::fake::{Fake, Overrides, Seed};
+use recur_services::machines::MachineState;
 use recur_ui::widgets::{ToastKind, ToastStore};
 use recur_view_core::{AppState, LocalStorage, ViewContext, ViewName, ViewRegistry};
 
@@ -42,6 +45,7 @@ impl Render for Root {
 }
 
 pub struct S<'a> {
+    pub fake: Arc<Fake>,
     pub state: Entity<AppState>,
     pub cx: &'a mut VisualTestContext,
 }
@@ -58,7 +62,8 @@ pub fn boot(cx: &mut TestAppContext, seed: impl FnOnce(&mut Seed), opts: Overrid
     });
     let mut sd = Seed::e2e();
     seed(&mut sd);
-    let services = Fake::new(sd, opts).services();
+    let fake = Fake::new(sd, opts);
+    let services = fake.services();
     let state = cx.update(|cx| AppState::install(services.clone(), LocalStorage::in_memory(), cx));
     let ctx = ViewContext {
         state: state.clone(),
@@ -77,9 +82,23 @@ pub fn boot(cx: &mut TestAppContext, seed: impl FnOnce(&mut Seed), opts: Overrid
         let f = shell.focus_handle(cx);
         window.focus(&f, cx);
     });
-    let mut s = S { state, cx };
+    let mut s = S { fake, state, cx };
     s.settle();
     s
+}
+
+impl S<'_> {
+    pub fn add_machine(&mut self, name: &str, state: MachineState, seed: Seed) -> String {
+        let key = self.fake.add_machine(name, state, seed);
+        self.fake
+            .dispatch(AppEvent::MachinesChanged(MachinesChanged {
+                machine: key.clone(),
+                rows: true,
+                ..Default::default()
+            }));
+        self.settle();
+        key
+    }
 }
 
 pub fn plain(cx: &mut TestAppContext) -> S<'_> {

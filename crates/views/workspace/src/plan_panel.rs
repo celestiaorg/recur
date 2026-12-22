@@ -222,6 +222,7 @@ impl PlanPanel {
         });
         let markdown = cx.new(|cx| {
             let mut v = MarkdownView::new("", MarkdownClass::ChatCanvas, false, cx);
+            v.set_workspace(ws_id.to_owned());
             v.set_sheet(
                 Sheet {
                     size: 12.5,
@@ -783,10 +784,10 @@ impl PlanPanel {
             .or_else(|| self.ws(cx).map(|w| w.definition_of_done.clone()))
             .unwrap_or_default();
         let (loop_id, policy_id) = {
-            let s = self.state.read(cx);
+            let settings = self.state.read(cx).settings_on(&self.ws_id);
             (
-                recur_engine::view::loops::workspace_loop_id(self.ws(cx), s.settings.as_ref()),
-                recur_engine::view::loops::workspace_policy_id(self.ws(cx), s.settings.as_ref()),
+                recur_engine::view::loops::workspace_loop_id(self.ws(cx), settings),
+                recur_engine::view::loops::workspace_policy_id(self.ws(cx), settings),
             )
         };
         let (svc, state, id) = (

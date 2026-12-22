@@ -183,6 +183,8 @@ pub struct BriefingView {
     unread_only: bool,
     project_filter: Vec<String>,
     pickup_expanded: bool,
+    /// The last known rows of machines out of reach show.
+    offline_open: bool,
     project_select: Entity<Select>,
     scroll: ScrollHandle,
     ov_scroll: ScrollHandle,
@@ -190,6 +192,11 @@ pub struct BriefingView {
     reveal_selected: std::cell::Cell<bool>,
     /// The selection is the wide layout's automatic pick, not a click: a narrow window drops it.
     auto_picked: bool,
+    /// The selected workspace was removed, or the list was empty on arrival or after a filter
+    /// change: no automatic pick until the user selects, filters or comes back to Inbox.
+    vacated: bool,
+    /// Inbox is on screen with a loaded briefing.
+    arrived: bool,
     resize_focus: FocusHandle,
     list_resize_focus: FocusHandle,
     hover_row: Option<String>,
@@ -198,6 +205,9 @@ pub struct BriefingView {
     pending_focus: Option<String>,
     /// The workspace whose overview is open.
     selected: Option<String>,
+    /// The selected card's last copy: reading a settled workspace's reply drops its card,
+    /// and the overview stays open on this.
+    held: Option<WorkspaceBrief>,
     /// Overviews and changes by workspace: a revisit paints the last copy at once while
     /// the refetch runs.
     overviews: HashMap<String, WorkspaceOverview>,
@@ -208,8 +218,6 @@ pub struct BriefingView {
     /// The checks summary each workspace had when Fix checks was sent.
     fix_sent: HashMap<String, String>,
     permission_cards: HashMap<String, Entity<PermissionCard>>,
-    /// The workspace whose Archive was clicked once.
-    archive_armed: Option<String>,
     /// The selected workspace's unread notifications as of selecting it (selecting marks
     /// them read).
     seen_notes: Vec<InboxItem>,
@@ -274,6 +282,7 @@ impl BriefingView {
                 if let SelectEvent::Values(ids) = ev {
                     this.project_filter = ids.iter().map(|s| s.to_string()).collect();
                     this.save_filters(cx);
+                    this.drop_hidden_selection(cx);
                     cx.notify();
                 }
             }),
@@ -289,24 +298,27 @@ impl BriefingView {
             unread_only,
             project_filter,
             pickup_expanded: false,
+            offline_open: false,
             project_select,
             scroll: ScrollHandle::new(),
             ov_scroll: ScrollHandle::new(),
             reveal_selected: Default::default(),
             auto_picked: false,
+            vacated: false,
+            arrived: false,
             resize_focus: cx.focus_handle(),
             list_resize_focus: cx.focus_handle(),
             hover_row: None,
             epoch: Instant::now(),
             pending_focus: None,
             selected: None,
+            held: None,
             overviews: HashMap::new(),
             changes: HashMap::new(),
             overview_gen: 0,
             refresh_queued: None,
             fix_sent: HashMap::new(),
             permission_cards: HashMap::new(),
-            archive_armed: None,
             seen_notes: Vec::new(),
             reply_md: None,
             plan_md: None,
@@ -352,14 +364,12 @@ impl BriefingView {
             .update(cx, |s, _| s.storage_mut().set(FILTERS_KEY, v.to_string()));
     }
 
+    /// The cards, less those of workspaces archived since the last refresh.
     fn briefs_all(&self, cx: &App) -> Vec<WorkspaceBrief> {
-        self.vcx
-            .state
-            .read(cx)
-            .briefing
-            .workspaces
-            .clone()
-            .unwrap_or_default()
+        let s = self.vcx.state.read(cx);
+        let mut briefs = s.briefing.workspaces.clone().unwrap_or_default();
+        briefs.retain(|b| s.workspace(&b.workspace_id).is_none_or(|w| !w.archived));
+        briefs
     }
 
     /// `projectOptions`: the projects with cards, in card order.
@@ -368,7 +378,7 @@ impl BriefingView {
         for w in self.briefs_all(cx) {
             if !w.project_id.is_empty() && !seen.iter().any(|(id, _)| *id == w.project_id) {
                 let label = if w.project_name.is_empty() {
-                    w.project_id.clone()
+                    recur_domain::bare_id(&w.project_id).to_string()
                 } else {
                     w.project_name.clone()
                 };
@@ -401,11 +411,26 @@ impl BriefingView {
                 self.save_filters(cx);
             }
         }
+        let (on, loaded) = {
+            let s = self.vcx.state.read(cx);
+            (s.view == ViewName::Briefing, s.briefing.generated_at != 0)
+        };
+        self.vacated &= on;
         if let Some(id) = self.selected.clone()
             && !self.briefs_all(cx).iter().any(|b| b.workspace_id == id)
         {
-            self.clear_selection(cx);
+            let s = self.vcx.state.read(cx);
+            let removed = s.workspace(&id).is_none_or(|w| w.archived);
+            if removed || !on {
+                self.clear_selection(cx);
+                self.vacated = on;
+            }
         }
+        let arrived = on && loaded;
+        if arrived && !self.arrived {
+            self.vacated = self.visible_ids(cx).is_empty();
+        }
+        self.arrived = arrived;
         self.sync_viewing(cx);
         let focus = self.vcx.state.read(cx).briefing_focus.clone();
         if !focus.is_empty() {
@@ -416,6 +441,7 @@ impl BriefingView {
                 self.unread_only = false;
                 self.save_filters(cx);
             }
+            self.drop_hidden_selection(cx);
             self.pending_focus = Some(focus);
             self.vcx.state.update(cx, |s, _| s.briefing_focus.clear());
             let me = cx.entity().downgrade();
@@ -464,6 +490,7 @@ impl BriefingView {
             ("working", l.working.len()),
             ("pickup", l.pickup.len()),
             ("elsewhere", l.orphans.len()),
+            ("offline", l.offline.len()),
         ] {
             if n > 0 {
                 v.push(k.to_string());
@@ -488,16 +515,45 @@ impl BriefingView {
         }
     }
 
+    /// The notifications, a carded parent's children's filed under the parent.
+    fn inbox(&self, cx: &App) -> Vec<InboxItem> {
+        let s = self.vcx.state.read(cx);
+        let mut inbox = s.inbox.clone();
+        for i in &mut inbox {
+            if let Some(w) = s.workspace(&i.workspace_id)
+                && s.briefing
+                    .workspaces
+                    .iter()
+                    .flatten()
+                    .any(|b| b.workspace_id == w.parent_id)
+            {
+                i.workspace_id = w.parent_id.clone();
+            }
+        }
+        inbox
+    }
+
+    /// A workspace and its children.
+    fn family(&self, id: &str, cx: &App) -> Vec<String> {
+        let s = self.vcx.state.read(cx);
+        std::iter::once(id.to_owned())
+            .chain(
+                s.workspaces
+                    .iter()
+                    .filter(|w| w.parent_id == id && !w.archived)
+                    .map(|w| w.id.clone()),
+            )
+            .collect()
+    }
+
     fn lists(&self, cx: &App) -> Lists {
         let s = self.vcx.state.read(cx);
-        let notes = inbox_by_workspace(&s.inbox);
+        let inbox = self.inbox(cx);
+        let notes = inbox_by_workspace(&inbox);
         let projects: BTreeSet<&String> = self.project_filter.iter().collect();
-        let briefs: Vec<WorkspaceBrief> = s
-            .briefing
-            .workspaces
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
+        let briefs: Vec<WorkspaceBrief> = self
+            .briefs_all(cx)
+            .into_iter()
             .filter(|w| {
                 (projects.is_empty()
                     || (!w.project_id.is_empty() && projects.contains(&w.project_id)))
@@ -506,8 +562,10 @@ impl BriefingView {
                         || self.selected.as_deref() == Some(w.workspace_id.as_str())
                         || notes.get(&w.workspace_id).is_some_and(|n| !n.is_empty()))
             })
-            .cloned()
             .collect();
+        // What an unreachable machine's agents do now is not known.
+        let (offline, briefs): (Vec<_>, Vec<_>) =
+            briefs.into_iter().partition(|w| s.offline(&w.workspace_id));
         let of = |b: &str| -> Vec<WorkspaceBrief> {
             briefs.iter().filter(|w| w.bucket == b).cloned().collect()
         };
@@ -530,7 +588,7 @@ impl BriefingView {
                 .iter()
                 .map(|w| &w.workspace_id)
                 .collect();
-            s.inbox
+            inbox
                 .iter()
                 .filter(|i| {
                     (i.workspace_id.is_empty() || !carded.contains(&i.workspace_id))
@@ -546,6 +604,11 @@ impl BriefingView {
             needs_n: needs_all.len(),
             working_n: working_all.len(),
             pickup_n: pickup_all.len(),
+            offline: if self.bucket == Bucket::All {
+                offline
+            } else {
+                Vec::new()
+            },
             orphans,
             notes,
             unread: s.inbox.iter().filter(|i| i.unread).count(),
@@ -563,6 +626,7 @@ impl BriefingView {
         self.project_select
             .update(cx, |s, cx| s.set_values(Vec::new(), cx));
         self.save_filters(cx);
+        self.drop_hidden_selection(cx);
         cx.notify();
     }
 
@@ -572,6 +636,7 @@ impl BriefingView {
         } else {
             b
         };
+        self.drop_hidden_selection(cx);
         cx.notify();
     }
 
@@ -651,6 +716,7 @@ impl BriefingView {
                 .on_click(cx.guarded_listener(|v, _, _, cx| {
                     v.unread_only = !v.unread_only;
                     v.save_filters(cx);
+                    v.drop_hidden_selection(cx);
                     cx.notify();
                 })),
             ),
@@ -751,7 +817,8 @@ impl BriefingView {
             return;
         }
         self.selected = Some(id.to_owned());
-        self.seen_notes = inbox_by_workspace(&self.vcx.state.read(cx).inbox)
+        self.vacated = false;
+        self.seen_notes = inbox_by_workspace(&self.inbox(cx))
             .remove(id)
             .unwrap_or_default();
         self.ov_open = overview::Open::default();
@@ -776,7 +843,9 @@ impl BriefingView {
     /// The row's dot: unread notifications, or activity since it was last viewed.
     pub(crate) fn is_unread(&self, id: &str, cx: &App) -> bool {
         let s = self.vcx.state.read(cx);
-        s.inbox.iter().any(|i| i.unread && i.workspace_id == id)
+        self.inbox(cx)
+            .iter()
+            .any(|i| i.unread && i.workspace_id == id)
             || s.briefing
                 .workspaces
                 .iter()
@@ -784,12 +853,20 @@ impl BriefingView {
                 .any(|b| b.workspace_id == id && b.changed_since_viewed)
     }
 
+    /// Unread, or still listed: a card that left Inbox cannot be marked unread.
+    pub(crate) fn can_toggle_read(&self, id: &str, cx: &App) -> bool {
+        self.is_unread(id, cx) || self.briefs_all(cx).iter().any(|b| b.workspace_id == id)
+    }
+
     pub(crate) fn mark_read(&mut self, id: &str, cx: &mut Context<Self>) {
         let activity = self.set_changed(id, false, cx);
         let (svc, wid) = (self.vcx.services.clone(), id.to_owned());
-        self.vcx
-            .state
-            .update(cx, |s, cx| s.mark_workspace_inbox_read(&wid, cx));
+        let family = self.family(id, cx);
+        self.vcx.state.update(cx, |s, cx| {
+            for w in &family {
+                s.mark_workspace_inbox_read(w, cx);
+            }
+        });
         if activity > 0 {
             cx.background_spawn(async move {
                 let _ = svc.briefing.mark_workspace_viewed(&wid, activity).await;
@@ -811,6 +888,9 @@ impl BriefingView {
         let Some(id) = self.selected.clone() else {
             return;
         };
+        if !self.can_toggle_read(&id, cx) {
+            return;
+        }
         if self.is_unread(&id, cx) {
             self.mark_read(&id, cx);
         } else {
@@ -838,17 +918,26 @@ impl BriefingView {
         })
     }
 
-    /// The wide layout always shows an overview: keep a visible row selected.
+    /// The wide layout opens the first row's overview. A row leaving the list on a refresh
+    /// never picks the next one: that would mark it read unseen.
     fn ensure_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selected.is_none()
+            && !self.vacated
+            && let Some(first) = self.visible_ids(cx).first()
+        {
+            self.auto_picked = true;
+            self.select_quiet(first, cx)
+        }
+    }
+
+    /// After a filter change, lets go of a selection the list no longer shows.
+    fn drop_hidden_selection(&mut self, cx: &mut Context<Self>) {
         let ids = self.visible_ids(cx);
-        match (&self.selected, ids.first()) {
-            (Some(s), _) if ids.contains(s) => {}
-            (_, Some(first)) => {
-                self.auto_picked = true;
-                self.select_quiet(&first.clone(), cx)
-            }
-            (Some(_), None) => self.clear_selection(cx),
-            (None, None) => {}
+        self.vacated = ids.is_empty();
+        if let Some(s) = &self.selected
+            && !ids.contains(s)
+        {
+            self.clear_selection(cx);
         }
     }
 
@@ -857,6 +946,19 @@ impl BriefingView {
         self.briefs_all(cx)
             .into_iter()
             .find(|b| b.workspace_id == id)
+            .or_else(|| {
+                let mut held = self.held.clone().filter(|b| b.workspace_id == id)?;
+                // An answered question no longer routes to its chat.
+                if held.primary.target.starts_with("question:") {
+                    held.primary = Default::default();
+                }
+                Some(WorkspaceBrief {
+                    bucket: String::new(),
+                    reasons: None,
+                    now: String::new(),
+                    ..held
+                })
+            })
     }
 
     fn open_selected(&mut self, cx: &mut Context<Self>) {
@@ -867,7 +969,8 @@ impl BriefingView {
 
     /// Tells Ask Recur which workspace the overview shows.
     fn sync_viewing(&mut self, cx: &mut Context<Self>) {
-        let viewing = self.selected_brief(cx).map(|b| (b.workspace_id, b.title));
+        self.held = self.selected_brief(cx);
+        let viewing = self.held.clone().map(|b| (b.workspace_id, b.title));
         self.chat.update(cx, |c, cx| c.set_viewing(viewing, cx));
     }
 
@@ -939,9 +1042,10 @@ impl BriefingView {
                 changes,
             } => (workspace_id, changes),
         };
-        if !ws.is_empty() && ws != sel {
+        if !ws.is_empty() && !self.family(&sel, cx).contains(&ws) {
             return;
         }
+        let changes = changes && (ws.is_empty() || ws == sel);
         let queued = self.refresh_queued.is_some();
         self.refresh_queued = Some(self.refresh_queued.unwrap_or(false) || changes);
         if queued {
@@ -956,33 +1060,6 @@ impl BriefingView {
             });
         })
         .detach();
-    }
-
-    /// The second click archives; the first arms for three seconds.
-    fn archive(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.archive_armed.as_deref() != Some(id) {
-            self.archive_armed = Some(id.to_owned());
-            cx.notify();
-            let id = id.to_owned();
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_secs(3)).await;
-                let _ = this.update(cx, |v, cx| {
-                    if v.archive_armed.as_deref() == Some(id.as_str()) {
-                        v.archive_armed = None;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-            return;
-        }
-        self.archive_armed = None;
-        let id = id.to_owned();
-        self.vcx
-            .state
-            .update(cx, |s, cx| s.remove_workspace(&id, cx))
-            .detach();
-        self.clear_selection(cx);
     }
 
     /// Runs a service call for the selected workspace and toasts its error.
@@ -1045,6 +1122,7 @@ impl BriefingView {
             .iter()
             .chain(l.working.iter())
             .chain(pickup)
+            .chain(l.offline.iter().filter(|_| self.offline_open))
             .map(|b| b.workspace_id.clone())
             .collect()
     }
@@ -1123,12 +1201,14 @@ impl BriefingView {
             .child(
                 div().flex_1().min_w_0().child(title).child(
                     div().mt(px(2.)).child(
-                        recur_ui::text::text(x.sub.clone())
-                            .id(SharedString::from(format!("ibs-{}", x.id)))
-                            .mono()
-                            .size(10.5)
-                            .leading(1.45)
-                            .color(t.faint),
+                        recur_ui::text::text(
+                            self.vcx.state.read(cx).on_machine_label(&x.id, &x.sub),
+                        )
+                        .id(SharedString::from(format!("ibs-{}", x.id)))
+                        .mono()
+                        .size(10.5)
+                        .leading(1.45)
+                        .color(t.faint),
                     ),
                 ),
             )
@@ -1154,6 +1234,7 @@ struct Lists {
     needs_n: usize,
     working_n: usize,
     pickup_n: usize,
+    offline: Vec<WorkspaceBrief>,
     orphans: Vec<InboxItem>,
     notes: BTreeMap<String, Vec<InboxItem>>,
     unread: usize,
@@ -1164,6 +1245,7 @@ impl Lists {
         self.needs.is_empty()
             && self.working.is_empty()
             && self.pickup.is_empty()
+            && self.offline.is_empty()
             && self.orphans.is_empty()
     }
 }
@@ -1295,11 +1377,40 @@ impl BriefingView {
             }
             overview.push(section.into_any_element());
         }
+        if !l.offline.is_empty() {
+            let shown: &[WorkspaceBrief] = if self.offline_open { &l.offline } else { &[] };
+            let label = if self.offline_open {
+                "Hide".to_string()
+            } else {
+                format!("Show {}", l.offline.len())
+            };
+            let section = self
+                .bucket(
+                    "offline",
+                    "Offline",
+                    t.faint,
+                    l.offline.len(),
+                    shown,
+                    &l.notes,
+                    window,
+                    cx,
+                )
+                .child(
+                    more_button("br-offline", label, cx).on_click(cx.guarded_listener(
+                        |v, _, _, cx| {
+                            v.offline_open = !v.offline_open;
+                            cx.notify();
+                        },
+                    )),
+                );
+            overview.push(section.into_any_element());
+        }
         let heads = [
             ("needs", "Needs you", t.coral, l.needs.len()),
             ("working", "Working", t.amber, l.working.len()),
             ("pickup", "Pick up", t.indigo, l.pickup.len()),
             ("elsewhere", "Elsewhere", t.faint, l.orphans.len()),
+            ("offline", "Offline", t.faint, l.offline.len()),
         ];
         let first = usize::from(l.is_empty());
         let heads = heads.into_iter().filter(|h| h.3 > 0).enumerate();

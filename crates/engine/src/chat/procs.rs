@@ -28,7 +28,7 @@ const NOTICE_TITLE_MAX: usize = 60;
 /// last read (read_terminal's `until` only matches output past it).
 #[derive(Default)]
 pub(crate) struct Procs {
-    quiet: HashSet<String>,
+    pub(crate) quiet: HashSet<String>,
     pending: HashMap<(String, String), Vec<ProcExit>>,
     read_marks: HashMap<String, u64>,
 }

@@ -117,7 +117,7 @@ async fn every_method_answers() {
         &mut errs,
         "SendAppMessage",
         s.briefing
-            .send_app_message("PA", "x", "x", &BTreeMap::new(), "")
+            .send_app_message("PA", "x", "x", &BTreeMap::new(), "", &[])
             .await
             .err(),
     );
@@ -177,6 +177,16 @@ async fn every_method_answers() {
         &mut errs,
         "ListPolicies",
         s.bundle.list_policies().await.err(),
+    );
+    note(
+        &mut errs,
+        "SavePolicy",
+        s.bundle.save_policy(&Default::default()).await.err(),
+    );
+    note(
+        &mut errs,
+        "DeletePolicy",
+        s.bundle.delete_policy("user.policies.x").await.err(),
     );
     note(
         &mut errs,
@@ -728,6 +738,16 @@ async fn every_method_answers() {
     );
     note(
         &mut errs,
+        "CloneRepository",
+        s.projects.clone_repository("x/y", "x").await.err(),
+    );
+    note(
+        &mut errs,
+        "ListDirectories",
+        s.projects.list_directories("", false).await.err(),
+    );
+    note(
+        &mut errs,
         "ListProjectGroups",
         s.projects.list_project_groups().await.err(),
     );
@@ -1082,6 +1102,31 @@ async fn every_method_answers() {
     );
     note(
         &mut errs,
+        "GetForwardedProjects",
+        s.shell.get_forwarded_projects().await.err(),
+    );
+    note(
+        &mut errs,
+        "SetForwardedProject",
+        s.shell
+            .set_forwarded_project("storefront", true)
+            .await
+            .err(),
+    );
+    note(
+        &mut errs,
+        "ListPorts",
+        s.terminal.list_ports("lp-42").await.err(),
+    );
+    note(&mut errs, "HostJobs", s.manager.host_jobs().await.err());
+    note(&mut errs, "GetRunsOn", s.shell.get_runs_on().await.err());
+    note(
+        &mut errs,
+        "SetRunsOn",
+        s.shell.set_runs_on("storefront", "").await.err(),
+    );
+    note(
+        &mut errs,
         "GetShellState",
         s.shell.get_shell_state().await.err(),
     );
@@ -1382,6 +1427,11 @@ async fn every_method_answers() {
         &mut errs,
         "OpenPath",
         s.workspaces.open_path("src/main.go").await.err(),
+    );
+    note(
+        &mut errs,
+        "OpenSshIn",
+        s.workspaces.open_ssh_in("x", "/x", "zed").await.err(),
     );
     note(
         &mut errs,

@@ -16,6 +16,7 @@ use recur_services::api::{
     PromptActionInfo, PromptCompleteHitDto, PromptCompleteRequestDto, PromptCompleteResultDto,
     PromptContextDto, PromptResultDto,
 };
+use recur_view_core::AppState;
 
 const DEFAULT_PROMPT_TIMEOUT: Duration = Duration::from_millis(5_000);
 const COMPLETE_TIMEOUT: Duration = Duration::from_millis(4_000);
@@ -77,8 +78,14 @@ impl PromptCatalog {
         cx.try_global::<Self>().and_then(|g| g.error.clone())
     }
 
-    /// The cached catalog for `epoch` without loading.
-    pub fn peek(epoch: u64, cx: &App) -> Option<Rc<Vec<PromptActionInfo>>> {
+    /// The cached catalog for `epoch` of the machine `id` is on, without loading.
+    pub fn peek(id: &str, epoch: u64, cx: &App) -> Option<Rc<Vec<PromptActionInfo>>> {
+        let state = AppState::try_global(cx).map(|s| s.read(cx));
+        if let Some(s) = state
+            && s.place(id).is_some()
+        {
+            return Some(s.known(id)?.prompts.clone());
+        }
         let g = cx.try_global::<Self>()?;
         g.cached
             .as_ref()
@@ -88,8 +95,13 @@ impl PromptCatalog {
 
     /// `listPromptActionsUnfiltered`: every discovered prompt including disabled ones. A
     /// failure is not cached, so the next call retries.
-    pub fn load(services: &Services, epoch: u64, cx: &mut App) -> CatalogLoad {
-        if let Some(list) = Self::peek(epoch, cx) {
+    pub fn load(id: &str, services: &Services, epoch: u64, cx: &mut App) -> CatalogLoad {
+        if let Some(key) = services.machines.place(id) {
+            services.machines.refresh_known(&key);
+            let known = Self::peek(id, epoch, cx).unwrap_or_default();
+            return Task::ready(known).shared();
+        }
+        if let Some(list) = Self::peek(id, epoch, cx) {
             return Task::ready(list).shared();
         }
         if let Some((e, t)) = &Self::global(cx).inflight
@@ -285,7 +297,14 @@ pub fn run_prompt_action(
     } else {
         DEFAULT_PROMPT_TIMEOUT
     };
-    let services = services.clone();
+    let on = match ctx.workspace_id.as_str() {
+        "" => &ctx.project_id,
+        id => id,
+    };
+    let services = match services.on(on) {
+        Ok(s) => s,
+        Err(e) => return Task::ready(Err(e.message)),
+    };
     let (id, name, chat_code) = (info.id.clone(), info.name.clone(), chat_code.to_string());
     if info.interpreter == "typescript" {
         let runner = cx
@@ -347,17 +366,25 @@ mod tests {
             }
         }));
         let services = fake.services();
-        let failed = cx.update(|cx| PromptCatalog::load(&services, 0, cx)).await;
+        let failed = cx
+            .update(|cx| PromptCatalog::load("", &services, 0, cx))
+            .await;
         assert!(failed.is_empty());
         assert_eq!(
             cx.update(|cx| PromptCatalog::error(cx)).as_deref(),
             Some("boom")
         );
-        let list = cx.update(|cx| PromptCatalog::load(&services, 0, cx)).await;
+        let list = cx
+            .update(|cx| PromptCatalog::load("", &services, 0, cx))
+            .await;
         assert_eq!(list[0].slash, "commit");
-        let _ = cx.update(|cx| PromptCatalog::load(&services, 0, cx)).await;
+        let _ = cx
+            .update(|cx| PromptCatalog::load("", &services, 0, cx))
+            .await;
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-        let _ = cx.update(|cx| PromptCatalog::load(&services, 1, cx)).await;
+        let _ = cx
+            .update(|cx| PromptCatalog::load("", &services, 1, cx))
+            .await;
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 

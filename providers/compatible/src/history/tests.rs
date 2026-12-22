@@ -1,7 +1,5 @@
 //! Harness tests: instructions, repo rules and history cases.
 
-use std::path::PathBuf;
-
 use recur_domain::ContentBlock;
 
 use super::*;
@@ -34,32 +32,16 @@ fn instructions_always_include_coding_prompt() {
 }
 
 #[test]
-fn instructions_include_env_and_repo_rules() {
+fn instructions_carry_the_workspace_and_read_nothing_from_the_directory() {
     let dir = tempfile::tempdir().unwrap();
-    let wt = dir.path().to_string_lossy().into_owned();
-    let req = TurnRequest {
-        worktree: PathBuf::from(&wt),
+    std::fs::write(dir.path().join("AGENTS.md"), "local rules").unwrap();
+    let got = harness_instructions(&TurnRequest {
+        worktree: dir.path().into(),
+        workspace_context: "## Workspace\nWorktree: /w".into(),
         ..Default::default()
-    };
-    std::fs::write(dir.path().join("CLAUDE.md"), "claude rules").unwrap();
-    let got = harness_instructions(&req);
-    assert!(got.contains(&format!("Worktree (Bash cwd): {wt}")), "{got}");
-    assert!(got.contains("claude rules"), "{got}");
-
-    std::fs::write(dir.path().join("AGENTS.md"), "agents rules").unwrap();
-    let got = harness_instructions(&req);
-    assert!(
-        got.contains("agents rules") && !got.contains("claude rules"),
-        "{got}"
-    );
-
-    let other = tempfile::tempdir().unwrap();
-    let secret = other.path().join("secret");
-    std::fs::write(&secret, "hunter2").unwrap();
-    std::fs::remove_file(dir.path().join("AGENTS.md")).unwrap();
-    std::fs::remove_file(dir.path().join("CLAUDE.md")).unwrap();
-    std::os::unix::fs::symlink(&secret, dir.path().join("AGENTS.md")).unwrap();
-    assert!(!harness_instructions(&req).contains("hunter2"));
+    });
+    assert!(got.contains("## Workspace\nWorktree: /w"), "{got}");
+    assert!(!got.contains("local rules"), "{got}");
 }
 
 #[test]

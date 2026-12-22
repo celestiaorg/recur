@@ -33,13 +33,15 @@ impl Launch {
     /// The production launch. Antigravity gets a Recur-owned
     /// `<data_dir>/acp-home/<id>` gemini dir (sign-in stays in the system
     /// keychain) holding the deny hook; OpenCode gets inline config.
-    /// `permission_mode` is the turn's Recur permission mode.
+    /// `permission_mode` is the turn's Recur permission mode, `model` its
+    /// model (empty for none).
     pub fn new(
         agent: &AcpAgent,
         bin: &Path,
         data_dir: &Path,
         scrub: Vec<String>,
         permission_mode: &str,
+        model: &str,
     ) -> Result<Self, String> {
         let mut l = Self {
             scrub,
@@ -48,7 +50,7 @@ impl Launch {
         match agent.tool_block {
             AcpToolBlock::OpenCodeConfig => l.env.push((
                 "OPENCODE_CONFIG_CONTENT".into(),
-                opencode_config(agent, permission_mode).to_string(),
+                opencode_config(agent, permission_mode, model).to_string(),
             )),
             AcpToolBlock::GeminiDirHook => {
                 let home = data_dir.join("acp-home").join(agent.id);
@@ -66,8 +68,10 @@ impl Launch {
 
 /// `{"permission": {"<tool>": "deny", …}}`. Outside bypass, edits, shell
 /// and fetches are set to `ask` so each one reaches Recur's permission gate
-/// (OpenCode's own default allows everything).
-pub fn opencode_config(agent: &AcpAgent, permission_mode: &str) -> Value {
+/// (OpenCode's own default allows everything). An `openai/` model is
+/// declared too: OpenCode refuses a ChatGPT model newer than its catalog,
+/// which a fresh install (a sandbox's) has only from its bundled snapshot.
+pub fn opencode_config(agent: &AcpAgent, permission_mode: &str, model: &str) -> Value {
     let ask = ["edit", "bash", "webfetch"]
         .into_iter()
         .filter(|_| permission_mode != PERMISSION_MODE_BYPASS)
@@ -76,7 +80,11 @@ pub fn opencode_config(agent: &AcpAgent, permission_mode: &str) -> Value {
         .blocked_tools
         .iter()
         .map(|(tool, _)| ((*tool).to_owned(), "deny".into()));
-    json!({ "permission": ask.chain(deny).collect::<Map<String, Value>>() })
+    let mut config = json!({ "permission": ask.chain(deny).collect::<Map<String, Value>>() });
+    if let Some(id) = model.strip_prefix("openai/").filter(|id| !id.is_empty()) {
+        config["provider"]["openai"]["models"][id] = json!({});
+    }
+    config
 }
 
 /// One `PreToolUse` hook per blocked tool that denies the call and names
@@ -134,6 +142,7 @@ mod tests {
                 Path::new("/nowhere"),
                 vec![],
                 mode,
+                "",
             )
             .unwrap();
             assert_eq!(l.args, ["acp"]);
@@ -162,6 +171,17 @@ mod tests {
     }
 
     #[test]
+    fn opencode_is_told_of_a_chatgpt_model_newer_than_its_catalog() {
+        let oc = acp_agent("opencode").unwrap();
+        let c = opencode_config(oc, PERMISSION_MODE_ASK, "openai/gpt-6-luna");
+        assert_eq!(c["provider"]["openai"]["models"]["gpt-6-luna"], json!({}));
+        for other in ["", "opencode/big-pickle", "openai/"] {
+            let c = opencode_config(oc, PERMISSION_MODE_ASK, other);
+            assert!(c.get("provider").is_none(), "{other}: {c}");
+        }
+    }
+
+    #[test]
     fn antigravity_gets_a_recur_home_with_the_deny_hook() {
         let dir = tempfile::tempdir().unwrap();
         let agy = acp_agent("antigravity").unwrap();
@@ -171,6 +191,7 @@ mod tests {
             dir.path(),
             vec![],
             PERMISSION_MODE_ASK,
+            "",
         )
         .unwrap();
         let home = dir.path().join("acp-home/antigravity");
@@ -199,6 +220,7 @@ mod tests {
             dir.path(),
             vec![],
             PERMISSION_MODE_ASK,
+            "",
         )
         .unwrap();
     }

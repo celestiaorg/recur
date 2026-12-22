@@ -5,7 +5,19 @@ name: Pages
 on:
   push:
     branches: [main]
-    paths: ["src-web/**", "src-docs/**", "bundles/**", ".github/workflows/pages.yml"]
+    paths:
+      - "src-web/**"
+      - "src-docs/**"
+      - "bundles/**"
+      - ".github/workflows/pages.yml"
+      # The phone page at /pair/ (mise run site:phone).
+      - "crates/remote/web/**"
+      - "crates/remote/src/server/web.rs"
+      - "crates/phone-link/**"
+      - "crates/ui/assets/icons/**"
+      - "crates/ui/assets/file-icons/**"
+      - "scripts/build-phone-site.mjs"
+      - "Cargo.lock"
   workflow_dispatch:
 
 permissions:
@@ -14,15 +26,12 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  group: pages-deploy
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-24.04
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
@@ -43,6 +52,10 @@ jobs:
       - run: pnpm --dir src-web run build
         env:
           VITE_DOWNLOADS_URL: ${{ vars.DOWNLOADS_URL }}
+      # simplify: the phone page is built from main, which can be ahead of the hosts people
+      # run. The page tells the user to update the host when it calls a method the host lacks;
+      # building from the latest release tag would avoid that.
+      - run: mise run site:phone
       - run: pnpm --dir src-docs install --frozen-lockfile
       - run: pnpm --dir src-docs run build
         env:
@@ -56,5 +69,23 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: src-web/dist
+
+  # A separate job so "Re-run failed jobs" reuses the build's artifact instead
+  # of uploading a second one, which deploy-pages rejects.
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
+    steps:
+      # Pages intermittently reports no artifact or "Deployment failed, try
+      # again later" for a good upload; one delayed retry usually clears it.
       - id: deployment
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      - if: steps.deployment.outcome == 'failure'
+        run: sleep 60
+      - id: retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v5

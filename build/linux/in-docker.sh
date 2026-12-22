@@ -28,7 +28,11 @@ if [ "${WPE:-}" = 1 ]; then
 fi
 # mbx makes target a symlink into its cache: mount that at the same path so the link resolves.
 REAL_TARGET=
-[ -L "$ROOT/target" ] && REAL_TARGET=$(cd "$ROOT/target" && pwd -P)
+# mbx gc can prune the cache dir and leave the link dangling, so recreate it.
+if [ -L "$ROOT/target" ]; then
+  mkdir -p "$(readlink "$ROOT/target")"
+  REAL_TARGET=$(cd "$ROOT/target" && pwd -P)
+fi
 exec docker run --rm --init --platform "linux/$ARCH" \
   -v "$ROOT:/app" ${REAL_TARGET:+-v "$REAL_TARGET:$REAL_TARGET"} \
   -v "recur-linux-cargo-$ARCH:/usr/local/cargo/registry" \

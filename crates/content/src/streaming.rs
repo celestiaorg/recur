@@ -95,6 +95,12 @@ impl StreamingMarkdown {
         self.view.update(cx, |v, cx| v.set_sheet(sheet, cx));
     }
 
+    /// [`MarkdownView::set_workspace`].
+    pub fn set_workspace(&mut self, workspace: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let workspace = workspace.into();
+        self.view.update(cx, |v, _| v.set_workspace(workspace));
+    }
+
     /// `document.hidden` (the app window hidden or minimized).
     pub fn set_document_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.visible = visible;

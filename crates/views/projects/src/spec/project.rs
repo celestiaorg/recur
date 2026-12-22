@@ -120,3 +120,65 @@ fn project_setup_script_editor_takes_enter_and_backspace(cx: &mut TestAppContext
     let value = ed.read_with(s.cx, |e, cx| e.value(cx));
     assert_eq!(value, format!("a\n{before}"));
 }
+
+/// A project starts ready only where a provider keeps snapshots, and only once it is asked.
+#[gpui::test]
+fn sandboxes_start_ready_when_turned_on(cx: &mut TestAppContext) {
+    use std::sync::{Arc, Mutex};
+
+    use recur_services::api::{
+        SandboxCheck, SandboxKind, SandboxPrepared, SandboxProvider, SandboxSettings,
+    };
+    use recur_services::fake::Overrides;
+
+    let provider = |id: &str, name: &str, kind| SandboxProvider {
+        id: id.into(),
+        name: name.into(),
+        kind,
+        ..SandboxProvider::default()
+    };
+    let check = |snapshots| SandboxCheck {
+        snapshots,
+        ..SandboxCheck::default()
+    };
+    let set = Arc::new(Mutex::new(SandboxSettings {
+        providers: vec![
+            provider("p1", "Docker on this Mac", SandboxKind::Docker),
+            provider("p2", "Apple container", SandboxKind::Apple),
+        ],
+        checks: [("p1".into(), check(true)), ("p2".into(), check(false))].into(),
+        ..SandboxSettings::default()
+    }));
+    let (a, b, c) = (set.clone(), set.clone(), set.clone());
+    let opts = Overrides::default()
+        .sandbox_settings(move |_, ()| Ok(a.lock().unwrap().clone()))
+        .prepare_sandbox(move |_, (provider, project): (String, String)| {
+            b.lock().unwrap().prepared.push(SandboxPrepared {
+                provider,
+                project_id: project,
+                at: 1,
+                ..SandboxPrepared::default()
+            });
+            Ok(())
+        })
+        .delete_prepared_sandbox(move |_, (provider, project): (String, String)| {
+            let mut set = c.lock().unwrap();
+            set.prepared
+                .retain(|p| p.provider != provider || p.project_id != project);
+            Ok(())
+        });
+    let mut s = super::harness::with(cx, |_| {}, opts);
+    open_project(&mut s, "storefront");
+    s.click("set-nav:Run");
+    assert!(s.until(|s| s.has("tog:start ready on Docker on this Mac:false")));
+    assert!(
+        !s.has("tog:start ready on Apple container:false"),
+        "it keeps no snapshots"
+    );
+    s.click("tog:start ready on Docker on this Mac:false");
+    assert!(s.until(|s| s.has("tog:start ready on Docker on this Mac:true")));
+    assert_eq!(set.lock().unwrap().prepared[0].project_id, "storefront");
+    s.click("tog:start ready on Docker on this Mac:true");
+    assert!(s.until(|s| s.has("tog:start ready on Docker on this Mac:false")));
+    assert!(set.lock().unwrap().prepared.is_empty());
+}

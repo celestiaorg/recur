@@ -199,6 +199,8 @@ impl AppServices {
             let eng = self.engine.clone();
             tokio::spawn(async move { eng.prune_scheduled_workspaces("").await });
         }
+        // Other clients, and the listener that `remoteControl` turns on.
+        self.hub.publish(AppEvent::SettingsUpdated);
         Ok(set)
     }
 

@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use parking_lot::Mutex;
 use recur_agent::display::PLAN_MAX_PERSIST_CHARS;
 use recur_agent::{AgentEvent, TurnRequest};
 use recur_bundles::{
@@ -18,7 +19,7 @@ use crate::Engine;
 use crate::codes::loop_owner_code;
 use crate::loop_handle::EscalationAnswer;
 use crate::loops::converge::{cap_extension, policy_extend_rounds};
-use crate::loops::specialists::McpGuard;
+use crate::loops::specialists::{FindingWrites, McpGuard};
 use crate::plan::{cap_plan_for_persist, first_paragraph};
 use crate::publish::run_progress;
 use crate::roles::{
@@ -31,7 +32,7 @@ use crate::turn::AgentSpec;
 pub fn dispatch_reviewer_system_prompt(task: &str) -> String {
     format!(
         "You are a code Reviewer dispatched into a workspace. Review READ-ONLY \
-(Read, Grep, `git diff`/`git log`): you cannot edit files. For EACH real issue \
+(Read, Grep, `git diff`/`git log`): you cannot edit files. For each real issue \
 call mcp__recur__report_finding with file, line (optional end_line for a range), severity, and a clear message. \
 On a re-review, mark prior findings resolved or invalid with mcp__recur__update_finding. \
 Before filing, call mcp__recur__list_findings with status \"all\". Never re-file a finding the human \
@@ -254,6 +255,9 @@ impl Engine {
             }
         };
         let _mcp = McpGuard::new(self, token);
+        let writes = Arc::new(Mutex::new(FindingWrites::new(
+            self.providers().for_model(&model),
+        )));
         let set = self.settings();
         let req = TurnRequest {
             workspace_id: ws.id.clone(),
@@ -272,7 +276,9 @@ impl Engine {
         };
         let (eng, id, code) = (Arc::clone(self), ws.id.clone(), rs.code.clone());
         let mut spec = AgentSpec::new(req);
+        let seen = Arc::clone(&writes);
         spec.emit = Some(Arc::new(move |ev: &AgentEvent| {
+            seen.lock().on_event(ev);
             if let AgentEvent::Init { session_id, .. } = ev {
                 eng.set_agent_session(&id, &code, session_id);
             }
@@ -284,7 +290,10 @@ impl Engine {
             Ok(r) if r.is_error => {
                 Some(crate::text::first_non_empty_str(&r.text, "<nil>").to_owned())
             }
-            Ok(_) => None,
+            Ok(_) => writes
+                .lock()
+                .lost()
+                .map(|why| format!("could not record a finding: {why}")),
             Err(e) => {
                 Some(crate::text::first_non_empty_str(&e.partial.text, &e.to_string()).to_owned())
             }
@@ -565,7 +574,11 @@ impl Engine {
             if !id.is_empty() {
                 l.policy_id = id.to_owned();
             }
-            l.replace_goal(&rec.goal, &rec.goal_display);
+            let goal = match rec.goal_display.trim() {
+                "" => crate::view::composer::expand_quotes(&rec.goal),
+                _ => rec.goal.as_str().into(),
+            };
+            l.replace_goal(&goal, &rec.goal_display);
             l.checkpoint = rec.checkpoint.clone();
             if with_retryable {
                 l.retryable = rec.retryable;

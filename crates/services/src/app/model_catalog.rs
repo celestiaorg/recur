@@ -188,7 +188,8 @@ impl AppServices {
     /// app-server or agent); each provider remembers the result for remaps. Claude Code's pinned list
     /// gains the models the local CLI reports for the account;
     /// `probe_claude = false` reuses the last good probe, spawning claude only
-    /// until one succeeds.
+    /// until one succeeds. The engine keeps the result for create_workspace's
+    /// `model`.
     pub(crate) async fn model_catalog(&self, probe_claude: bool) -> Vec<ModelGroup> {
         let set = self.store().settings();
         let claude = async {
@@ -214,6 +215,7 @@ impl AppServices {
         {
             g.models = claude;
         }
+        self.engine.set_model_catalog(groups.clone());
         groups
     }
 

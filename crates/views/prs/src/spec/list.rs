@@ -555,3 +555,28 @@ fn pr_list_selects_rows_and_runs_bulk_actions(cx: &mut TestAppContext) {
     assert_eq!(s.pr("479").state, "Closed");
     assert!(s.toasted(recur_ui::widgets::ToastKind::Success, "1 PR closed"));
 }
+
+#[gpui::test]
+fn a_pr_of_another_machine_names_it(cx: &mut TestAppContext) {
+    let mut s = boot(cx, |_| {}, Overrides::default());
+    let key = s.fake.add_machine(
+        "Mini",
+        recur_services::machines::MachineState::Connected,
+        Seed::e2e(),
+    );
+    s.fake.dispatch(recur_services::AppEvent::MachinesChanged(
+        recur_services::events::MachinesChanged {
+            machine: key.clone(),
+            rows: true,
+            ..Default::default()
+        },
+    ));
+    s.settle();
+    s.prs_nav();
+    let (ws, branch) = s.state.read_with(s.cx, |st, _| {
+        let p = st.pr("482").expect("seed PR");
+        (p.workspace_id.clone(), p.branch.clone())
+    });
+    assert!(s.has(&format!("prrow-sub:482={ws} · {branch}")));
+    assert!(s.has(&format!("prrow-sub:{key}~482={ws} on Mini · {branch}")));
+}

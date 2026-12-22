@@ -10,16 +10,26 @@ use std::time::Duration;
 
 use recur_agent::attach::DISPLAY_HIDDEN_SENTINEL;
 use recur_domain::{
-    CHAT_MODE_AGENT, CHAT_MODE_PLAN, ContentBlock, Message, PROVIDER_CLAUDE_CODE, Session,
+    CHAT_MODE_AGENT, CHAT_MODE_ASK, CHAT_MODE_LOOP, CHAT_MODE_PLAN, ChatAttachment, ContentBlock,
+    Message, PROVIDER_CLAUDE_CODE, Session,
 };
 use tokio_util::sync::CancellationToken;
 
 use super::test_support::*;
 use crate::chat::surface::{CHAT_SURFACE_CLOSE, CHAT_SURFACE_OPEN};
 use crate::chat::switch_mode::{format_mode_switch_display, format_mode_switch_resume_prompt};
+use crate::loops::test_support::AsyncProvider;
 use crate::session_config::AgentConfig;
 use crate::turn::finalize::{CHAT_INJECTED_SENTINEL, CHAT_STOPPED_REPLY};
 use crate::turn::transcript::FORK_PREAMBLE_LEAD;
+
+fn spawn_notice(fx: &Fx, ws: &str) -> tokio::task::JoinHandle<String> {
+    let (eng, ws) = (Arc::clone(fx.eng()), ws.to_owned());
+    tokio::spawn(async move {
+        eng.send_hidden_notice(&ws, "PA", "Subagent x has finished.", "x finished (ws.x)")
+            .await
+    })
+}
 
 fn spawn_send(fx: &Fx, ws: &str, text: &str, model: &str) -> tokio::task::JoinHandle<String> {
     let (eng, ws, text, model) = (
@@ -482,5 +492,154 @@ async fn a_subagent_notice_queues_as_its_own_turn() {
     }
     assert_eq!(r.runs(), 2, "the notice runs as its own turn");
     assert!(r.injected.lock().is_empty(), "the notice must not steer");
+    fx.te.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiting_notice_does_not_block_steers() {
+    let r = HoldInject::new();
+    let fx = Fx::new(Some(r.provider()));
+    let ws = fx.workspace("notice then steer").await;
+    let model = "claude-code/sonnet";
+    let first = spawn_send(&fx, &ws.id, "do the thing", model);
+    within_hang(&r.started, "first turn starts").await;
+    let notice = spawn_notice(&fx, &ws.id);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let follow = spawn_send(&fx, &ws.id, "stop taking my mouse", model);
+    within_hang(&r.got_inject, "the follow-up steers past the notice").await;
+    assert_eq!(join_hang(follow, "follow-up").await, CHAT_INJECTED_SENTINEL);
+    assert_eq!(r.runs(), 1, "the notice still waits for the turn");
+    r.release.cancel();
+    join_hang(first, "first turn").await;
+    join_hang(notice, "notice").await;
+    assert_eq!(r.runs(), 2, "the notice runs once the turn ends");
+    assert_eq!(r.injected_users(), ["stop taking my mouse"]);
+    fx.te.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_drops_a_waiting_notice() {
+    let r = HoldInject::new();
+    let fx = Fx::new(Some(r.provider()));
+    let ws = fx.workspace("notice then stop").await;
+    let first = spawn_send(&fx, &ws.id, "do the thing", "claude-code/sonnet");
+    within_hang(&r.started, "first turn starts").await;
+    let notice = spawn_notice(&fx, &ws.id);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(fx.eng().cancel_chat(&ws.id, "PA").await);
+    join_hang(first, "first turn").await;
+    assert_eq!(join_hang(notice, "notice").await, CHAT_STOPPED_REPLY);
+    assert_eq!(r.runs(), 1);
+    fx.te.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_notice_runs_with_the_picks_of_the_turn_that_passed_it() {
+    let r = HoldInject::new();
+    let fx = Fx::new(Some(r.provider()));
+    let ws = fx.workspace("notice then ask").await;
+    let first = spawn_send(&fx, &ws.id, "do the thing", "claude-code/sonnet");
+    within_hang(&r.started, "first turn starts").await;
+    let notice = spawn_notice(&fx, &ws.id);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let (eng, id) = (Arc::clone(fx.eng()), ws.id.clone());
+    let ask = tokio::spawn(async move {
+        let png = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0],
+        );
+        eng.send_workspace_message(
+            &id,
+            "PA",
+            "what is this?",
+            "claude-code/opus",
+            None,
+            &[ChatAttachment {
+                id: "shot1".into(),
+                name: "shot.png".into(),
+                mime: "image/png".into(),
+                data: png,
+            }],
+            CHAT_MODE_ASK,
+            "",
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    r.release.cancel();
+    join_hang(first, "first turn").await;
+    join_hang(ask, "the ask turn").await;
+    join_hang(notice, "notice").await;
+    {
+        let specs = r.specs.lock();
+        assert_eq!(specs.len(), 3);
+        assert_eq!(specs[1].images.len(), 1, "the human's turn runs first");
+        assert!(specs[2].prompt.contains("Subagent x has finished."));
+        assert_eq!(specs[2].model, "opus");
+        assert_eq!(specs[2].allowed_tools, specs[1].allowed_tools);
+        assert_ne!(specs[2].allowed_tools, specs[0].allowed_tools);
+    }
+    let (model, _, mode) = fx.eng().workspace_chat_selection(&ws.id, "PA");
+    assert_eq!((model.as_str(), mode.as_str()), ("claude-code/opus", "ask"));
+    fx.te.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiting_notice_does_not_engage_a_picked_loop() {
+    let r = HoldInject::new();
+    let fx = Fx::new(Some(r.provider()));
+    let ws = fx.workspace("notice then loop").await;
+    let model = "claude-code/sonnet";
+    let first = spawn_send(&fx, &ws.id, "do the thing", model);
+    within_hang(&r.started, "first turn starts").await;
+    let notice = spawn_notice(&fx, &ws.id);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    fx.eng()
+        .remember_workspace_chat_selection(&ws.id, "PA", model, None, CHAT_MODE_LOOP, None)
+        .await;
+    r.release.cancel();
+    join_hang(first, "first turn").await;
+    join_hang(notice, "notice").await;
+    assert_eq!(r.runs(), 2);
+    assert!(!fx.eng().chat_loop_started(&ws.id, "PA"));
+    assert_eq!(
+        fx.eng().workspace_chat_selection(&ws.id, "PA").2,
+        CHAT_MODE_LOOP,
+        "the pick survives the notice"
+    );
+    fx.te.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_notice_does_not_wait_out_the_next_turn() {
+    let (started, unwind) = (CancellationToken::new(), CancellationToken::new());
+    let next_turn = HoldInject::new();
+    let (slow, held) = (
+        slow_unwind_runner(started.clone(), unwind.clone()),
+        next_turn.provider(),
+    );
+    let fx = Fx::new(Some(AsyncProvider::wrap(move |req, cx| {
+        let p = Arc::clone(if req.prompt.contains("do the thing") {
+            &slow
+        } else {
+            &held
+        });
+        async move { p.run_turn(req, cx).await }
+    })));
+    let ws = fx.workspace("notice, stop, send").await;
+    let model = "claude-code/sonnet";
+    let first = spawn_send(&fx, &ws.id, "do the thing", model);
+    within_hang(&started, "first turn starts").await;
+    let notice = spawn_notice(&fx, &ws.id);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(fx.eng().cancel_chat(&ws.id, "PA").await);
+    let next = spawn_send(&fx, &ws.id, "do this instead", model);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    unwind.cancel();
+    join_hang(first, "first turn").await;
+    within_hang(&next_turn.started, "next turn starts").await;
+    assert_eq!(join_hang(notice, "notice").await, CHAT_STOPPED_REPLY);
+    next_turn.release.cancel();
+    assert_ne!(join_hang(next, "next turn").await, CHAT_STOPPED_REPLY);
     fx.te.close().await;
 }

@@ -68,6 +68,8 @@ pub struct LoopState {
     /// Composer Stop: unwind as idle, not StateStopped.
     pub park_idle: bool,
     pub escalated: bool,
+    /// The walk waits at a checkpoint, for Resume or an answer.
+    pub parked: bool,
     /// True only while the round-cap escalation waits for its answer.
     pub round_cap_esc: bool,
     pub answer: Option<EscalationAnswer>,
@@ -190,8 +192,12 @@ impl LoopHandle {
             let notified = self.cond.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if cancel.is_cancelled() || !blocked(&self.state.lock()) {
-                return;
+            {
+                let mut s = self.state.lock();
+                s.parked = !cancel.is_cancelled() && blocked(&s);
+                if !s.parked {
+                    return;
+                }
             }
             tokio::select! {
                 _ = &mut notified => {}
@@ -234,6 +240,10 @@ impl LoopHandle {
     pub fn drain_commands(&self) {
         let mut rx = self.cmd_rx.lock();
         while rx.try_recv().is_ok() {}
+    }
+
+    pub(crate) fn is_parked(&self) -> bool {
+        self.state.lock().parked
     }
 
     pub fn is_paused(&self) -> bool {

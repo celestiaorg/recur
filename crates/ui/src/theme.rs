@@ -708,4 +708,100 @@ mod tests {
         );
         assert_eq!(t.resolve_css_color("#b08bd8"), Some(hex(0xb08bd8)));
     }
+
+    /// The phone page's stylesheet of these palettes. Its `-t` tokens are the same hues as text:
+    /// mixed toward `--text` until they read at 4.5:1 on every surface.
+    fn phone_page_css() -> String {
+        fn contrast(a: Color, b: Color) -> f32 {
+            let (a, b) = (a.luminance() + 0.05, b.luminance() + 0.05);
+            a.max(b) / a.min(b)
+        }
+        fn readable(c: Color, toward: Color, on: &[Color]) -> Color {
+            (0..=50)
+                .map(|n| toward.mix(n as f32 / 50., c))
+                .find(|c| {
+                    let c = Color::parse(&c.to_css()).expect("css");
+                    on.iter().all(|b| contrast(c, *b) >= 4.5)
+                })
+                .unwrap_or(toward)
+        }
+        fn palette(id: ThemeId) -> String {
+            let t = id.tokens();
+            let surfaces = [t.bg, t.pane, t.pane_2, t.rail, t.titlebar];
+            let mut out = format!(
+                "color-scheme: {};",
+                if id.is_light() { "light" } else { "dark" }
+            );
+            let mut put = |name: &str, c: Color| {
+                out.push_str(&format!(" --{name}: {};", c.to_css()));
+            };
+            for (name, c) in t.named() {
+                if !name.starts_with("scrollbar") && !["statusbar", "on-amber"].contains(&name) {
+                    put(name, c);
+                }
+            }
+            for name in [
+                "muted", "faint", "amber", "cyan", "emerald", "coral", "indigo", "warn", "git-m",
+                "git-a", "git-d", "git-u",
+            ] {
+                let c = t.by_name(name).expect("token");
+                put(&format!("{name}-t"), readable(c, t.text, &surfaces));
+            }
+            // Count badges, as on the desktop: dark ink on coral, which a dark coral inverts.
+            let ink = hex(0x0a0c10);
+            let white = hex(0xffffff);
+            let (on, toward) = if contrast(t.coral, ink) >= contrast(t.coral, white) {
+                (ink, white)
+            } else {
+                (white, ink)
+            };
+            put("badge", readable(t.coral, toward, &[on]));
+            put("on-badge", on);
+            put(
+                "on-amber",
+                readable(
+                    t.on_amber,
+                    if t.amber.luminance() > 0.18 {
+                        ink
+                    } else {
+                        white
+                    },
+                    &[t.amber],
+                ),
+            );
+            out
+        }
+        let mut css = String::from(
+            "/* From crates/ui/src/theme.rs: RECUR_BLESS=1 cargo test -p recur-ui phone_page */\n",
+        );
+        css.push_str(&format!(":root {{ {} }}\n", palette(ThemeId::Charcoal)));
+        css.push_str(&format!(
+            "@media (prefers-color-scheme: light) {{ :root:not([data-theme]) {{ {} }} }}\n",
+            palette(ThemeId::Paper)
+        ));
+        for id in ThemeId::ALL {
+            css.push_str(&format!(
+                ":root[data-theme=\"{}\"] {{ {} }}\n",
+                id.key(),
+                palette(id)
+            ));
+        }
+        css
+    }
+
+    #[test]
+    fn phone_page_has_these_palettes() {
+        let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../remote/web");
+        let css = web.join("themes.css");
+        if std::env::var_os("RECUR_BLESS").is_some() {
+            std::fs::write(&css, phone_page_css()).expect("write themes.css");
+        }
+        let had = std::fs::read_to_string(&css).expect("themes.css");
+        assert_eq!(had, phone_page_css(), "run with RECUR_BLESS=1");
+        let settings = std::fs::read_to_string(web.join("settings.js")).expect("settings.js");
+        for id in ThemeId::ALL {
+            let entry = format!("[\"{}\", \"{}\"]", id.key(), id.name());
+            assert!(settings.contains(&entry), "{entry}");
+        }
+    }
 }

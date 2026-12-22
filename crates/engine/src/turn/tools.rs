@@ -6,11 +6,10 @@ use std::sync::Arc;
 
 use recur_agent::{ToolCallMeta, ToolHost, ToolOutcome, ToolSpec, TurnRequest};
 use recur_agent_tools::{
-    Call, Host, HostError, PermissionAsk, PermissionVerdict, Permitter, Registry, Tool,
-    advertised_name, bare_name, coding_tools, halt_after, host_tools, names,
+    Call, Host, HostPermitter, Registry, Tool, advertised_name, bare_name, coding_tools,
+    halt_after, host_tools, names,
 };
 use recur_domain::PERMISSION_MODE_BYPASS;
-use tokio_util::sync::CancellationToken;
 
 const PERMISSION_REQUEST: &str = "permission_request";
 
@@ -83,7 +82,15 @@ impl ToolHost for InProcessTools {
             .filter(|t| t.name() != PERMISSION_REQUEST)
             .map(|t| ToolSpec {
                 name: advertised_name(t.as_ref(), allowed.unwrap_or_default()),
-                description: t.description().to_owned(),
+                description: match self
+                    .host
+                    .as_ref()
+                    .map(|h| h.tool_description_note(&self.req.workspace_id, t.name()))
+                    .filter(|n| !n.is_empty())
+                {
+                    Some(note) => format!("{} {note}", t.description()),
+                    None => t.description().to_owned(),
+                },
                 schema: serde_json::from_str(&t.schema()).unwrap_or_default(),
             })
             .collect()
@@ -106,9 +113,7 @@ impl ToolHost for InProcessTools {
             args: args.to_owned(),
             bypass_perms: self.req.permission_mode == PERMISSION_MODE_BYPASS,
             host: self.host.clone(),
-            permitter: Some(Arc::new(HostPermitter {
-                host: self.host.clone(),
-            })),
+            permitter: Some(Arc::new(HostPermitter(self.host.clone()))),
         };
         match t.execute(call).await {
             Ok(text) => ToolOutcome {
@@ -129,44 +134,42 @@ fn error_outcome(text: String) -> ToolOutcome {
     }
 }
 
-/// Bash prompts go to the host's permission broker.
-struct HostPermitter {
-    host: Option<Arc<dyn Host>>,
-}
-
-#[async_trait::async_trait]
-impl Permitter for HostPermitter {
-    async fn request_permission(
-        &self,
-        cancel: &CancellationToken,
-        ws: &str,
-        agent: &str,
-        tool: &str,
-        input: &str,
-    ) -> Result<PermissionVerdict, HostError> {
-        let Some(host) = &self.host else {
-            return Ok(PermissionVerdict {
-                allow: false,
-                reason: "no permission broker".into(),
-            });
-        };
-        host.request_permission(
-            cancel,
-            ws,
-            agent,
-            PermissionAsk {
-                tool: tool.to_owned(),
-                input: input.to_owned(),
-                tool_use_id: String::new(),
-            },
-        )
-        .await
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use recur_agent_tools::names::CREATE_WORKSPACE;
+
     use super::*;
+
+    struct Noted;
+
+    impl Host for Noted {
+        fn tool_description_note(&self, ws: &str, tool: &str) -> String {
+            if tool == CREATE_WORKSPACE {
+                format!("Models for {ws}.")
+            } else {
+                String::new()
+            }
+        }
+    }
+
+    #[test]
+    fn create_workspace_gets_the_host_note() {
+        let req = TurnRequest {
+            workspace_id: "ws-1".into(),
+            ..TurnRequest::default()
+        };
+        let plain = InProcessTools::new(None, &req).tools(None);
+        let noted = InProcessTools::new(Some(Arc::new(Noted)), &req).tools(None);
+        assert_eq!(plain.len(), noted.len());
+        for (p, n) in plain.iter().zip(&noted) {
+            if n.name == CREATE_WORKSPACE {
+                assert_eq!(n.description, format!("{} Models for ws-1.", p.description));
+            } else {
+                assert_eq!(n.description, p.description, "{}", n.name);
+            }
+        }
+        assert!(noted.iter().any(|t| t.name == CREATE_WORKSPACE));
+    }
 
     #[test]
     fn browser_screenshot_is_not_offered_in_process() {

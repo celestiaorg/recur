@@ -1642,6 +1642,11 @@ impl EditorView {
     /// Drop a cached tab so the next mount rebuilds (`forgetPath`).
     pub fn forget_path(&mut self, path: &str) {
         self.tabs.remove(path);
+        if self.path == path {
+            // Otherwise the next mount parks the forgotten text again.
+            self.path.clear();
+            self.emit_task = None;
+        }
         if let Some(tm) = &self.tm {
             let id = recur_textmate::tm_doc_id_for(&self.pane, path);
             tm.borrow_mut().catalog.forget_docs([id.as_str()], true);
@@ -2025,6 +2030,11 @@ impl EditorView {
             h = h.max(lines * self.metrics.line_height() + 2.0 * self.metrics.content_padding_y);
         }
         h
+    }
+
+    /// The first and last line on screen in the last frame.
+    pub fn visible_lines(&self) -> (usize, usize) {
+        self.frame.as_ref().map_or((0, 0), |f| f.visible_lines)
     }
 
     pub fn scroll_top(&self) -> f32 {

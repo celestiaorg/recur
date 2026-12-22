@@ -83,6 +83,7 @@ fn state_pill(color: Color, label: &str, live: bool, t: &Tokens) -> Div {
             .into_any_element()
     };
     div()
+        .debug_selector(|| "ov-state".into())
         .flex()
         .flex_none()
         .items_center()
@@ -93,12 +94,19 @@ fn state_pill(color: Color, label: &str, live: bool, t: &Tokens) -> Div {
         .bg(hsla(color.mix(0.14, recur_ui::color::TRANSPARENT)))
         .child(dot)
         .child(
-            text(label.to_string())
-                .mono()
-                .size(11.)
-                .weight(500.)
-                .color(color)
-                .nowrap(),
+            div()
+                .debug_selector({
+                    let label = label.to_string();
+                    move || format!("ov-pill:{label}")
+                })
+                .child(
+                    text(label.to_string())
+                        .mono()
+                        .size(11.)
+                        .weight(500.)
+                        .color(color)
+                        .nowrap(),
+                ),
         )
 }
 
@@ -193,6 +201,27 @@ fn section_label(label: &str, t: &Tokens) -> AnyElement {
         .weight(500.)
         .color(t.muted)
         .nowrap()
+        .into_any_element()
+}
+
+/// An ask card, labeled with the child workspace that raised it on its parent's overview.
+fn asked_by(sel: String, asker: Option<String>, card: impl IntoElement, t: &Tokens) -> AnyElement {
+    div()
+        .debug_selector(move || sel)
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .when_some(asker, |d, name| {
+            d.child(
+                div()
+                    .debug_selector({
+                        let name = name.clone();
+                        move || format!("ov-asker:{name}")
+                    })
+                    .child(section_label(&format!("From {name}"), t)),
+            )
+        })
+        .child(card)
         .into_any_element()
 }
 
@@ -317,7 +346,10 @@ impl BriefingView {
         let t = Theme::of(cx).tokens;
         let ov = self.overviews.get(&brief.workspace_id).cloned();
         let head = self.overview_head(brief, ov.as_ref(), narrow, cx);
+        let offline =
+            recur_view_widgets::offline::offline_strip(&self.vcx.state, &brief.workspace_id, cx);
         let content: Vec<AnyElement> = match &ov {
+            None if offline.is_some() => Vec::new(),
             None => vec![text("Loading…").size(12.).color(t.faint).into_any_element()],
             Some(o) => self.overview_blocks(brief, o, window, cx),
         };
@@ -329,6 +361,7 @@ impl BriefingView {
             .min_w_0()
             .bg(hsla(t.bg))
             .child(head)
+            .children(offline)
             .child(
                 div()
                     .relative()
@@ -352,8 +385,8 @@ impl BriefingView {
             )
     }
 
-    /// The pane's head: a 40px toolbar level with the list's filter bar (the titlebar's
-    /// crumb on the left, its buttons on the right), then the state pill and title.
+    /// The pane's head: a toolbar level with the list's filter bar, then the title and the
+    /// state pill with the crumb. The toolbar's rows fill from Open workspace leftwards.
     fn overview_head(
         &mut self,
         brief: &WorkspaceBrief,
@@ -363,7 +396,7 @@ impl BriefingView {
     ) -> Div {
         let t = Theme::of(cx).tokens;
         let running = ov.is_some_and(|o| o.running);
-        let (pill_color, pill_label) = if running {
+        let (pill_color, pill_label) = if running && brief.bucket != "needs" {
             (t.amber, "Working")
         } else {
             match brief.bucket.as_str() {
@@ -407,9 +440,11 @@ impl BriefingView {
         }
         let crumb = div()
             .flex()
+            .flex_1()
             .items_center()
             .gap(px(8.))
-            .min_w_0()
+            .min_w(px(80.))
+            .overflow_hidden()
             .when_some(project.as_ref(), |d, p| {
                 d.child(div().flex_none().child(project_pic(
                     p.pic.clone(),
@@ -428,27 +463,22 @@ impl BriefingView {
                 ),
             );
 
-        let wid = brief.workspace_id.clone();
-        let unread = self.is_unread(&wid, cx);
-        let mut actions = div().flex().flex_none().items_center().gap(px(6.));
-        actions = actions.child(recur_ui::tooltip::titled(
-            "ov-read-tip",
-            if unread {
-                "Mark as read (⇧⌘U)"
-            } else {
-                "Mark as unread (⇧⌘U)"
-            },
-            tbtn("ov-read", Tbtn::Default, TbtnSize::TITLEBAR, None, cx)
-                .debug_selector(move || {
-                    format!("ov-read:{}", if unread { "unread" } else { "read" })
-                })
-                .child(button_label(
-                    if unread { "Mark read" } else { "Mark unread" },
-                    11.5,
-                    500.,
-                ))
-                .on_click(cx.guarded_listener(|v, _, _, cx| v.toggle_read(cx))),
-        ));
+        let unread = self.is_unread(&brief.workspace_id, cx);
+        let mut actions = div()
+            .flex()
+            .flex_1()
+            .flex_row_reverse()
+            .flex_wrap()
+            .min_w_0()
+            .items_center()
+            .gap(px(6.));
+        actions = actions.child(
+            tbtn("ov-open", Tbtn::Default, TbtnSize::TITLEBAR, None, cx)
+                .max_w_full()
+                .debug_selector(|| "ov-open".into())
+                .child(button_label("Open workspace", 11.5, 500.).truncate())
+                .on_click(cx.guarded_listener(|v, _, _, cx| v.open_selected(cx))),
+        );
         if let Some(pr) = self.brief_pr(brief, cx) {
             let target = format!("pr:{}", pr.id);
             let label = if pr.draft {
@@ -460,46 +490,38 @@ impl BriefingView {
                 "ov-pr-tip",
                 format!("{} · {}", pr.title, pr.state),
                 tbtn("ov-pr", Tbtn::Default, TbtnSize::TITLEBAR, None, cx)
+                    .max_w_full()
                     .debug_selector(|| "ov-pr".into())
                     .child(icon(pr_icon_name(Some(&pr))).size(px(13.)))
-                    .child(button_label(label, 11.5, 500.))
+                    .child(button_label(label, 11.5, 500.).truncate())
                     .on_click(cx.guarded_listener(move |v, _, _, cx| route(v, &target, cx))),
             ));
         }
-        actions = actions.child(
-            tbtn("ov-open", Tbtn::Default, TbtnSize::TITLEBAR, None, cx)
-                .debug_selector(|| "ov-open".into())
-                .child(button_label("Open workspace", 11.5, 500.))
-                .on_click(cx.guarded_listener(|v, _, _, cx| v.open_selected(cx))),
-        );
-        if !running {
-            let armed = self.archive_armed.as_deref() == Some(wid.as_str());
-            let id = wid.clone();
+        if self.can_toggle_read(&brief.workspace_id, cx) {
             actions = actions.child(recur_ui::tooltip::titled(
-                "ov-remove-tip",
-                "Archive this workspace and clear it from the Inbox",
-                tbtn(
-                    "ov-remove",
-                    if armed { Tbtn::Armed } else { Tbtn::Danger },
-                    TbtnSize::TITLEBAR,
-                    None,
-                    cx,
-                )
-                .debug_selector(|| "ov-remove".into())
-                .child(button_label(
-                    if armed { "Click to confirm" } else { "Remove" },
-                    11.5,
-                    500.,
-                ))
-                .on_click(cx.guarded_listener(move |v, _, _, cx| v.archive(&id, cx))),
+                "ov-read-tip",
+                if unread {
+                    "Mark as read (⇧⌘U)"
+                } else {
+                    "Mark as unread (⇧⌘U)"
+                },
+                tbtn("ov-read", Tbtn::Default, TbtnSize::TITLEBAR, None, cx)
+                    .max_w_full()
+                    .debug_selector(move || {
+                        format!("ov-read:{}", if unread { "unread" } else { "read" })
+                    })
+                    .child(
+                        button_label(if unread { "Mark read" } else { "Mark unread" }, 11.5, 500.)
+                            .truncate(),
+                    )
+                    .on_click(cx.guarded_listener(|v, _, _, cx| v.toggle_read(cx))),
             ));
         }
-        let lead = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap(px(8.))
+        let toolbar = crate::style::filters_bar(cx)
+            .h_auto()
+            .px(px(14.))
+            .py(px(4.))
+            .gap(px(12.))
             .when(narrow, |d| {
                 d.child(
                     div()
@@ -516,11 +538,6 @@ impl BriefingView {
                         .on_click(cx.guarded_listener(|v, _, _, cx| v.clear_selection(cx))),
                 )
             })
-            .child(state_pill(pill_color, pill_label, running, &t));
-        let toolbar = crate::style::filters_bar(cx)
-            .px(px(14.))
-            .gap(px(12.))
-            .child(lead)
             .child(actions);
 
         let title = div()
@@ -558,7 +575,36 @@ impl BriefingView {
                         d.child(text(a).mono().size(10.5).color(t.faint).nowrap())
                     }),
             )
-            .child(crumb);
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(px(10.))
+                    .gap_y(px(6.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .debug_selector(move || format!("ov-state:{pill_label}"))
+                            .child(state_pill(pill_color, pill_label, running, &t)),
+                    )
+                    .child(crumb),
+            )
+            .when(!brief.now.is_empty(), |d| {
+                d.child(
+                    div()
+                        .debug_selector({
+                            let now = brief.now.clone();
+                            move || format!("ov-now:{now}")
+                        })
+                        .child(
+                            text(brief.now.clone())
+                                .size(12.5)
+                                .leading(1.45)
+                                .color(t.muted),
+                        ),
+                )
+            });
         div()
             .flex()
             .flex_none()
@@ -577,37 +623,39 @@ impl BriefingView {
         let t = Theme::of(cx).tokens;
         let ctx = &o.context;
         let wid = brief.workspace_id.clone();
+        let family = self.family(&wid, cx);
         let mut out = Vec::new();
 
-        let questions: Vec<_> = self
-            .vcx
-            .state
-            .read(cx)
+        let s = self.vcx.state.read(cx);
+        let from = |ws: &str| {
+            (ws != wid).then(|| {
+                s.workspace(ws)
+                    .map_or_else(|| ws.to_owned(), recur_engine::briefing::workspace_title)
+            })
+        };
+        let questions: Vec<_> = s
             .user_questions
             .iter()
-            .filter(|q| q.workspace_id == wid)
-            .cloned()
+            .filter(|q| family.contains(&q.workspace_id))
+            .map(|q| (q.clone(), from(&q.workspace_id)))
             .collect();
-        let perms: Vec<_> = self
-            .vcx
-            .state
-            .read(cx)
+        let perms: Vec<_> = s
             .permission_requests
             .iter()
-            .filter(|r| r.workspace_id == wid)
-            .cloned()
+            .filter(|r| family.contains(&r.workspace_id))
+            .map(|r| (r.clone(), from(&r.workspace_id)))
             .collect();
         let plan_waiting = brief
             .reasons
             .as_ref()
             .is_some_and(|r| r.iter().any(|x| x == "plan_approval"));
 
-        // What arrived since the last look, as the Inbox lists notifications (a question's
-        // notification repeats its card below).
+        // What arrived since the last look, as the Inbox lists notifications. A question's
+        // notification repeats its card below, and is stale once the question is answered.
         let notes: Vec<InboxItem> = self
             .seen_notes
             .iter()
-            .filter(|n| questions.is_empty() || n.kind != "question")
+            .filter(|n| !n.target.starts_with("question:"))
             .cloned()
             .collect();
         if !notes.is_empty() {
@@ -618,7 +666,8 @@ impl BriefingView {
             out.push(c.into_any_element());
         }
 
-        for r in perms {
+        for (r, asker) in perms {
+            let sel = format!("ov-perm:{}", r.id);
             let state = self.vcx.state.clone();
             let entity = self
                 .permission_cards
@@ -628,9 +677,10 @@ impl BriefingView {
             if entity.read(cx).request != r {
                 entity.update(cx, |c, cx| c.set_request(r, cx));
             }
-            out.push(entity.into_any_element());
+            out.push(asked_by(sel, asker, entity, &t));
         }
-        for q in questions {
+        for (q, asker) in questions {
+            let sel = format!("ov-question:{}", q.id);
             let state = self.vcx.state.clone();
             let entity = self
                 .question_cards
@@ -645,7 +695,7 @@ impl BriefingView {
                     cx.new(|cx| QuestionCard::new(like, None, false, state, window, cx))
                 })
                 .clone();
-            out.push(entity.into_any_element());
+            out.push(asked_by(sel, asker, entity, &t));
         }
         for (i, a) in ctx
             .open_asks
@@ -653,7 +703,10 @@ impl BriefingView {
             .filter(|a| a.kind == "escalation")
             .enumerate()
         {
-            let target = format!("workspace:{wid}");
+            let target = match a.workspace_id.as_str() {
+                "" => format!("workspace:{wid}"),
+                child => format!("workspace:{child}"),
+            };
             out.push(
                 list_card(&t)
                     .child(
@@ -679,6 +732,7 @@ impl BriefingView {
                                     NOTE_LH,
                                     cx,
                                 )
+                                .debug_selector(move || format!("ov-escalation-{i}"))
                                 .on_click(
                                     cx.guarded_listener(move |v, _, _, cx| route(v, &target, cx)),
                                 ),
@@ -795,6 +849,7 @@ impl BriefingView {
         let target = n.target.clone();
         card_row(i == 0, &t)
             .id(SharedString::from(format!("ov-note-{i}")))
+            .debug_selector(|| format!("ov-note:{}", n.id))
             .gap(px(12.))
             .py(px(8.))
             .cursor_pointer()
@@ -1254,7 +1309,11 @@ impl BriefingView {
                             move |v, _, _, cx| {
                                 let id = id.clone();
                                 v.act(Some("Plan approved"), cx, async move |s| {
-                                    s.workspaces.approve_plan(&id).await.map(|_| ())
+                                    let status = s.workspaces.approve_plan(&id).await?;
+                                    if status.starts_with("Refused") {
+                                        return Err(recur_services::Error::new(status));
+                                    }
+                                    Ok(())
                                 });
                             },
                         )),
@@ -1489,8 +1548,7 @@ impl BriefingView {
     }
 
     /// What finishing looks like for an idle workspace, in the PR's own terms: merge or
-    /// ready it, or open one for unshipped changes. A settled PR shows here too; Remove in
-    /// the header archives.
+    /// ready it, or open one for unshipped changes. A settled PR shows here too.
     fn ship_card(&mut self, brief: &WorkspaceBrief, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = Theme::of(cx).tokens;
         let pr = self.brief_pr(brief, cx);

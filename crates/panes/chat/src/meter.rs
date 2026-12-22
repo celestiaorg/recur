@@ -270,7 +270,8 @@ impl ContextMeter {
                         ),
                 )
                 .child(rows);
-            root = root.child(
+            // Deferred: above the composer's border and the send button, which paint later.
+            root = root.child(gpui_kit::deferred(
                 div()
                     .absolute()
                     .right_0()
@@ -281,7 +282,7 @@ impl ContextMeter {
                         &[css_box_shadow(0., 12., 32., 0., rgba(0, 0, 0, 0.45))],
                         9.,
                     )),
-            );
+            ));
         }
         root
     }

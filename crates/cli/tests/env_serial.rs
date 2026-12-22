@@ -105,7 +105,9 @@ fn send_or_launch_uses_socket() {
     let _server = Server::start(
         sock(),
         std::sync::Arc::new(move |req: Request| {
-            let _ = tx.lock().unwrap().send(req.clone());
+            if req.host.is_none() {
+                let _ = tx.lock().unwrap().send(req.clone());
+            }
             Response {
                 ok: true,
                 path: req.path,
@@ -136,7 +138,9 @@ fn send_or_launch_retries_shutdown() {
             if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 < 3 {
                 return Response::shutting_down();
             }
-            let _ = tx.lock().unwrap().send(req.clone());
+            if req.host.is_none() {
+                let _ = tx.lock().unwrap().send(req.clone());
+            }
             Response {
                 ok: true,
                 path: req.path,
@@ -175,7 +179,9 @@ fn root_open_arg() {
     let _server = Server::start(
         sock(),
         std::sync::Arc::new(move |req: Request| {
-            let _ = tx.lock().unwrap().send(req.path);
+            if req.host.is_none() {
+                let _ = tx.lock().unwrap().send(req.path);
+            }
             Response {
                 ok: true,
                 ..Default::default()
@@ -399,4 +405,184 @@ fn config_with_app_running_goes_through_app() {
         !d.path().join("recur.db").exists(),
         "the CLI opened the store"
     );
+}
+
+#[test]
+fn host_commands_ask_the_running_host() {
+    use openipc::HostRequest;
+    let _l = lock();
+    let (_d, _g) = short_data_dir();
+    let run = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = execute(
+            &args,
+            &mut Io {
+                out: &mut out,
+                err: &mut err,
+            },
+        );
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    };
+    let (code, _, err) = run(&["host", "status"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("no host is running"), "{err}");
+
+    let _server = Server::start(
+        sock(),
+        std::sync::Arc::new(|req: Request| {
+            let host = match req.host.expect("a host request") {
+                HostRequest::Status => serde_json::json!({
+                    "name": "mini", "machine": "m1", "app": "1.2.3",
+                    "listen": "127.0.0.1:7391", "devices": 1, "connections": 0,
+                }),
+                HostRequest::Pair { kind } => serde_json::json!({
+                    "code": format!("{kind}-CODE"), "name": "mini", "listen": "100.64.0.1:7391",
+                }),
+                HostRequest::Devices => serde_json::json!([
+                    { "id": "d1", "name": "Laptop", "kind": "desktop", "lastSeen": 0 }
+                ]),
+                HostRequest::Revoke { device } if device == "d1" => {
+                    serde_json::json!({ "revoked": "d1" })
+                }
+                HostRequest::Revoke { .. } => return Response::failure("no device"),
+                HostRequest::Join { target, code } => {
+                    serde_json::json!({ "name": format!("{target} with {code}") })
+                }
+                HostRequest::Leave => true.into(),
+                HostRequest::PlanHost { ssh } => serde_json::json!({
+                    "system": "Debian", "changes": [format!("Install on {ssh}")],
+                    "notes": ["It ends with the machine."],
+                    "blocked": if ssh == "bare" { "git missing. Run there: apt" } else { "" },
+                }),
+                HostRequest::AddHost { changes, .. } => {
+                    assert_eq!(changes, ["Install on me@box"]);
+                    true.into()
+                }
+                HostRequest::HostJob { ssh } => serde_json::json!({
+                    "id": ssh, "step": "Copying", "done": true, "error": "",
+                }),
+                HostRequest::CancelHost { .. } => true.into(),
+                HostRequest::Stop { if_idle } => {
+                    return Response::failure(format!("if idle: {if_idle}"));
+                }
+            };
+            Response {
+                ok: true,
+                host: Some(host),
+                ..Default::default()
+            }
+        }),
+    );
+    let (code, out, _) = run(&["host", "status"]);
+    assert!(
+        code == 0 && out.contains("listening    127.0.0.1:7391"),
+        "{out}"
+    );
+    let (code, out, _) = run(&["host", "join", "ws://mini", "ABCD-EFGH"]);
+    assert!(
+        code == 0 && out.contains("ws://mini with ABCD-EFGH manages this machine"),
+        "{out}"
+    );
+    assert_eq!(run(&["host", "leave"]).0, 0);
+    let (code, out, _) = run(&["host", "add", "me@box", "--yes"]);
+    let want = "On me@box (Debian):\n  - Install on me@box\nNote: It ends with the machine.\nCopying\nDone";
+    assert!(code == 0 && out.starts_with(want), "{out}");
+    let (code, out, err) = run(&["host", "add", "bare", "--yes"]);
+    assert!(code == 1 && out.contains("Install on bare") && err.contains("git missing"));
+    let (code, _, err) = run(&["host", "add", "me@box"]);
+    assert!(code == 1 && err.contains("--yes"), "{err}");
+    let (_, out, _) = run(&["host", "pair", "--kind", "phone"]);
+    assert!(out.contains("phone-CODE"), "{out}");
+    assert!(
+        out.contains("http://100.64.0.1:7391/#pair=phone-CODE"),
+        "{out}"
+    );
+    let (_, out, _) = run(&["host", "status", "--json"]);
+    let status: serde_json::Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(status["listen"], "127.0.0.1:7391");
+    let (_, out, _) = run(&["host", "pair", "--json"]);
+    let pair: serde_json::Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(pair["code"], "desktop-CODE");
+    let (code, _, err) = run(&["host", "stop", "--if-idle"]);
+    assert!(code == 1 && err.contains("if idle: true"), "{err}");
+    let (_, out, _) = run(&["host", "devices"]);
+    assert!(out.contains("d1  desktop  Laptop"), "{out}");
+    assert_eq!(run(&["host", "revoke", "d1"]).0, 0);
+    let (code, _, err) = run(&["host", "revoke", "d2"]);
+    assert!(code == 1 && err.contains("no device"), "{err}");
+}
+
+#[test]
+fn host_install_prints_the_service_file() {
+    let _l = lock();
+    let (_d, _g) = short_data_dir();
+    let _bin = set_env("RECUR_HOST_BIN", "/opt/recur/recur-host");
+    let mut out = Vec::new();
+    let args = ["host", "install", "--print", "--listen", "100.64.0.1:7391"];
+    let code = execute(
+        &args.map(str::to_owned),
+        &mut Io {
+            out: &mut out,
+            err: &mut Vec::new(),
+        },
+    );
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(code, 0);
+    let data_dir = std::env::var("RECUR_DATA_DIR").unwrap();
+    for want in ["/opt/recur/recur-host", "100.64.0.1:7391", &data_dir] {
+        assert!(out.contains(want), "{out}");
+    }
+}
+
+#[test]
+fn a_headless_host_opens_the_path_where_there_is_no_app() {
+    let _l = lock();
+    let (_d, _g) = short_data_dir();
+    let _a = set_env("RECUR_APP", "/definitely/missing/recur");
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let tx = Mutex::new(tx);
+    let _server = Server::start(
+        sock(),
+        std::sync::Arc::new(move |req: Request| {
+            let host = req.host.map(|_| serde_json::json!({ "headless": true }));
+            if host.is_none() {
+                let _ = tx.lock().unwrap().send(req.path);
+            }
+            Response {
+                ok: true,
+                host,
+                ..Default::default()
+            }
+        }),
+    );
+    recur_cli::open::send_or_launch("/tmp").unwrap();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "/tmp");
+
+    let opened = tempfile::tempdir().unwrap();
+    let app = opened.path().join("app");
+    let said = opened.path().join("said");
+    recur_exec::write_executable(
+        &app,
+        format!("#!/bin/sh\necho \"$@\" > {}\n", said.display()).as_bytes(),
+        0o755,
+    )
+    .unwrap();
+    let _a = set_env("RECUR_APP", &app.to_string_lossy());
+    recur_cli::open::send_or_launch("/tmp").unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while !said.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let said = std::fs::read_to_string(said).unwrap();
+    assert_eq!(
+        said.trim(),
+        "--open /tmp",
+        "the app offers to stop the host"
+    );
+    assert!(rx.try_recv().is_err(), "the host opened nothing");
 }

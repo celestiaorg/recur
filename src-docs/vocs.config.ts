@@ -52,6 +52,11 @@ export default defineConfig({
         { text: "Issues", link: "/concepts/issues" },
         { text: "Inbox", link: "/concepts/inbox" },
         { text: "Schedules", link: "/concepts/schedules" },
+        { text: "Insights", link: "/concepts/insights" },
+        { text: "Background work", link: "/concepts/background" },
+        { text: "Other machines", link: "/concepts/machines" },
+        { text: "Sandboxes", link: "/concepts/sandboxes" },
+        { text: "Recur on your phone", link: "/concepts/phone" },
       ],
     },
     {

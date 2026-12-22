@@ -67,7 +67,7 @@ impl WorkingEditors for CardHost {
 
 /// A file the card can edit: inlined UTF-8 text in a writable worktree.
 // simplify: text past the 256 KiB inline read stays a read-only card (a content-height editor
-// paints every line); stream it as the code editor does to lift that.
+// measures every line); stream it as the code editor does to lift that.
 fn card_editable(f: &FileContent) -> bool {
     f.writable && f.mime.is_empty() && (f.size == 0 || !f.content.is_empty())
 }
@@ -219,7 +219,7 @@ impl Observatory {
     }
 
     /// The path the main pane's buffer (`draft`) belongs to.
-    fn main_buffer_path(&self) -> &str {
+    pub(crate) fn main_buffer_path(&self) -> &str {
         if self.editor_path.is_empty() {
             &self.selected_path
         } else {
@@ -365,6 +365,10 @@ impl Observatory {
 
     /// ⌘S in a card: its text through the save transforms to disk.
     pub(crate) fn save_card(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = self.props.workspace_id.clone();
+        if self.state.update(cx, |s, cx| s.refuse_offline(&ws, cx)) {
+            return;
+        }
         let Some(ed) = self.card_editor_for(path).cloned() else {
             return;
         };

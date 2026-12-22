@@ -1,3 +1,4 @@
+use super::{check_fresh, note_seen};
 use crate::json::{Shape, Ty, field, strict_unmarshal};
 use crate::path::{read_file, resolve_path, write_file};
 use crate::tool::{Call, Tool, ToolError};
@@ -43,6 +44,7 @@ impl Tool for EditTool {
         };
         let replace_all = a.bool("replace_all");
         let abs = resolve_path(&c.worktree, file_path)?;
+        check_fresh(&c.session_id, &abs)?;
         // Byte-wise, so non-UTF-8 files keep their bytes.
         let content = read_file(&abs)?;
         let hits = find_all(&content, old);
@@ -66,6 +68,7 @@ impl Tool for EditTool {
         }
         next.extend_from_slice(&content[at..]);
         write_file(&abs, &next)?;
+        note_seen(&c.session_id, &abs);
         Ok(format!(
             "updated {file_path} ({} replacement(s))",
             hits.len()

@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 use tokio_util::sync::CancellationToken;
 
-use crate::openipc::{self, Handler, Instance, IpcError, Request, Response, SettingsRequest};
+use crate::openipc::{
+    self, Handler, HostRequest, Instance, IpcError, Request, Response, SettingsRequest,
+};
 
 /// Pulls `--open PATH` / `--open=PATH` out of argv. Returns the paths and the
 /// remaining args. A trailing `--open` without a value is dropped.
@@ -89,6 +91,8 @@ pub enum Claimed {
     Owner(Instance),
     /// A running instance took the launch; exit.
     HandedOff,
+    /// `recur-host` owns the data dir, and has no window to show.
+    Headless,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -109,6 +113,9 @@ pub fn claim_or_handoff(data_dir: &Path, paths: &[String]) -> Result<Claimed, Cl
             Ok(inst) => return Ok(Claimed::Owner(inst)),
             Err(IpcError::Held) => {}
             Err(err) => return Err(err.into()),
+        }
+        if openipc::headless_owner(&openipc::sock_path(data_dir)) {
+            return Ok(Claimed::Headless);
         }
         if handoff_to_running_instance(data_dir, paths) {
             return Ok(Claimed::HandedOff);
@@ -375,14 +382,30 @@ pub type SettingsMap = serde_json::Map<String, serde_json::Value>;
 /// Installs the real IPC handler once services exist. `open_path` is
 /// `WorkspacesService::open_path`; its result is noted on the hub (replayed
 /// to the UI) and converted into the wire response. `settings` answers
-/// `recur config`.
-pub fn attach_open_ipc<T, F, S>(gate: &IpcGate, hub: Arc<OpenHub<T>>, open_path: F, settings: S)
-where
+/// `recur config`, `host` answers `recur host`.
+pub fn attach_open_ipc<T, F, S, H>(
+    gate: &IpcGate,
+    hub: Arc<OpenHub<T>>,
+    open_path: F,
+    settings: S,
+    host: H,
+) where
     T: Clone + Send + Into<Response> + 'static,
     F: Fn(&str) -> Result<T, String> + Send + Sync + 'static,
     S: Fn(SettingsRequest) -> Result<SettingsMap, String> + Send + Sync + 'static,
+    H: Fn(HostRequest) -> Result<serde_json::Value, String> + Send + Sync + 'static,
 {
     gate.set(Arc::new(move |req: Request| {
+        if let Some(hreq) = req.host {
+            return match host(hreq) {
+                Ok(v) => Response {
+                    ok: true,
+                    host: Some(v),
+                    ..Response::default()
+                },
+                Err(err) => Response::failure(err),
+            };
+        }
         if let Some(sreq) = req.settings {
             return match settings(sreq) {
                 Ok(map) => Response {
@@ -882,6 +905,10 @@ mod tests {
         panic!("settings called for an open request")
     }
 
+    fn no_host(_: HostRequest) -> Result<serde_json::Value, String> {
+        panic!("host called for an open request")
+    }
+
     #[test]
     fn attach_empty_path_after_drop_ui() {
         let g = IpcGate::new();
@@ -893,6 +920,7 @@ mod tests {
                 panic!("open_path called for a focus-only request")
             },
             no_settings,
+            no_host,
         );
         h.set_hooks(
             None::<fn(Opened)>,
@@ -901,6 +929,32 @@ mod tests {
         h.mark_app_live();
         h.drop_ui();
         assert_eq!(g.handle(Request::default()), Response::shutting_down());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_launch_beside_the_headless_host_is_not_handed_off() {
+        let dir = short_dir();
+        let mut inst = Instance::claim(dir.path()).expect("claim");
+        let (g, h) = (IpcGate::new(), OpenHub::<Opened>::new());
+        let rt = tokio::runtime::Handle::current();
+        let ipc = start_open_ipc(&rt, &mut inst, Arc::clone(&g), Arc::clone(&h));
+        attach_open_ipc(
+            &g,
+            h,
+            |_: &str| -> Result<Opened, String> { panic!("opened in a process with no window") },
+            no_settings,
+            |r| match r {
+                HostRequest::Status => Ok(serde_json::json!({ "headless": true })),
+                _ => Err("no".into()),
+            },
+        );
+        let path = dir.path().to_path_buf();
+        let got =
+            tokio::task::spawn_blocking(move || claim_or_handoff(&path, &["/tmp/x".to_string()]));
+        assert!(matches!(got.await.expect("join"), Ok(Claimed::Headless)));
+        tokio::task::spawn_blocking(move || ipc.stop())
+            .await
+            .expect("join");
     }
 
     #[test]
@@ -925,7 +979,19 @@ mod tests {
                 m.insert(r.key, r.value.unwrap_or_default());
                 Ok(m)
             },
+            |r: HostRequest| match r {
+                HostRequest::Status => Ok(serde_json::json!({ "listen": null })),
+                _ => Err("no".to_string()),
+            },
         );
+        let host = |r: HostRequest| {
+            g.handle(Request {
+                host: Some(r),
+                ..Request::default()
+            })
+        };
+        assert!(host(HostRequest::Status).host.unwrap()["listen"].is_null());
+        assert_eq!(host(HostRequest::Devices), Response::failure("no"));
         let settings = |key: &str| {
             g.handle(Request {
                 settings: Some(SettingsRequest {
@@ -1104,6 +1170,7 @@ mod tests {
             Arc::clone(&hub),
             |p: &str| Ok(p.to_string()),
             no_settings,
+            no_host,
         );
         let res = rx
             .recv_timeout(Duration::from_secs(2))

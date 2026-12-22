@@ -170,6 +170,23 @@ impl WorkspaceView {
                     self.touch(cx);
                 }
             }
+            AppEvent::MachinesChanged(m) => {
+                let missed = m.missed
+                    && self.services.machines.place(&self.ws_id).as_ref() == Some(&m.machine);
+                let moved = m.workspace_id == self.ws_id;
+                if missed || moved {
+                    self.refetch_tabs(cx);
+                    let (id, code) = (self.ws_id.clone(), self.active_code());
+                    self.resync_chat(&id, &code, cx);
+                }
+                // What was held back by a machine that was away, or by a move.
+                if missed || moved || m.moves {
+                    let keys: Vec<String> = self.pending_by_key.keys().cloned().collect();
+                    for key in keys {
+                        self.try_flush_pending(&key, cx);
+                    }
+                }
+            }
             AppEvent::AttentionUpdated(a) => self.on_attention_tab(
                 &a.workspace_id,
                 &a.code,
@@ -220,6 +237,10 @@ impl WorkspaceView {
             AppEvent::FindingsUpdated(w) if w.workspace_id == self.ws_id => {
                 self.load_findings(cx);
             }
+            AppEvent::Term(
+                recur_term::Event::Open { workspace_id, .. }
+                | recur_term::Event::Exit { workspace_id, .. },
+            ) if *workspace_id == self.ws_id => self.load_bg_procs(cx),
             AppEvent::WorkspaceUpdated(u) if u.chats_changed && !u.workspace_id.is_empty() => {
                 let from = u.from_workspace_id.clone().filter(|f| !f.is_empty());
                 let remap: Option<CodeRemap> = from
@@ -743,6 +764,27 @@ impl WorkspaceView {
         .detach();
     }
 
+    pub(crate) fn load_bg_procs(&mut self, cx: &mut Context<Self>) {
+        self.bg_procs_gen += 1;
+        let gen_ = self.bg_procs_gen;
+        let (svc, id) = (self.services.clone(), self.ws_id.clone());
+        cx.spawn(async move |this, cx| {
+            let list = svc.terminal.list_terminals(&id).await.unwrap_or_default();
+            let procs: Vec<(String, String, String)> = list
+                .into_iter()
+                .filter(|t| t.background && !t.exited && !t.started_by.is_empty())
+                .map(|t| (t.started_by, t.id, t.title))
+                .collect();
+            let _ = this.update(cx, |v, cx| {
+                if v.bg_procs_gen == gen_ && v.bg_procs != procs {
+                    v.bg_procs = procs;
+                    v.touch(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     // ---- the shell ----
 
     pub(crate) fn on_shell_event(
@@ -838,6 +880,11 @@ impl WorkspaceView {
                 start_col,
                 end_col,
             } => self.open_agent_file(path, *line, *end_line, *start_col, *end_col, cx),
+            ChatEvent::OpenTerminal(id) => {
+                let id = id.clone();
+                self.observatory
+                    .update(cx, |o, cx| o.focus_terminal(id, window, cx));
+            }
             ChatEvent::OpenArtifact(a) => {
                 let a = a.clone();
                 self.observatory
@@ -959,6 +1006,15 @@ impl WorkspaceView {
                 let draft = draft.clone();
                 self.chat
                     .update(cx, |c, cx| c.insert_capture(draft, window, cx));
+            }
+            ObservatoryEvent::AddTerminalMention {
+                id,
+                title,
+                selection,
+            } => {
+                self.chat.update(cx, |c, cx| {
+                    c.insert_terminal_mention(id, title, selection, window, cx)
+                });
             }
             ObservatoryEvent::FocusAgentComposer => {
                 self.chat.update(cx, |c, cx| c.focus_composer(window, cx));

@@ -31,6 +31,7 @@ pub enum ChipKind {
     Artifact,
     Ref,
     Attachment,
+    Quote,
     Prompt,
 }
 
@@ -43,6 +44,7 @@ pub fn chip_kind(s: &Segment) -> Option<ChipKind> {
         Segment::Artifact { .. } => ChipKind::Artifact,
         Segment::Ref { .. } => ChipKind::Ref,
         Segment::Attachment(_) => ChipKind::Attachment,
+        Segment::Quote(_) => ChipKind::Quote,
         Segment::Prompt { .. } => ChipKind::Prompt,
     })
 }

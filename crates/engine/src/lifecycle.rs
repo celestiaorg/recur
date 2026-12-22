@@ -103,7 +103,7 @@ impl Engine {
         if let Some(t) = ticker {
             let _ = t.await;
         }
-        self.watch_workspace("");
+        self.unwatch_all();
         for alloc in self.creating.lock().values() {
             alloc.cancel.cancel();
         }
@@ -145,8 +145,39 @@ impl Engine {
     /// an escalation answered before its walk took it rests paused. Then
     /// interrupted chats are healed and queued. Call once at startup.
     pub fn recover(&self) {
-        let now = rfc3339(chrono::Local::now());
         for l in self.store.workspaces() {
+            self.recover_loop(l);
+        }
+        // Permission requests died with the last process.
+        self.recover_questions();
+        let waits: Vec<String> = self.pending_ask_users().into_iter().map(|q| q.id).collect();
+        for it in self.store.inbox().unwrap_or_default() {
+            let asks = it.id.strip_prefix("ib-ask-");
+            if it.id.starts_with("perm-") || asks.is_some_and(|id| waits.iter().all(|w| w != id)) {
+                self.store.remove_inbox_item(&it.id);
+            }
+        }
+        self.recover_interrupted_chats();
+        self.publish_inbox_updated();
+    }
+
+    /// [`Engine::recover`] for a workspace that just came in: nothing of it ran here yet.
+    pub(crate) fn recover_workspace(&self, id: &str) {
+        if let Some(l) = self.store.workspace(id) {
+            self.recover_loop(l);
+        }
+        if let Some(ws) = self.store.workspace(id) {
+            let queued = self.recover_chats_of(&ws);
+            self.interrupted_chats.lock().extend(queued);
+        }
+    }
+
+    fn recover_loop(&self, l: recur_domain::Workspace) {
+        if l.released.is_some() {
+            return;
+        }
+        let now = rfc3339(chrono::Local::now());
+        {
             if interrupted(&l.state)
                 || (l.scheduled_prompt_pending && l.state == WorkspaceState::Queued)
             {
@@ -173,7 +204,7 @@ impl Engine {
                     lp.status_label = status_label(&WorkspaceState::Paused);
                     lp.last = "interrupted".into();
                 }) else {
-                    continue;
+                    return;
                 };
                 self.publish_loop_updated(
                     &updated.id,
@@ -181,7 +212,7 @@ impl Engine {
                     &updated.phase,
                     updated.iteration,
                 );
-                continue;
+                return;
             }
             if l.state != WorkspaceState::Escalated {
                 // Terminal runs left in Needs you: clear the stale badge.
@@ -204,16 +235,16 @@ impl Engine {
                         updated.iteration,
                     );
                 }
-                continue;
+                return;
             }
             if self.loop_key_running(&l.id) {
-                continue;
+                return;
             }
             // Still waiting on the human: leave it.
             if let Some(esc) = self.store.escalation(&l.id)
                 && esc.status != "answered"
             {
-                continue;
+                return;
             }
             let Some(updated) = self.store.update_workspace(&l.id, |lp| {
                 lp.state = WorkspaceState::Paused;
@@ -222,7 +253,7 @@ impl Engine {
                 lp.status_label = status_label(&WorkspaceState::Paused);
                 lp.last = "answered".into();
             }) else {
-                continue;
+                return;
             };
             self.store
                 .remove_inbox_by_target(&format!("workspace:{}", l.id));
@@ -237,8 +268,6 @@ impl Engine {
                 updated.iteration,
             );
         }
-        self.recover_interrupted_chats();
-        self.publish_inbox_updated();
     }
 }
 

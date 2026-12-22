@@ -1,5 +1,6 @@
 //! Pane behaviour against a recording backend: attach, replay, acks, resize and find.
 
+use futures::future::{FutureExt as _, ready};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,8 +11,8 @@ use gpui::{
 use parking_lot::Mutex;
 use recur_term::screen::{Rgba, Theme};
 use recur_terminal_view::{
-    ACK_THRESHOLD, FindOptions, TerminalBackend, TerminalEvent, TerminalFont, TerminalOptions,
-    TerminalThemeInfo, TerminalView, ThemeContext,
+    ACK_THRESHOLD, BackendCall, FindOptions, TerminalBackend, TerminalEvent, TerminalFont,
+    TerminalOptions, TerminalThemeInfo, TerminalView, ThemeContext,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,31 +55,36 @@ impl Recorder {
 }
 
 impl TerminalBackend for Recorder {
-    fn attach(&self, _id: &str) -> Result<Vec<u8>, String> {
+    fn attach(&self, _id: &str) -> BackendCall<Result<Vec<u8>, String>> {
         self.calls.lock().push(Call::Attach);
-        Ok(self.replay.clone())
+        ready(Ok(self.replay.clone())).boxed()
     }
 
-    fn detach(&self, _id: &str) {
+    fn detach(&self, _id: &str) -> BackendCall {
         self.calls.lock().push(Call::Detach);
+        ready(()).boxed()
     }
 
-    fn ack(&self, _id: &str, n: usize) {
+    fn ack(&self, _id: &str, n: usize) -> BackendCall {
         self.calls.lock().push(Call::Ack(n));
+        ready(()).boxed()
     }
 
-    fn write(&self, _id: &str, data: &[u8]) {
+    fn write(&self, _id: &str, data: &[u8]) -> BackendCall {
         self.calls
             .lock()
             .push(Call::Write(String::from_utf8_lossy(data).into_owned()));
+        ready(()).boxed()
     }
 
-    fn resize(&self, _id: &str, cols: u16, rows: u16) {
+    fn resize(&self, _id: &str, cols: u16, rows: u16) -> BackendCall {
         self.calls.lock().push(Call::Resize(cols, rows));
+        ready(()).boxed()
     }
 
-    fn clear_replay(&self, _id: &str) {
+    fn clear_replay(&self, _id: &str) -> BackendCall {
         self.calls.lock().push(Call::ClearReplay);
+        ready(()).boxed()
     }
 }
 
@@ -148,6 +154,8 @@ impl Harness<'_> {
             recur_terminal_view::route_event(
                 &recur_term::Event::Data {
                     id: "sess-1".into(),
+                    viewer: 0,
+                    answer: true,
                     data: bytes,
                 },
                 cx,
@@ -241,10 +249,45 @@ fn output_before_the_replay_waits_for_it(cx: &mut TestAppContext) {
         )
     });
     // Data that lands before the attach resolves is queued behind the replay.
-    view.update(cx, |v, cx| v.push_output(b"new\r\n", cx));
+    view.update(cx, |v, cx| v.push_output(b"new\r\n", true, cx));
     cx.run_until_parked();
     let text = view.read_with(cx, |v, _| v.screen().viewport_text());
     assert_eq!(&text[..2], ["old", "new"]);
+}
+
+/// Another viewer's chunk is not this view's, and a view the session dropped starts over from a
+/// fresh replay.
+#[gpui::test]
+fn a_detached_view_reattaches_and_ignores_other_viewers(cx: &mut TestAppContext) {
+    let mut h = mount(cx, b"old\r\n");
+    h.settle();
+    h.output("live");
+    h.cx.update(|_, cx| {
+        recur_terminal_view::route_event(
+            &recur_term::Event::Data {
+                id: "sess-1".into(),
+                viewer: 7,
+                answer: true,
+                data: b"theirs".to_vec(),
+            },
+            cx,
+        )
+    });
+    h.settle();
+    assert_eq!(&h.viewport()[..2], ["old", "live"]);
+    h.rec.clear();
+    h.cx.update(|_, cx| {
+        recur_terminal_view::route_event(
+            &recur_term::Event::Detached {
+                id: "sess-1".into(),
+                viewer: 0,
+            },
+            cx,
+        )
+    });
+    h.settle();
+    assert!(h.rec.calls().contains(&Call::Attach));
+    assert_eq!(&h.viewport()[..2], ["old", ""]);
 }
 
 #[gpui::test]

@@ -158,7 +158,8 @@ fn argv_matches_go() {
         let req = row.spec.request();
         let got = args::build(&req, args::stream_input(&req, row.spec.inject));
         assert_eq!(got, row.args, "{:?}", row.spec);
-        let (spilled, path) = args::spill_append_prompt(got).unwrap();
+        let (spilled, path) =
+            args::spill_append_prompt(got, args::MAX_INLINE_APPEND_PROMPT).unwrap();
         assert_eq!(
             spilled.iter().any(|a| a == "--append-system-prompt-file"),
             row.spilled

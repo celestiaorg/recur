@@ -3,10 +3,11 @@
 
 use recur_domain::{
     MergeMethod, Pr, PrSource, Project, UPDATE_WORKSPACE_CONFLICT, UPDATE_WORKSPACE_NOOP,
-    UPDATE_WORKSPACE_UPDATED, Workspace, WorkspaceState,
+    UPDATE_WORKSPACE_UPDATED, UpdateBaseMethod, Workspace, WorkspaceState,
 };
 use recur_forge::model::pr_description;
 use std::path::Path;
+use std::time::Duration;
 
 use super::support::*;
 use crate::testing::{TempRepo, git, git_out, init_repo};
@@ -248,6 +249,241 @@ async fn update_with_base_conflict() {
     let res = eng.update_workspace_with_base(&ws.id, "").await.unwrap();
     assert_eq!(res.status, UPDATE_WORKSPACE_CONFLICT);
     assert!(eng.workspace_land_state(&ws.id).await.unmerged);
+}
+
+#[tokio::test]
+async fn update_before_review_undoes_a_conflict() {
+    let px = Px::new();
+    let repo = init_repo();
+    px.te
+        .store
+        .add_project(Project {
+            id: "acme".into(),
+            name: "acme".into(),
+            repo_path: repo.path.clone(),
+            base_branch: "main".into(),
+            update_base_before_review: true,
+            ..Project::default()
+        })
+        .unwrap();
+    let eng = px.eng();
+    let ws = eng.create_workspace("acme", "conflict", "").await.unwrap();
+    write(&ws, "README.md", "workspace edit\n");
+    commit(&ws, "solo: edit readme");
+    let head = git_out(&ws.worktree_path, &["rev-parse", "HEAD"]).unwrap();
+    std::fs::write(Path::new(&repo.path).join("README.md"), "main edit\n").unwrap();
+    git(&repo.path, &["add", "README.md"]);
+    git(&repo.path, &["commit", "-m", "advance main with conflict"]);
+    eng.update_base_before_review(&ws.id, "PA").await;
+    let land = eng.workspace_land_state(&ws.id).await;
+    assert!(!land.unmerged && !land.dirty, "{land:?}");
+    assert_eq!(
+        git_out(&ws.worktree_path, &["rev-parse", "HEAD"]).unwrap(),
+        head
+    );
+    let feed = px.te.store.feed(&ws.id).unwrap_or_default();
+    assert!(
+        feed.iter()
+            .any(|f| f.chat_code == "PA" && f.text.contains("update was undone")),
+        "{feed:?}"
+    );
+}
+
+/// Px with an opted-in project on a clone of a bare origin whose main has
+/// moved since the workspace `ws` committed.
+async fn behind_before_review(
+    method: UpdateBaseMethod,
+) -> (Px, Vec<tempfile::TempDir>, Project, Workspace) {
+    let px = Px::new();
+    let (mut keep, clone, bare) = repo_with_remote();
+    let proj = Project {
+        id: "acme".into(),
+        name: "acme".into(),
+        repo_path: clone,
+        base_branch: "main".into(),
+        update_base_before_review: true,
+        update_base_method: method,
+        ..Project::default()
+    };
+    px.te.store.add_project(proj.clone()).unwrap();
+    let ws = px.eng().create_workspace("acme", "work", "").await.unwrap();
+    write(&ws, "mine.txt", "mine\n");
+    commit(&ws, "solo: mine");
+    keep.push(push_from_other(
+        &bare,
+        "main",
+        "landed.txt",
+        "x\n",
+        "advance",
+    ));
+    (px, keep, proj, ws)
+}
+
+fn head(ws: &Workspace) -> String {
+    git_out(&ws.worktree_path, &["rev-parse", "HEAD"]).unwrap()
+}
+
+#[tokio::test]
+async fn update_before_review_keeps_a_rebase_off_an_open_forge_pr() {
+    let (px, _keep, proj, ws) = behind_before_review(UpdateBaseMethod::Rebase).await;
+    px.add_pr(forge_pr("gh-7", 7, &ws));
+    let before = head(&ws);
+    let (note, ready) = px
+        .eng()
+        .update_base_before_review_note(&ws, &proj, "PA", Duration::from_secs(60))
+        .await;
+    assert!(ready && note.contains("force-push"), "{note}");
+    assert_eq!(head(&ws), before);
+}
+
+#[tokio::test]
+async fn update_before_review_keeps_a_rebase_off_a_pushed_branch() {
+    let (px, _keep, proj, ws) = behind_before_review(UpdateBaseMethod::Rebase).await;
+    git(&ws.worktree_path, &["push", "origin", "HEAD"]);
+    let before = head(&ws);
+    let (note, ready) = px
+        .eng()
+        .update_base_before_review_note(&ws, &proj, "PA", Duration::from_secs(60))
+        .await;
+    assert!(ready && note.contains("already pushed"), "{note}");
+    assert_eq!(head(&ws), before);
+}
+
+#[tokio::test]
+async fn update_before_review_shows_a_hooks_own_error() {
+    let (px, _keep, proj, ws) = behind_before_review(UpdateBaseMethod::Merge).await;
+    let before = head(&ws);
+    let hooks = Path::new(&proj.repo_path).join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    recur_exec::write_executable(
+        hooks.join("commit-msg"),
+        "#!/bin/sh\necho 'needs a ticket' >&2\nexit 1\n",
+        0o755,
+    )
+    .unwrap();
+    let (note, ready) = px
+        .eng()
+        .update_base_before_review_note(&ws, &proj, "PA", Duration::from_secs(60))
+        .await;
+    assert!(
+        ready && note.contains("needs a ticket") && !note.contains("conflict"),
+        "{note}"
+    );
+    assert_eq!(head(&ws), before);
+    let land = px.eng().workspace_land_state(&ws.id).await;
+    assert!(!land.unmerged && !land.dirty, "{land:?}");
+}
+
+#[tokio::test]
+async fn update_before_review_says_what_a_sandbox_cannot_see() {
+    let px = Px::new();
+    let repo = init_repo();
+    let proj = Project {
+        id: "acme".into(),
+        name: "acme".into(),
+        repo_path: repo.path.clone(),
+        base_branch: "main".into(),
+        update_base_before_review: true,
+        ..Project::default()
+    };
+    px.te.store.add_project(proj.clone()).unwrap();
+    let ws = px.eng().create_workspace("acme", "box", "").await.unwrap();
+    px.eng().in_sandbox(std::sync::Arc::new(|| None));
+    let (note, ready) = px
+        .eng()
+        .update_base_before_review_note(&ws, &proj, "PA", Duration::from_secs(60))
+        .await;
+    assert!(ready && note.contains("click Update with base"), "{note}");
+}
+
+#[tokio::test]
+async fn update_before_review_says_when_the_fetch_failed() {
+    let (px, _keep, proj, ws) = behind_before_review(UpdateBaseMethod::Merge).await;
+    git(
+        &proj.repo_path,
+        &["remote", "set-url", "origin", "/nonexistent/gone.git"],
+    );
+    let (note, ready) = px
+        .eng()
+        .update_base_before_review_note(&ws, &proj, "PA", Duration::from_secs(60))
+        .await;
+    assert!(ready && note.contains("could not fetch"), "{note}");
+}
+
+#[tokio::test]
+async fn update_before_review_is_silent_on_a_current_dirty_branch() {
+    let px = Px::new();
+    let repo = init_repo();
+    let proj = Project {
+        id: "acme".into(),
+        name: "acme".into(),
+        repo_path: repo.path.clone(),
+        base_branch: "main".into(),
+        update_base_before_review: true,
+        ..Project::default()
+    };
+    px.te.store.add_project(proj.clone()).unwrap();
+    let ws = px.eng().create_workspace("acme", "wip", "").await.unwrap();
+    write(&ws, "wip.txt", "wip\n");
+    let got = px
+        .eng()
+        .update_base_before_review_note(&ws, &proj, "PA", Duration::from_secs(60))
+        .await;
+    assert_eq!(got, (String::new(), true));
+}
+
+#[tokio::test]
+async fn update_before_review_waits_for_a_planning_chat() {
+    let (px, _keep, proj, ws) = behind_before_review(UpdateBaseMethod::Merge).await;
+    px.eng().ensure_pair_agent(&ws.id, "PA2", "");
+    px.te
+        .store
+        .update_agent(&ws.id, "PA2", |a| a.status = "planning".into());
+    let before = head(&ws);
+    let (note, ready) = px
+        .eng()
+        .update_base_before_review_note(&ws, &proj, "PA", Duration::from_secs(60))
+        .await;
+    assert!(ready && note.contains("another chat"), "{note}");
+    assert_eq!(head(&ws), before);
+}
+
+#[tokio::test]
+async fn update_before_review_undoes_a_timed_out_update() {
+    for (method, hook) in [
+        (UpdateBaseMethod::Merge, "pre-merge-commit"),
+        (UpdateBaseMethod::Rebase, "post-checkout"),
+    ] {
+        let (px, _keep, proj, ws) = behind_before_review(method.clone()).await;
+        let before = head(&ws);
+        let hooks = Path::new(&proj.repo_path).join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        // Hangs once, so the undo's own checkout gets through.
+        recur_exec::write_executable(
+            hooks.join(hook),
+            "#!/bin/sh\nh=$(git rev-parse --git-common-dir)/hung\n[ -e \"$h\" ] && exit 0\ntouch \"$h\"\nexec sleep 30\n",
+            0o755,
+        )
+        .unwrap();
+        let (note, ready) = px
+            .eng()
+            .update_base_before_review_note(&ws, &proj, "PA", Duration::from_secs(3))
+            .await;
+        assert!(
+            Path::new(&proj.repo_path).join(".git/hung").exists(),
+            "{method:?}: the hook ran"
+        );
+        assert!(ready && note.contains("too long"), "{method:?}: {note}");
+        assert_eq!(head(&ws), before, "{method:?}");
+        assert_eq!(
+            git_out(&ws.worktree_path, &["branch", "--show-current"])
+                .unwrap()
+                .trim(),
+            ws.branch
+        );
+        let land = px.eng().workspace_land_state(&ws.id).await;
+        assert!(!land.unmerged && !land.dirty, "{method:?}: {land:?}");
+    }
 }
 
 /// A repo with a bare origin: (keep, clone, bare). The clone tracks a bare

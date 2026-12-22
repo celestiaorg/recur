@@ -49,6 +49,14 @@ pub trait BundleService: Send + Sync {
     /// ListPolicies returns discovered [[policy]] items (name order).
     async fn list_policies(&self) -> Result<Vec<PolicyInfo>>;
 
+    /// SavePolicy writes a policy into the user Policies bundle, overriding a shipped one with
+    /// its id. An empty id makes a new policy. Returns it as the catalog now lists it.
+    async fn save_policy(&self, p: &PolicyInfo) -> Result<PolicyInfo>;
+
+    /// DeletePolicy removes a user policy; another bundle's with its id shows again (Reset).
+    /// When there is none, whatever named it falls back to its workflow's policy.
+    async fn delete_policy(&self, id: &str) -> Result<()>;
+
     /// ListPromptActions discovers all [[prompt]] entries (alphabetical by slash).
     async fn list_prompt_actions(&self) -> Result<Vec<PromptActionInfo>>;
 
@@ -86,8 +94,9 @@ pub trait BundleService: Send + Sync {
     /// TypeScript prompts must use CompiledPromptModule + the macro runtime.
     async fn run_prompt_action(&self, id: &str, rc: &PromptContextDto) -> Result<PromptResultDto>;
 
-    /// RunPromptComplete runs a shebang [[prompt]] complete script.
-    /// TypeScript complete scripts must use CompiledCompleteModule + the macro runtime.
+    /// RunPromptComplete runs a [[prompt]] complete script. A TypeScript one runs on a
+    /// Worker of its own with no language server problems; the desktop runs those with
+    /// CompiledCompleteModule + the macro runtime, which has them.
     async fn run_prompt_complete(
         &self,
         id: &str,

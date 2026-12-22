@@ -213,3 +213,38 @@ fn open_in_editor_and_reveal_reject_bad_paths() {
     let gone = format!("{d}/nested/gone.txt");
     assert!(reveal_in_finder(&gone).is_err());
 }
+
+#[test]
+fn open_in_ssh_arguments() {
+    let sys = FakeSys {
+        on_path: true,
+        ..Default::default()
+    };
+    open_in_ssh_with(&sys, "josh@mini:2222", "/home/josh/a b", "vscode").unwrap();
+    open_in_ssh_with(&sys, "mini", "/home/josh/app", "zed").unwrap();
+    let a = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        *sys.started.borrow(),
+        [
+            (
+                "/usr/bin/code".to_owned(),
+                a(&["--remote", "ssh-remote+josh@mini:2222", "/home/josh/a b"])
+            ),
+            ("/usr/bin/zed".to_owned(), a(&["ssh://mini/home/josh/app"])),
+        ]
+    );
+    for (ssh, path, id) in [
+        ("mini", "/x", "xcode"),
+        ("mini", "/x", "finder"),
+        ("-oProxyCommand=x", "/x", "zed"),
+        ("a b", "/x", "zed"),
+        ("mini/x", "/x", "zed"),
+        ("", "/x", "zed"),
+        ("mini", "relative", "zed"),
+    ] {
+        assert!(
+            open_in_ssh_with(&sys, ssh, path, id).is_err(),
+            "{ssh} {path} {id}"
+        );
+    }
+}

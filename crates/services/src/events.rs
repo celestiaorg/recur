@@ -19,7 +19,7 @@ use parking_lot::Mutex;
 use recur_domain::{
     AgentStep, Artifact, AttentionCounts, ConvPoint, DiffStat, Escalation, FeedItem, Group,
     OpenPathResult, PendingLineComment, PermissionRequest, Plan, Pr, PrComment, PrParticipant,
-    PrReviewer, PrSource, Resource, UserQuestion, UserQuestionAnswer, WorkspaceState,
+    PrReviewer, PrSource, Resource, SaveMark, UserQuestion, UserQuestionAnswer, WorkspaceState,
 };
 use recur_platform::updater::UpdaterEvent;
 use serde::de::DeserializeOwned;
@@ -34,8 +34,11 @@ use crate::api::Snapshot;
 /// is gone is pruned on the next publish.
 #[derive(Clone, Default)]
 pub struct EventHub {
-    subscribers: Arc<Mutex<Vec<UnboundedSender<AppEvent>>>>,
+    subscribers: Arc<Mutex<Vec<Subscriber>>>,
 }
+
+/// Returns false once it is gone.
+type Subscriber = Box<dyn Fn(&AppEvent) -> bool + Send>;
 
 impl EventHub {
     pub fn new() -> Self {
@@ -44,15 +47,19 @@ impl EventHub {
 
     /// A receiver for every event published from now on.
     pub fn subscribe(&self) -> UnboundedReceiver<AppEvent> {
-        let (tx, rx) = unbounded_channel();
-        self.subscribers.lock().push(tx);
+        let (tx, rx): (UnboundedSender<_>, _) = unbounded_channel();
+        self.forward(move |ev| tx.send(ev.clone()).is_ok());
         rx
     }
 
+    /// Hands every event published from now on to `f`, on the publisher's thread, until it
+    /// returns false. `f` must not publish on this hub.
+    pub fn forward(&self, f: impl Fn(&AppEvent) -> bool + Send + 'static) {
+        self.subscribers.lock().push(Box::new(f));
+    }
+
     pub fn publish(&self, event: AppEvent) {
-        self.subscribers
-            .lock()
-            .retain(|tx| tx.send(event.clone()).is_ok());
+        self.subscribers.lock().retain(|f| f(&event));
     }
 }
 
@@ -95,12 +102,16 @@ pub enum AppEvent {
     FindingsUpdated(WorkspaceRef),
     /// `github.branch_rules`
     GithubBranchRules(GithubBranchRules),
+    /// `save.due`: a workspace has come further than its last save.
+    SaveDue(SaveMark),
     /// `inbox.updated`
     InboxUpdated(InboxUpdated),
     /// `lsp.exit`
     LspExit(LspExit),
     /// `lsp.message`: one JSON-RPC body from a language server.
     LspMessage(LspMessage),
+    /// `machines.changed`: a connected machine's state or lists changed.
+    MachinesChanged(MachinesChanged),
     /// `menu.action`: a native menubar item or accelerator (the action id).
     MenuAction(String),
     /// `menu.state` (UI to backend): menubar enable map.
@@ -159,7 +170,7 @@ pub enum AppEvent {
     SettingsUpdated,
     /// `system.theme`: the OS appearance changed (true = dark).
     SystemTheme(bool),
-    /// `term.data`, `term.exit`, `term.busy`, `term.idle`, `term.open`.
+    /// `term.data`, `term.detached`, `term.exit`, `term.busy`, `term.idle`, `term.open`.
     Term(recur_term::Event),
     /// `updater.check` (UI to backend): Check for Updates.
     UpdaterCheck,
@@ -221,9 +232,11 @@ impl AppEvent {
             Self::FilesDropped(_) => "files.dropped",
             Self::FindingsUpdated(_) => "findings.updated",
             Self::GithubBranchRules(_) => "github.branch_rules",
+            Self::SaveDue(_) => "save.due",
             Self::InboxUpdated(_) => "inbox.updated",
             Self::LspExit(_) => "lsp.exit",
             Self::LspMessage(_) => "lsp.message",
+            Self::MachinesChanged(_) => "machines.changed",
             Self::MenuAction(_) => "menu.action",
             Self::MenuState(_) => "menu.state",
             Self::MenuThemeState(_) => "menu.themeState",
@@ -296,9 +309,11 @@ impl AppEvent {
                 json(p)
             }
             Self::GithubBranchRules(p) => json(p),
+            Self::SaveDue(p) => json(p),
             Self::InboxUpdated(p) => json(p),
             Self::LspExit(p) => json(p),
             Self::LspMessage(p) => json(p),
+            Self::MachinesChanged(p) => json(p),
             Self::MenuAction(s) | Self::NotificationOpen(s) => Value::String(s.clone()),
             Self::MenuState(p) => json(p),
             Self::MenuThemeState(p) => json(p),
@@ -363,9 +378,11 @@ impl AppEvent {
             "files.dropped" => Self::FilesDropped(de(name, d)?),
             "findings.updated" => Self::FindingsUpdated(de(name, d)?),
             "github.branch_rules" => Self::GithubBranchRules(de(name, d)?),
+            "save.due" => Self::SaveDue(de(name, d)?),
             "inbox.updated" => Self::InboxUpdated(de(name, null_object(d))?),
             "lsp.exit" => Self::LspExit(de(name, d)?),
             "lsp.message" => Self::LspMessage(de(name, d)?),
+            "machines.changed" => Self::MachinesChanged(de(name, d)?),
             "menu.action" => Self::MenuAction(menu_action(name, d)?),
             "menu.state" => Self::MenuState(de(name, d)?),
             "menu.themeState" => Self::MenuThemeState(de(name, d)?),
@@ -395,9 +412,8 @@ impl AppEvent {
             "session.user" => Self::SessionUser(de(name, d)?),
             "settings.updated" => Self::SettingsUpdated,
             "system.theme" => Self::SystemTheme(de(name, d)?),
-            "term.data" | "term.exit" | "term.busy" | "term.idle" | "term.open" => {
-                Self::Term(term_from_wire(name, d)?)
-            }
+            "term.data" | "term.detached" | "term.exit" | "term.busy" | "term.idle"
+            | "term.open" => Self::Term(term_from_wire(name, d)?),
             "updater.check" => Self::UpdaterCheck,
             "updater:user:restart" => Self::UpdaterUserRestart,
             "window.titlebarDblclick" => Self::WindowTitlebarDblclick,
@@ -442,7 +458,7 @@ fn menu_action(name: &str, d: Value) -> Result<String, WireError> {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TermWire {
     id: String,
@@ -452,15 +468,24 @@ struct TermWire {
     data: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exit_code: Option<i32>,
+    /// `term.data` whose terminal queries another viewer answers.
+    #[serde(default, skip_serializing_if = "is_false")]
+    silent: bool,
 }
 
 fn term_payload(e: &recur_term::Event) -> Value {
     let wire = match e {
-        recur_term::Event::Data { id, data } => TermWire {
+        recur_term::Event::Data {
+            id, data, answer, ..
+        } => TermWire {
             id: id.clone(),
-            workspace_id: None,
             data: Some(base64::engine::general_purpose::STANDARD.encode(data)),
-            exit_code: None,
+            silent: !answer,
+            ..TermWire::default()
+        },
+        recur_term::Event::Detached { id, .. } => TermWire {
+            id: id.clone(),
+            ..TermWire::default()
         },
         recur_term::Event::Exit {
             id,
@@ -469,16 +494,15 @@ fn term_payload(e: &recur_term::Event) -> Value {
         } => TermWire {
             id: id.clone(),
             workspace_id: Some(workspace_id.clone()),
-            data: None,
             exit_code: Some(*exit_code),
+            ..TermWire::default()
         },
         recur_term::Event::Busy { id, workspace_id }
         | recur_term::Event::Idle { id, workspace_id }
         | recur_term::Event::Open { id, workspace_id } => TermWire {
             id: id.clone(),
             workspace_id: Some(workspace_id.clone()),
-            data: None,
-            exit_code: None,
+            ..TermWire::default()
         },
     };
     serde_json::to_value(wire).unwrap_or(Value::Null)
@@ -494,9 +518,15 @@ fn term_from_wire(name: &str, d: Value) -> Result<recur_term::Event, WireError> 
     Ok(match name {
         "term.data" => recur_term::Event::Data {
             id: w.id,
+            viewer: 0,
+            answer: !w.silent,
             data: base64::engine::general_purpose::STANDARD
                 .decode(w.data.unwrap_or_default())
                 .map_err(|e| err(serde::de::Error::custom(e)))?,
+        },
+        "term.detached" => recur_term::Event::Detached {
+            id: w.id,
+            viewer: 0,
         },
         "term.exit" => recur_term::Event::Exit {
             id: w.id,
@@ -735,6 +765,26 @@ pub struct LspMessage {
     pub message: String,
 }
 
+/// `machines.changed`: from this client's router, never from a host.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MachinesChanged {
+    /// The machine's key.
+    pub machine: String,
+    /// Reload the merged lists too, not only the machine's state.
+    pub rows: bool,
+    /// Events were missed: what is on screen may be behind.
+    pub missed: bool,
+    /// Its Insights report for the range last asked for is here.
+    pub report: bool,
+    /// The moves between machines changed, and nothing else.
+    pub moves: bool,
+    /// The sandboxes changed, and nothing else.
+    pub sandboxes: bool,
+    /// A workspace that another machine has now: what is on screen of it is read again.
+    pub workspace_id: String,
+}
+
 /// `menu.state`: partial enable map. An absent key leaves that item alone.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -747,6 +797,8 @@ pub struct MenuState {
     pub open_in: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub copy_path: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub move_to: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub close_tab: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use recur_domain::{
     AttentionCounts, ChatAttachment, ChatItem, Commit, FeedItem, IssueRef, OpenInTarget,
     OpenPathResult, SessionView, UpdateWorkspaceResult, Workspace, WorkspaceChatTab,
-    WorkspaceLandState,
+    WorkspaceLandState, WorkspaceStart,
 };
 
 use super::WorkspaceChatSelection;
@@ -66,6 +66,10 @@ pub trait WorkspacesService: Send + Sync {
         autonomy: &str,
         simplify: Option<bool>,
     ) -> Result<Workspace>;
+
+    /// Makes a workspace with the id the caller chose and returns once its first message is on
+    /// disk: the caller may go away then. Asking again makes and sends nothing more.
+    async fn begin_workspace(&self, start: &WorkspaceStart) -> Result<Workspace>;
 
     /// CreateWorkspaceChat opens a new coding-agent chat tab on a solo/pair workspace.
     async fn create_workspace_chat(&self, workspace_id: &str) -> Result<WorkspaceChatTab>;
@@ -185,6 +189,10 @@ pub trait WorkspacesService: Send + Sync {
     /// viewed (selected / focused after a background turn finished).
     async fn mark_workspace_chat_seen(&self, workspace_id: &str, code: &str) -> Result<()>;
 
+    /// MarkWorkspaceMerged flips a workspace whose pull request merged at another place (a
+    /// sandbox's, which the Manager reads) to merged.
+    async fn mark_workspace_merged(&self, workspace_id: &str) -> Result<Workspace>;
+
     /// MergeWorkspace lands a hand-driven workspace onto its merge target. An
     /// open GitHub PR is refused (merge from the PR page). When the merge
     /// target has a remote-tracking counterpart (origin/main, including a
@@ -208,6 +216,10 @@ pub trait WorkspacesService: Send + Sync {
     /// OpenWorkspaceIn opens the workspace's on-disk folder in the named app
     /// (finder, cursor, terminal, …).
     async fn open_workspace_in(&self, workspace_id: &str, target_id: &str) -> Result<()>;
+
+    /// Opens a folder of another machine, which `ssh` names, in an editor here that connects to
+    /// it over ssh.
+    async fn open_ssh_in(&self, ssh: &str, path: &str, target_id: &str) -> Result<()>;
 
     /// OpenWorkspacePR opens a Local (or GitHub, when the project opts in) PR from a
     /// hand-driven workspace's committed changes. Title/body may be agent-written

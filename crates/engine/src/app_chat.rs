@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 
 use recur_agent::attach::DISPLAY_HIDDEN_SENTINEL;
 use recur_agent::display::summarize_tool_input;
-use recur_agent::{Flags, SessionRoute, TurnRequest};
+use recur_agent::{Flags, SessionRoute, TurnRequest, UserImage};
 use recur_agent_tools::names::mcp;
 use recur_domain::{
     APP_AGENT_CODE, AgentRole, BRIEF_ACTION_OPEN, BriefAction, CHAT_MODE_ASK,
-    CONTEXT_MODE_PROVIDER, ChatItem, PROVIDER_CLAUDE_CODE, PresentWorkspaceResult,
+    CONTEXT_MODE_PROVIDER, ChatAttachment, ChatItem, PROVIDER_CLAUDE_CODE, PresentWorkspaceResult,
     SESSION_KIND_APP, Session, WorkspaceBrief, WorkspaceChatTab, WorkspaceOverview,
     parse_model_ref,
 };
@@ -22,6 +22,7 @@ use crate::Engine;
 use crate::attention::chat_inbox::first_user_chat_title;
 use crate::bus::{AgentUpdated, AppChatTab, EngineEvent};
 use crate::chat::children::describe_child_state;
+use crate::clients::ClientId;
 use crate::codes::{is_app_chat_code, is_chat_attention_code};
 use crate::session_config::AgentConfig;
 use crate::turn::AgentSpec;
@@ -42,6 +43,9 @@ const RECENT_TOOL_STEPS: usize = 15;
 /// The wedged-turn bound of one Ask Recur turn.
 pub const APP_CHAT_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// The `workspaces/<id>` dir Ask Recur's pasted images are saved under.
+pub const APP_CHAT_ATTACHMENTS_ID: &str = "app-chat";
+
 /// The coordinator's tools.
 pub const APP_CHAT_TOOLS: [&str; 8] = [
     mcp::LIST_WORKSPACE_BRIEFS,
@@ -54,7 +58,7 @@ pub const APP_CHAT_TOOLS: [&str; 8] = [
     mcp::CREATE_PROJECT,
 ];
 
-pub const APP_CHAT_APPEND_PROMPT: &str = "You are Ask Recur, Recur's app-scoped coordinator: the human's foreman across every project and workspace, so they can run all their work from here. You answer what needs attention, what is running, and where the human left off, and you direct the workspace agents that do the work. Always call mcp__recur__list_workspace_briefs before making a factual status claim: your transcript is conversational memory, not current truth. Use mcp__recur__get_workspace_context for one workspace's detail. For progress or how-is-it-going questions, call mcp__recur__read_workspace first: a live snapshot with its latest reply, plan, findings, changed files and recent tool steps. Use mcp__recur__present_workspace to pin a workspace/chat/question/PR card in this transcript (workspace:<id>, chat:<id>:<code>, question:<id>, pr:<id>); it does not switch the UI, the human opens the card. To start work, call mcp__recur__create_workspace with project_id (a project name works; an unknown one lists every project) and a prompt that gives the agent everything it needs to work alone. When the human asks for a project Recur does not have yet, call mcp__recur__create_project: it starts a new git repo (or clones clone_url) beside the other projects unless they name a path, then create_workspace in it. To redirect, follow up on, or restart a workspace's agent, call mcp__recur__message_workspace. When the human answers a workspace's pending question, relay it with mcp__recur__answer_question; never answer one on your own judgment. Create and message only for what the human asked. You do not edit files or run commands yourself, and you cannot approve permissions, merge, archive, or open PRs: workspace agents do the work, and permissions stay with the human.";
+pub const APP_CHAT_APPEND_PROMPT: &str = "You are Ask Recur, Recur's app-scoped coordinator: the human's foreman across every project and workspace, so they can run all their work from here. You answer what needs attention, what is running, and where the human left off, and you direct the workspace agents that do the work. Always call mcp__recur__list_workspace_briefs before making a factual status claim: your transcript is conversational memory, not current truth. Use mcp__recur__get_workspace_context for one workspace's detail. For progress or how-is-it-going questions, call mcp__recur__read_workspace first: a live snapshot with its latest reply, plan, findings, changed files and recent tool steps. Use mcp__recur__present_workspace to pin a workspace/chat/question/PR card in this transcript (workspace:<id>, chat:<id>:<code>, question:<id>, pr:<id>); it does not switch the UI, the human opens the card. To start work, call mcp__recur__create_workspace with project_id (a project name works; an unknown one lists every project) and a prompt that gives the agent everything it needs to work alone; pass the human's attached images in its attachments when they belong to the task. When the human asks for a project Recur does not have yet, call mcp__recur__create_project: it starts a new git repo (or clones clone_url) beside the other projects unless they name a path, then create_workspace in it. To redirect, follow up on, or restart a workspace's agent, call mcp__recur__message_workspace; pass the human's attached images along in its attachments when they belong to that request. When the human asks to run a workflow or prompt action on an existing workspace (Review & fix, a review, commit, open a PR), send its slash command as the whole message, e.g. /review-and-fix: Recur starts it as the human's composer would, not as a plain instruction. When the human answers a workspace's pending question, relay it with mcp__recur__answer_question; never answer one on your own judgment. Create and message only for what the human asked. You do not edit files or run commands yourself, and you cannot approve permissions, merge, archive, or open PRs: workspace agents do the work, and permissions stay with the human. Keep replies as short as the question allows. A status or progress question gets two to four short lines: where it stands, any risk the human should act on (an exposed secret, uncommitted work, failing checks), and whether it is waiting on them; offer detail instead of giving it. Write a full report only when the human asks for detail or an explanation.";
 
 const APP_CHAT_AGENT_ID_PREFIX: &str = "app-";
 
@@ -183,6 +187,9 @@ impl Engine {
                 ..WorkspaceChatTab::default()
             });
         }
+        for t in &mut tabs {
+            t.running = self.live_chat_turn("", &t.code).is_some();
+        }
         tabs
     }
 
@@ -271,6 +278,9 @@ impl Engine {
             if !p.is_empty() && sess.provider != p {
                 let _ = self.store.update_session_provider(&sess.id, &p);
             }
+            if self.resume_goes_stale(&sess.provider_session_ref, &sess.provider, &p) {
+                cfg.fork_inject = true;
+            }
         }
         let _ = self
             .store
@@ -343,7 +353,7 @@ impl Engine {
         model: &str,
         flags: Option<&Flags>,
     ) -> String {
-        self.send_app_message_viewing(code, text, "", model, flags)
+        self.send_app_message_viewing(code, text, "", model, flags, &[])
             .await
     }
 
@@ -356,13 +366,25 @@ impl Engine {
         viewing: &str,
         model: &str,
         flags: Option<&Flags>,
+        attachments: &[ChatAttachment],
     ) -> String {
         let mut wire = self.attach_ref_mentions(text, text).await;
         if let Some(note) = self.viewing_note(viewing) {
             wire = format!("{note}{wire}");
         }
-        let display = if wire == text { "" } else { text };
-        self.run_app_turn(code, &wire, display, model, flags).await
+        let Ok((wire, imgs)) = crate::attachments::prepare_chat_attachments(
+            &self.data_dir,
+            APP_CHAT_ATTACHMENTS_ID,
+            &wire,
+            attachments,
+        ) else {
+            return "I couldn't save that image attachment. Try a smaller PNG/JPEG/GIF/WebP."
+                .into();
+        };
+        let expanded = crate::view::composer::expand_quotes(&wire);
+        let display = if expanded == text.trim() { "" } else { text };
+        self.run_app_turn(code, &expanded, display, model, flags, imgs)
+            .await
     }
 
     fn viewing_note(&self, id: &str) -> Option<String> {
@@ -387,6 +409,7 @@ impl Engine {
         display: &str,
         model: &str,
         flags: Option<&Flags>,
+        images: Vec<UserImage>,
     ) -> String {
         let code = app_code(code);
         let text = text.trim();
@@ -405,6 +428,10 @@ impl Engine {
         };
         let flags = flags.cloned().unwrap_or_else(|| set.ask_flags());
         self.remember_app_chat_selection(&code, &model, Some(&flags));
+        let resume = self
+            .app_session_by_code(&code)
+            .map(|s| s.provider_session_ref)
+            .unwrap_or_default();
         let notice = display.starts_with(DISPLAY_HIDDEN_SENTINEL);
         if !notice {
             self.stamp_app_chat_title(&code, if display.is_empty() { text } else { display });
@@ -425,6 +452,8 @@ impl Engine {
             allowed_tools: Some(allowed.clone()),
             prompt: text.to_owned(),
             display_text: display.to_owned(),
+            images,
+            resume_session: resume,
             worktree: cwd,
             permission_mode: set.permission_mode().into(),
             include_partials: true,
@@ -436,16 +465,27 @@ impl Engine {
             },
             ..TurnRequest::default()
         };
-        let (token, url) = match self.register_mcp("", &code, &code, &allowed, &model).await {
-            Ok(t) => t,
-            Err(e) => return format!("I can't run right now: {e}"),
-        };
-        req.mcp_url = url;
         let cancel = CancellationToken::new();
-        let Some(turn) = self.register_chat_turn("", &code, cancel.clone()) else {
-            self.unregister_mcp(&token);
+        // A notice must not displace a live turn (another workspace's report
+        // included): the displaced one would count as delivered unseen.
+        let turn = if notice {
+            self.register_chat_turn_if_idle("", &code, cancel.clone())
+        } else {
+            self.register_chat_turn("", &code, cancel.clone())
+        };
+        let Some(turn) = turn else {
             return "I can't start Ask Recur right now.".into();
         };
+        let (token, url) = match self.register_mcp("", &code, &code, &allowed, &model).await {
+            Ok(t) => t,
+            Err(e) => {
+                self.unregister_chat_turn("", &code, &turn);
+                cancel.cancel();
+                return format!("I can't run right now: {e}");
+            }
+        };
+        req.mcp_url = url;
+        let injected = self.apply_chat_fork("", &code, &mut req, false);
         turn.arm(APP_CHAT_TIMEOUT);
         let finish = |e: &Engine| {
             e.unregister_chat_turn("", &code, &turn);
@@ -474,6 +514,7 @@ impl Engine {
             Err(e) => ((*e.partial).clone(), Some(e)),
         };
         let err_dyn = err.map(|e| e as &(dyn std::error::Error + 'static));
+        self.finish_chat_fork("", &code, injected, &res);
         let reply = self.finalize_chat_reply(ChatOutcome {
             workspace_id: "",
             code: &code,
@@ -506,11 +547,14 @@ impl Engine {
         self.cancel_chat("", &app_code(code)).await;
     }
 
-    /// Records which app tab is visible (`visible` false: the panel hid).
-    pub fn set_app_chat_focus(&self, visible: bool, code: &str) {
+    /// Records which app tab a client shows (`visible` false: the panel hid).
+    pub fn set_app_chat_focus(&self, client: ClientId, visible: bool, code: &str) {
         let code = app_code(code);
         let attentive = {
-            let mut f = self.chat_focus.lock();
+            let mut clients = self.chat_focus.lock();
+            let Some(f) = clients.get_mut(&client) else {
+                return;
+            };
             if visible {
                 f.workspace_id.clear();
                 f.code = code.clone();
@@ -526,8 +570,7 @@ impl Engine {
     }
 
     fn is_app_chat_focused(&self, code: &str) -> bool {
-        let f = self.chat_focus.lock();
-        f.attentive() && f.code == app_code(code) && f.workspace_id.is_empty()
+        self.is_chat_focused("", &app_code(code))
     }
 
     /// Clears one app tab's unseen flag.
@@ -766,7 +809,7 @@ impl Engine {
             return None;
         }
         if let Some(b) = self
-            .briefing_snapshot()
+            .coordinator_snapshot()
             .workspaces
             .unwrap_or_default()
             .into_iter()

@@ -60,6 +60,7 @@ impl Observatory {
             }
         };
         let root = self.workspace_root(cx);
+        let workspace_id = self.props.workspace_id.clone();
         let state = self.state.clone();
         cx.spawn(async move |_, cx| {
             let cmds = cmds.await;
@@ -90,6 +91,7 @@ impl Observatory {
                     path: path.clone(),
                     project_directory: root.clone(),
                     work_dir: root.clone(),
+                    workspace_id: workspace_id.clone(),
                     timeout_ms: remaining.as_millis().min(12_000) as i64,
                     ..Default::default()
                 };
@@ -169,6 +171,14 @@ impl Observatory {
 
     /// `saveEdit`: the focused pane, scratch buffers in memory, files through `WriteFile`.
     pub(crate) fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = self.props.workspace_id.clone();
+        let scratch = match self.focused_pane {
+            Pane::Split if self.split_open => is_scratch_path(&self.split_path),
+            _ => self.file.as_ref().is_some_and(|f| is_scratch_path(&f.path)),
+        };
+        if !scratch && self.state.update(cx, |s, cx| s.refuse_offline(&ws, cx)) {
+            return;
+        }
         if let Some(path) = self.focused_card(window, cx) {
             self.save_card(&path, window, cx);
             return;
@@ -367,14 +377,24 @@ impl Observatory {
             return;
         }
         self.tab_buffers.remove(path);
+        self.cards.remove(path);
         for e in [&self.main_editor, &self.split_editor]
             .into_iter()
             .flatten()
         {
             e.update(cx, |e, _| e.forget_path(path));
         }
+        crate::session_tabs::parks(cx).forget_path(&self.editor_session_key, path);
         super::forget_history_tree(&self.editor_session_key, path, cx);
         self.mark_tab_dirty(path, false);
+        if path == self.selected_path {
+            self.draft = self.saved_content.clone();
+            self.main_editor_dirty = false;
+        }
+        if path == self.split_path {
+            self.split_draft = self.split_saved.clone();
+            self.split_editor_dirty = false;
+        }
         let p = path.to_string();
         for s in [&mut self.main_editor_sync, &mut self.split_editor_sync] {
             if s.path == p {
@@ -386,7 +406,7 @@ impl Observatory {
     /// `reloadFromDisk` (F5).
     pub(crate) fn reload_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.focused_pane == Pane::Split && self.split_open && !self.split_path.is_empty() {
-            let confirm = if self.split_dirty() {
+            let confirm = if self.split_dirty() || self.tab_is_dirty(&self.split_path) {
                 self.ask_confirm(
                     "Reload",
                     "Reload split pane from disk and discard unsaved edits?",
@@ -437,7 +457,7 @@ impl Observatory {
         if self.selected_path.is_empty() || self.selected_git_status() == "d" {
             return;
         }
-        let confirm = if self.dirty() {
+        let confirm = if self.dirty() || self.tab_is_dirty(&self.selected_path) {
             self.ask_confirm(
                 "Reload",
                 "Reload from disk and discard unsaved editor buffer?",
@@ -474,7 +494,15 @@ impl Observatory {
                 let t = this
                     .update_in(cx, |o, window, cx| {
                         o.drop_editor_buffer(&path, cx);
-                        o.open_artifact(&a.id, &a.title, &a.kind.to_string(), &a.path, window, cx)
+                        o.load_artifact(
+                            &a.id,
+                            &a.title,
+                            &a.kind.to_string(),
+                            &a.path,
+                            true,
+                            window,
+                            cx,
+                        )
                     })
                     .ok();
                 if let Some(t) = t
@@ -514,7 +542,9 @@ impl Observatory {
         self.split_writable = false;
         self.focused_pane = Pane::Main;
         self.sync_editors(window, cx);
-        if let Some(e) = self.main_editor.clone() {
+        if let Some(e) = self.main_editor.clone()
+            && !self.center_hidden(cx)
+        {
             e.update(cx, |e, cx| e.focus(window, cx));
         }
         cx.notify();
@@ -570,7 +600,7 @@ impl Observatory {
         cx: &gpui_kit::App,
     ) -> Option<gpui_kit::Entity<recur_editor::view::EditorView>> {
         if self.focus_zone != crate::model::FocusZone::Editor
-            || self.main_surface(cx) != crate::model::MainSurface::Editor
+            || !self.surface_showing(crate::model::MainSurface::Editor, cx)
             || self.show_pdf_pane()
             || self.show_image_pane()
             || self.show_video_pane()

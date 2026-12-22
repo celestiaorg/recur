@@ -57,6 +57,7 @@ pub const PERMISSION_MODE_DENY: &str = "dontAsk";
 // How create_workspace picks the spawned tab's model and flags.
 pub const CHILD_WORKSPACE_MODEL_PARENT: &str = "parent";
 pub const CHILD_WORKSPACE_MODEL_MODE: &str = "mode";
+pub const CHILD_WORKSPACE_MODEL_AGENT: &str = "agent";
 
 const DEFAULT_WORKSPACE_TITLE_MODEL: &str = "claude-code/claude-haiku-4-5-20251001";
 
@@ -91,7 +92,8 @@ pub struct Settings {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub flags_workspace_title: Flags,
     /// Empty or "parent": copy the calling chat. "mode": Settings → Models
-    /// for the child's chat mode.
+    /// for the child's chat mode. "agent": the calling chat picks per child,
+    /// else copy it. A `model` the agent passes always wins.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub child_workspace_model: String,
     /// The machine-global permission switch for EVERY agent turn. Off (the
@@ -136,9 +138,6 @@ pub struct Settings {
     /// The launcher path last written by Install (display/history only).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub cursor_bridge_path: String,
-    /// Suppresses ambient Cursor configuration for agent runs.
-    #[serde(skip_serializing_if = "is_false")]
-    pub cursor_strict_config: bool,
     /// Lets Cursor agents add the "Made with Cursor" commit trailer.
     #[serde(skip_serializing_if = "is_false")]
     pub cursor_attribute_commits: bool,
@@ -191,6 +190,10 @@ pub struct Settings {
     /// [`effective_agent_turn_timeout_minutes`].
     #[serde(skip_serializing_if = "is_zero")]
     pub agent_turn_timeout_minutes: i64,
+    /// Minutes a permission request waits for an answer before it is denied.
+    /// Zero waits for as long as it takes.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub permission_timeout_minutes: i64,
     /// Live workspaces kept per schedule (older settled runs are removed).
     /// Zero keeps all.
     #[serde(skip_serializing_if = "is_zero")]
@@ -237,9 +240,12 @@ pub struct Settings {
     /// Empty → recur.loops.pr.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub default_loop: String,
-    /// Empty → recur.policies.balanced.
+    /// Empty → recur.policies.balanced. Workflows without their own in `loop_policies` use it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub default_policy: String,
+    /// Workflow id → the policy it starts with.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub loop_policies: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub disabled_bundle_loops: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -268,7 +274,26 @@ pub struct Settings {
     /// User-defined OpenAI-compatible endpoints.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub compatible_providers: Vec<CompatibleProvider>,
+
+    /// Paired devices may connect to the running app (`docs/remote.md`).
+    #[serde(skip_serializing_if = "is_false")]
+    pub remote_control: bool,
+    /// `ip:port` to listen on. Empty → the default loopback port.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub remote_listen: String,
+    /// The relay that phones on Recur's website reach this host through: empty → n0's public
+    /// relays, an `iroh-relay` address, or `off`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub remote_relay: String,
+    /// The login of a `remoteRelay` address that needs one, such as a paid relay.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub remote_relay_token: String,
 }
+
+/// Stands for a stored credential in settings read from another machine; saving it back keeps
+/// the stored value.
+pub const REDACTED: &str =
+    "\u{2022}\u{2022}\u{2022}\u{2022}recur-stored\u{2022}\u{2022}\u{2022}\u{2022}";
 
 /// The credential values [`Settings`] keeps out of recur.db: the provider
 /// keys, every bundle `[[setting]]` value, and the free-form header and env
@@ -282,6 +307,8 @@ pub struct Secrets {
     pub codex_api_key: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub linear_api_key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub remote_relay_token: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub bundle_values: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -305,6 +332,7 @@ impl Secrets {
             (&mut self.cursor_api_key, newer.cursor_api_key),
             (&mut self.codex_api_key, newer.codex_api_key),
             (&mut self.linear_api_key, newer.linear_api_key),
+            (&mut self.remote_relay_token, newer.remote_relay_token),
         ] {
             if !new.is_empty() {
                 *old = new;
@@ -327,12 +355,21 @@ fn take_into<V: Default + PartialEq>(out: &mut BTreeMap<String, V>, id: &str, v:
 }
 
 impl Settings {
+    /// The policy `loop_id` starts with: its own, else `default_policy` (either may be empty).
+    pub fn default_policy_for(&self, loop_id: &str) -> &str {
+        match self.loop_policies.get(loop_id.trim()).map(|p| p.trim()) {
+            Some(p) if !p.is_empty() => p,
+            _ => self.default_policy.trim(),
+        }
+    }
+
     /// Moves every [`Secrets`] value out, leaving the rest safe to persist.
     pub fn take_secrets(&mut self) -> Secrets {
         let mut s = Secrets {
             cursor_api_key: std::mem::take(&mut self.cursor_api_key),
             codex_api_key: std::mem::take(&mut self.codex_api_key),
             linear_api_key: std::mem::take(&mut self.linear_api_key),
+            remote_relay_token: std::mem::take(&mut self.remote_relay_token),
             bundle_values: std::mem::take(&mut self.bundle_values),
             ..Secrets::default()
         };
@@ -353,6 +390,7 @@ impl Settings {
         self.cursor_api_key = s.cursor_api_key;
         self.codex_api_key = s.codex_api_key;
         self.linear_api_key = s.linear_api_key;
+        self.remote_relay_token = s.remote_relay_token;
         self.bundle_values = s.bundle_values;
         for p in &mut self.compatible_providers {
             p.api_key = s.compatible_api_keys.remove(&p.id).unwrap_or_default();
@@ -547,6 +585,14 @@ impl Settings {
         Duration::from_secs(minutes as u64 * 60)
     }
 
+    /// How long a permission request waits before it is denied; `None` waits.
+    pub fn permission_timeout(&self) -> Option<Duration> {
+        u64::try_from(self.permission_timeout_minutes)
+            .ok()
+            .filter(|m| *m > 0)
+            .map(|m| Duration::from_secs(m.saturating_mul(60)))
+    }
+
     /// Whether name is not in disabled_skills.
     pub fn skill_enabled(&self, name: &str) -> bool {
         name_enabled(name, &self.disabled_skills)
@@ -707,10 +753,10 @@ impl Settings {
     /// How create_workspace picks the spawned tab's model and flags. Empty or
     /// unknown → parent (copy the calling chat).
     pub fn effective_child_workspace_model(&self) -> &'static str {
-        if self.child_workspace_model.trim() == CHILD_WORKSPACE_MODEL_MODE {
-            CHILD_WORKSPACE_MODEL_MODE
-        } else {
-            CHILD_WORKSPACE_MODEL_PARENT
+        match self.child_workspace_model.trim() {
+            CHILD_WORKSPACE_MODEL_MODE => CHILD_WORKSPACE_MODEL_MODE,
+            CHILD_WORKSPACE_MODEL_AGENT => CHILD_WORKSPACE_MODEL_AGENT,
+            _ => CHILD_WORKSPACE_MODEL_PARENT,
         }
     }
 
@@ -1009,6 +1055,7 @@ mod tests {
             (CHILD_WORKSPACE_MODEL_PARENT, CHILD_WORKSPACE_MODEL_PARENT),
             (CHILD_WORKSPACE_MODEL_MODE, CHILD_WORKSPACE_MODEL_MODE),
             (" mode ", CHILD_WORKSPACE_MODEL_MODE),
+            (CHILD_WORKSPACE_MODEL_AGENT, CHILD_WORKSPACE_MODEL_AGENT),
             ("junk", CHILD_WORKSPACE_MODEL_PARENT),
         ] {
             let s = Settings {

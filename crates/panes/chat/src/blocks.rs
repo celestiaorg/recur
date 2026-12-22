@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use recur_engine::view::chat::{AgentMsg, ChatAttachmentView, ChatLog};
-use recur_engine::view::composer::{RefKind, is_dir_chip_path};
+use recur_engine::view::composer::{RefKind, is_dir_chip_path, quote_spans};
 use recur_engine::view::mentions::{
     artifact_at_hits, attachment_hits, attachment_marker, collect_loose_at_names, file_at_hits,
     ref_at_hits, skill_slash_hits, terminal_at_hits, token_span_overlaps,
@@ -64,6 +64,15 @@ pub fn group_blocks(msgs: &[AgentMsg]) -> Vec<Block> {
         }
     }
     out
+}
+
+/// The steps block at the transcript's tail: the last block, or the last one before user
+/// bubbles (a steer sent mid-tool lands below the step still running).
+pub fn tail_steps_block(blocks: &[Block], msgs: &[AgentMsg]) -> Option<usize> {
+    let i = blocks
+        .iter()
+        .rposition(|b| !matches!(b, Block::Msg(i) if msgs[*i].me))?;
+    matches!(blocks[i], Block::Steps { .. }).then_some(i)
 }
 
 /// `blockKey` for every block, made unique.
@@ -238,6 +247,7 @@ pub enum BubblePart {
     Terminal(String),
     Artifact(String),
     Ref(RefKind, String),
+    Quote(String),
 }
 
 /// `splitInlineTokens`: `@artifact`, `@terminal`, `@file`, `/skill`, then loose `@Title`
@@ -247,6 +257,9 @@ pub fn split_inline_tokens(
     artifact_id_for_title: &dyn Fn(&str) -> String,
 ) -> Vec<BubblePart> {
     let mut toks: Vec<(usize, usize, BubblePart)> = Vec::new();
+    for (range, quote) in quote_spans(text) {
+        toks.push((range.start, range.len(), BubblePart::Quote(quote)));
+    }
     for h in artifact_at_hits(text) {
         toks.push((
             h.start,
@@ -454,18 +467,22 @@ mod tests {
         ];
         let ids =
             |hits: Vec<MentionHit>| -> Vec<String> { hits.iter().map(MentionHit::key).collect() };
+        let own = |_: RefKind, id: &str| Some(id.to_owned());
         let m = crate::composer::matching_ref_hits;
         assert_eq!(
-            ids(m(&all, &projects, "login", false, "")),
+            ids(m(&all, &projects, "login", false, "", &own)),
             ["r:workspace:w2", "r:workspace:w1"]
         );
         assert_eq!(
-            ids(m(&all, &projects, "login", false, "w2")),
+            ids(m(&all, &projects, "login", false, "w2", &own)),
             ["r:workspace:w1"]
         );
-        assert_eq!(ids(m(&all, &projects, "api", false, "")), ["r:project:p1"]);
-        assert!(m(&all, &projects, "", false, "").is_empty());
-        assert_eq!(m(&all, &projects, "", true, "").len(), 4);
+        assert_eq!(
+            ids(m(&all, &projects, "api", false, "", &own)),
+            ["r:project:p1"]
+        );
+        assert!(m(&all, &projects, "", false, "", &own).is_empty());
+        assert_eq!(m(&all, &projects, "", true, "", &own).len(), 4);
     }
 
     #[test]
@@ -499,6 +516,17 @@ mod tests {
             group_summary(&msgs, &[0, 1, 2], &[0, 1, 2], ToolCx::default()),
             "2 tool calls"
         );
+        assert_eq!(tail_steps_block(&b, &msgs), Some(0));
+
+        // A steer below a running step leaves that group the live tail.
+        let mut steered = msgs.clone();
+        steered.push(m(|x| {
+            x.me = true;
+            x.body = "also check the docs".into();
+        }));
+        assert_eq!(tail_steps_block(&group_blocks(&steered), &steered), Some(0));
+        steered.push(m(|x| x.body = "On it.".into()));
+        assert_eq!(tail_steps_block(&group_blocks(&steered), &steered), None);
 
         // A final reply stays visible when compaction follows the turn.
         let msgs = vec![

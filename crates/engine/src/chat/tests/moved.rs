@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::test_support::*;
 use crate::attention::chat_inbox::chat_inbox_id;
+use crate::clients::ClientId;
 use crate::codes::{CHAT_RETRY_DISPLAY_SENTINEL, MAESTRO_AGENT_CODE, PAIR_AGENT_CODE};
 use crate::loop_handle::{LoopHandle, LoopState};
 use crate::loops::test_support::{
@@ -915,7 +916,7 @@ async fn loop_finished_racing_close_leaves_no_orphan_row() {
         w.run_started = true;
         w.loop_chat_code = MAESTRO_AGENT_CODE.into();
     });
-    eng.set_workspace_chat_focus("", "");
+    eng.set_workspace_chat_focus(ClientId::IN_PROCESS, "", "");
     for i in 0..50 {
         eng.ensure_maestro_agent_with_status(&ws.id, &ws.goal, "idle");
         st.update_workspace(&ws.id, |w| w.loop_chat_code = MAESTRO_AGENT_CODE.into());

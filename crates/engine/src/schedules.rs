@@ -8,7 +8,7 @@
 //!
 //! `launch_prompt_workspace` is shared with the create_workspace tool.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,16 +17,19 @@ use parking_lot::Mutex;
 use recur_agent::Flags;
 use recur_domain::{
     CHAT_MODE_AGENT, CHAT_MODE_ASK, CHAT_MODE_LOOP, CHAT_MODE_PLAN, CHAT_MODE_REVIEW,
-    ScheduledPrompt, ScheduledPromptRun, WorkspaceState, next_scheduled_time, parse_model_ref,
-    run_active,
+    ChatAttachment, ScheduledPrompt, ScheduledPromptRun, WorkspaceState, next_scheduled_time,
+    parse_model_ref, run_active,
 };
+use serde_json::json;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
 use crate::attention::chat_inbox::scheduled_pause_settled;
+use crate::bus::{EngineEvent, WorkspaceHoisted};
 use crate::codes::PAIR_AGENT_CODE;
 use crate::core::ScheduleControl;
 use crate::turn::finalize::CHAT_STOPPED_REPLY;
+use crate::view::loops::default_policy_id;
 use crate::workspace::create::CreatingAlloc;
 use crate::{Engine, EngineError, Result};
 
@@ -45,6 +48,7 @@ pub struct PromptLaunch {
     pub schedule_id: String,
     pub flags: Flags,
     pub simplify: Option<bool>,
+    pub attachments: Vec<ChatAttachment>,
 }
 
 /// Called with the new id before any side effect; an error rolls it back.
@@ -151,6 +155,51 @@ impl Engine {
         .unwrap_or(false);
         if !exists {
             return Err(EngineError::new("base branch no longer exists"));
+        }
+        Ok(())
+    }
+
+    /// Clears the deleted policy `id` from Settings, schedules, workspaces and chats: they fall
+    /// back to their workflow's policy.
+    pub async fn forget_policy(&self, id: &str) -> Result<()> {
+        let _g = self.schedule.lock().await;
+        let mut set = self.store.settings();
+        set.loop_policies.retain(|_, p| p.trim() != id);
+        if set.default_policy.trim() == id {
+            set.default_policy.clear();
+        }
+        self.store.set_settings(set.clone());
+        let db = |e: recur_store::Error| EngineError(e.to_string());
+        let mut changed = BTreeSet::new();
+        for (session, workspace_id, loop_id) in self.store.clear_session_policy(id).map_err(db)? {
+            // Left empty, a chat on its own workflow would take the workspace's policy.
+            if !loop_id.trim().is_empty() {
+                let patch = json!({ "policyId": default_policy_id(Some(&set), &loop_id) });
+                self.store
+                    .patch_session_config_merge(&session, &patch.to_string())
+                    .map_err(db)?;
+            }
+            changed.insert(workspace_id);
+        }
+        for w in self.store.workspaces() {
+            if w.policy_id.trim() == id {
+                self.store.update_workspace(&w.id, |w| w.policy_id.clear());
+                changed.insert(w.id);
+            }
+        }
+        for workspace_id in changed {
+            self.bus
+                .publish(EngineEvent::WorkspaceHoisted(WorkspaceHoisted {
+                    chats_changed: true,
+                    workspace_id,
+                    ..WorkspaceHoisted::default()
+                }));
+        }
+        for mut p in self.store.scheduled_prompts().map_err(db)? {
+            if p.policy_id.trim() == id {
+                p.policy_id.clear();
+                self.store.save_scheduled_prompt(&p).map_err(db)?;
+            }
         }
         Ok(())
     }
@@ -500,6 +549,7 @@ impl Engine {
             schedule_id: p.id.clone(),
             flags: p.flags.clone(),
             simplify: p.simplify,
+            attachments: Vec::new(),
         };
         let run = Arc::new(Mutex::new(r));
         let (link_run, done_run) = (Arc::clone(&run), Arc::clone(&run));
@@ -593,7 +643,7 @@ impl Engine {
                             &l.prompt,
                             &l.model,
                             Some(&l.flags),
-                            &[],
+                            &l.attachments,
                             &l.mode,
                             "",
                         )

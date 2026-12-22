@@ -118,7 +118,13 @@ fn random_markdown_never_panics() {
         let src = case(&mut rng);
         let out = std::panic::catch_unwind(|| {
             for demote_images in [false, true] {
-                Doc::parse(&render_markdown(&src, ParseOptions { demote_images }));
+                Doc::parse(&render_markdown(
+                    &src,
+                    ParseOptions {
+                        demote_images,
+                        ..Default::default()
+                    },
+                ));
             }
         });
         assert!(out.is_ok(), "case {i} panicked: {src:?}");

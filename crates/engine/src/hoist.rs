@@ -16,6 +16,7 @@ use recur_domain::Workspace;
 use crate::Engine;
 use crate::bus::{EngineEvent, WorkspaceHoisted, WorkspaceRef};
 use crate::chat::tabs::pair_chat_code_from_num;
+use crate::clients::ClientId;
 use crate::codes::{chat_turn_key, is_pair_chat_code};
 use crate::core::{EngineError, Result};
 use crate::prs::pr_settled;
@@ -155,24 +156,25 @@ impl Engine {
         }
         let remap = self.hoist_chat_code_remaps(from_id, to_id);
         let moved_codes = self.hoist_moved_dest_codes(from_id, &remap);
-        let mut focus = {
-            let f = self.chat_focus.lock();
-            if f.workspace_id == from_id {
-                f.code.clone()
-            } else {
-                String::new()
-            }
-        };
-        if let Some(next) = remap.get(&focus).filter(|n| !n.is_empty()) {
-            focus = next.clone();
-        }
+        // The in-process client sorts first.
+        let focused: Vec<(ClientId, String)> = self
+            .chat_focus
+            .lock()
+            .iter()
+            .filter(|(_, f)| f.workspace_id == from_id && !f.code.is_empty())
+            .map(|(c, f)| {
+                let next = remap.get(&f.code).filter(|n| !n.is_empty());
+                (*c, next.unwrap_or(&f.code).clone())
+            })
+            .collect();
         let remap_map: HashMap<String, String> =
             remap.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         self.hoist_workspace_artifacts(from_id, to_id, &remap_map)?;
         self.store
             .reassign_workspace_sessions(from_id, to_id, &remap)
             .map_err(|e| EngineError(e.to_string()))?;
-        self.note_chat_hoist_aliases(from_id, to_id, &remap);
+        let codes = self.hoist_source_codes(from_id);
+        self.note_chat_hoist_aliases(from_id, to_id, &remap, codes);
         self.hoist_last_chat_surfaces(from_id, to_id, &remap);
         self.store.move_workspace_agents(from_id, to_id, &remap);
         let moved_findings = self.store.reassign_workspace_findings(from_id, to_id);
@@ -195,9 +197,10 @@ impl Engine {
                 }
             });
         }
-        if !focus.is_empty() {
-            self.set_workspace_chat_focus(to_id, &focus);
+        for (client, code) in &focused {
+            self.set_workspace_chat_focus(*client, to_id, code);
         }
+        let focus = focused.into_iter().next().map_or_else(String::new, |f| f.1);
         self.sync_chat_inbox();
         if let Some(dest) = self.store.workspace(to_id) {
             self.publish_loop_updated(to_id, dest.state.clone(), &dest.phase, dest.iteration);
@@ -271,20 +274,18 @@ impl Engine {
     /// Records host → dest tab keys so a send that still names the archived
     /// host follows the hoist. Only after the fallible moves, so a failed
     /// hoist does not steal routing.
-    fn note_chat_hoist_aliases(
+    pub(crate) fn note_chat_hoist_aliases(
         &self,
         from_id: &str,
         to_id: &str,
         remap: &BTreeMap<String, String>,
+        codes: Vec<String>,
     ) {
         if from_id.is_empty() || to_id.is_empty() || from_id == to_id {
             return;
         }
         let mut seen = HashSet::new();
-        let codes = self
-            .hoist_source_codes(from_id)
-            .into_iter()
-            .chain(remap.keys().cloned());
+        let codes = codes.into_iter().chain(remap.keys().cloned());
         let mut aliases = self.prs.chat_hoist_alias.lock();
         for code in codes {
             let code = code.trim().to_owned();

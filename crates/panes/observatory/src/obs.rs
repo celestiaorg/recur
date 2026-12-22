@@ -19,6 +19,7 @@ use recur_editor::view_state::{EditorViewMode, FileViewState};
 use recur_services::Services;
 use recur_view_core::AppState;
 use recur_view_core::prefs::{CodePanelKey, PanelKey, PanelSide, TerminalPlacement};
+use recur_view_review::file_list::WorkingIndex;
 use recur_view_review::review_diff::ReviewTab;
 use recur_view_review::surface::ReviewSurface;
 
@@ -42,7 +43,7 @@ pub struct ObservatoryProps {
     pub agent_tabs: bool,
     /// The host handles `FixFindings` (`onFixFindings`).
     pub can_fix_findings: bool,
-    /// The host handles `AddEditorMention` (`onAddEditorMention`).
+    /// The host handles `AddEditorMention` (`onAddEditorMention`) and `AddTerminalMention`.
     pub can_add_editor_mention: bool,
     /// Cover the editor and files while the worktree allocates; the chat stays usable.
     pub main_blocked: bool,
@@ -56,6 +57,7 @@ pub struct ObservatoryProps {
 type ReviewMemo = (Rc<Vec<String>>, Rc<Vec<CompiledGlob>>, Rc<Vec<String>>);
 type ExcludedMemo = (Rc<Vec<CompiledGlob>>, HashMap<String, bool>);
 type ChangedTreeMemo = (Rc<Vec<String>>, Rc<Vec<TreeEntry>>);
+type UncommittedMemo = (Vec<String>, Rc<Vec<CompiledGlob>>, Rc<Vec<String>>);
 /// The files matching the explorer's filter as a tree, and whether the matches were capped.
 pub(crate) type FilterTree = (Rc<Vec<TreeEntry>>, bool);
 type FilterTreeKey = (String, Rc<Vec<String>>, Option<Rc<Vec<String>>>);
@@ -77,7 +79,9 @@ pub(crate) struct PathsMemo {
     dir_status: Option<(u64, Rc<BTreeMap<String, String>>)>,
     /// Exclusion by path under the matchers it was tested against.
     excluded: Option<ExcludedMemo>,
-    /// The changed-files tree of the review paths it was built from.
+    /// The working status paths and excludes it was filtered from, and the uncommitted paths.
+    uncommitted: Option<UncommittedMemo>,
+    /// The changed-files tree of the explorer paths it was built from.
     changed_tree: Option<ChangedTreeMemo>,
     /// The diff stats and excludes it was totaled from, and the counts by file and folder.
     diff_counts: Option<DiffCountsMemo>,
@@ -127,6 +131,12 @@ pub enum ObservatoryEvent {
     },
     /// A browser capture's image chip for the composer, its page context in `capture`.
     AddBrowserCapture(recur_engine::view::chat::ChatAttachmentDraft),
+    /// A terminal tab for the draft, with its selected text (empty: just the tab).
+    AddTerminalMention {
+        id: String,
+        title: String,
+        selection: String,
+    },
     /// Put keys in the visible agent composer (`focusAgentComposer`).
     FocusAgentComposer,
     /// `leftPanel(visible)`: the agent transcript is on screen.
@@ -204,6 +214,8 @@ pub struct OpenRequest {
     pub from_disk: bool,
     pub start_col: usize,
     pub end_col: usize,
+    /// Leaves the center as it is: not shown, nor switched to the editor.
+    pub keep_center: bool,
 }
 
 impl OpenRequest {
@@ -217,6 +229,7 @@ impl OpenRequest {
             from_disk: false,
             start_col: 0,
             end_col: 0,
+            keep_center: false,
         }
     }
 
@@ -248,6 +261,11 @@ impl OpenRequest {
     pub fn cols(mut self, start: usize, end: usize) -> Self {
         self.start_col = start;
         self.end_col = end;
+        self
+    }
+
+    pub fn keep_center(mut self, on: bool) -> Self {
+        self.keep_center = on;
         self
     }
 }
@@ -381,6 +399,9 @@ pub struct Observatory {
     /// Tracked files with edits not in the index; a staged one is partly staged.
     pub(crate) unstaged_files: Vec<String>,
     pub(crate) browse_all: bool,
+    /// The Changed scope lists the uncommitted files instead of those changed since base.
+    pub(crate) scope_uncommitted: bool,
+    pub(crate) scope_menu: Option<(Entity<recur_ui::widgets::Select>, Subscription)>,
     pub(crate) scope_chosen: bool,
     pub(crate) changed_collapsed: BTreeSet<String>,
     /// Folders folded among the filter's matches (the tree's own folds stay as they are).
@@ -398,6 +419,9 @@ pub struct Observatory {
     pub(crate) show_tree_skeleton: bool,
     pub(crate) skeleton_timer: Option<Task<()>>,
     pub(crate) skipped_tree_for_create: bool,
+    /// Listings of the root that failed in a row, while it is tried again.
+    pub(crate) tree_failures: u32,
+    pub(crate) tree_retry: Option<Task<()>>,
     pub(crate) worktree_missing: bool,
     pub(crate) dir_not_found_since: HashMap<String, Instant>,
     pub(crate) files_scroll: ScrollHandle,
@@ -513,6 +537,7 @@ pub struct Observatory {
     pub(crate) media_zoom: Option<Entity<recur_content::AttachmentLightbox>>,
     /// The video pane's player (`paneVideo`), for the selected video file.
     pub(crate) video: Option<Entity<recur_content::video::VideoPlayer>>,
+    pub(crate) remote_video: crate::media::RemoteVideo,
     pub(crate) editor_subs: Vec<Subscription>,
     pub(crate) editor_fullscreen: bool,
     pub(crate) window_was_fullscreen: bool,
@@ -522,7 +547,7 @@ pub struct Observatory {
     pub(crate) last_window_fullscreen: bool,
 
     // ---- review ----
-    pub(crate) main_surface_pref: MainSurface,
+    pub(crate) main_surface_pref: Option<MainSurface>,
     pub(crate) review_unhid_for: String,
     pub(crate) review_tab: ReviewTab,
     pub(crate) review_refresh: u64,
@@ -605,7 +630,8 @@ pub struct Observatory {
     pub(crate) term_max_anim: Option<(OverlayRect, Instant)>,
     pub(crate) term_max_for_ws: String,
     pub(crate) term_slot_h: f32,
-    pub(crate) overlay_keep_editor_hidden: bool,
+    /// The maximized terminal came from the center column ([`Self::term_is_center`]).
+    pub(crate) overlay_keep_center: bool,
     /// The floating right panel's slide: sliding out (or back in), from how much of it was
     /// out, since when.
     pub(crate) side_slide: Option<(bool, f32, Instant)>,
@@ -707,6 +733,8 @@ impl Observatory {
             staged_files: Vec::new(),
             unstaged_files: Vec::new(),
             browse_all: false,
+            scope_uncommitted: false,
+            scope_menu: None,
             scope_chosen: false,
             changed_collapsed: BTreeSet::new(),
             files_filter_collapsed: BTreeSet::new(),
@@ -721,6 +749,8 @@ impl Observatory {
             show_tree_skeleton: false,
             skeleton_timer: None,
             skipped_tree_for_create: false,
+            tree_failures: 0,
+            tree_retry: None,
             worktree_missing: false,
             dir_not_found_since: HashMap::new(),
             files_scroll: ScrollHandle::new(),
@@ -814,6 +844,7 @@ impl Observatory {
             image: Default::default(),
             media_zoom: None,
             video: None,
+            remote_video: Default::default(),
             editor_subs: Vec::new(),
             editor_fullscreen: false,
             window_was_fullscreen: false,
@@ -821,7 +852,7 @@ impl Observatory {
             fs_exit_timer: None,
             fs_exit_hovered: false,
             last_window_fullscreen: false,
-            main_surface_pref: MainSurface::Editor,
+            main_surface_pref: None,
             review_unhid_for: String::new(),
             review_tab,
             review_refresh: 0,
@@ -889,7 +920,7 @@ impl Observatory {
             term_max_anim: None,
             term_max_for_ws: String::new(),
             term_slot_h: 0.,
-            overlay_keep_editor_hidden: false,
+            overlay_keep_center: false,
             side_slide: None,
             side_float_seen: None,
             narrow: false,
@@ -983,8 +1014,27 @@ impl Observatory {
 
     /// The view the center column shows.
     pub fn main_surface(&self, cx: &App) -> MainSurface {
-        if self.surface_available(self.main_surface_pref, cx) {
-            self.main_surface_pref
+        let surface = self
+            .main_surface_pref
+            .unwrap_or_else(|| self.default_surface(cx));
+        if self.surface_available(surface, cx) {
+            surface
+        } else {
+            MainSurface::Editor
+        }
+    }
+
+    /// The view before any was chosen: the review, except on the main working copy. The editor
+    /// holds the place until the session load says nothing was and the worktree exists: without
+    /// one the code service reads the project's own checkout.
+    fn default_surface(&self, cx: &App) -> MainSurface {
+        let worktree = self
+            .state
+            .read(cx)
+            .workspace(&self.props.workspace_id)
+            .is_some_and(|w| !w.is_main && !w.worktree_path.is_empty());
+        if worktree && self.session_load_settled {
+            MainSurface::Review
         } else {
             MainSurface::Editor
         }
@@ -1041,7 +1091,7 @@ impl Observatory {
     // ---- derived: dock chrome ----
 
     pub(crate) fn term_open(&self, cx: &App) -> bool {
-        self.state.read(cx).dock.is_open(&self.props.workspace_id)
+        self.state.read(cx).terminal_shown(&self.props.workspace_id)
     }
 
     pub(crate) fn term_maximized(&self, cx: &App) -> bool {
@@ -1053,8 +1103,9 @@ impl Observatory {
                 .is_maximized(&self.props.workspace_id)
     }
 
+    /// The center's other views are not on screen: it is hidden, or the terminal covers them.
     pub(crate) fn editor_hidden(&self, cx: &App) -> bool {
-        self.state.read(cx).editor_hidden(&self.props.workspace_id)
+        self.center_hidden(cx) || self.term_is_center(cx)
     }
 
     pub(crate) fn term_placement(&self, cx: &App) -> TerminalPlacement {
@@ -1066,14 +1117,29 @@ impl Observatory {
     /// The terminal is the center view, where its placement is in place of the editor: it
     /// covers the editor, the review and the pull request alike.
     pub(crate) fn term_is_center(&self, cx: &App) -> bool {
-        self.term_placement(cx) == TerminalPlacement::Center && self.editor_tucked(cx)
+        self.term_placement(cx) == TerminalPlacement::Center
+            && self.term_open(cx)
+            && (!self.term_overlaying() || self.overlay_keep_center)
     }
 
-    /// The terminal has the center column: [`Self::term_is_center`], or ⌥⌘E over the editor.
-    pub(crate) fn center_hidden(&self, cx: &App) -> bool {
-        self.editor_tucked(cx)
-            && (self.main_surface(cx) == MainSurface::Editor
-                || self.term_placement(cx) == TerminalPlacement::Center)
+    /// The center column is hidden and the left column has its width. It shows regardless while
+    /// nothing else would.
+    pub fn center_hidden(&self, cx: &App) -> bool {
+        self.center_kept_hidden(cx) && !self.portal_agent_to_pr(cx)
+    }
+
+    /// [`Self::center_hidden`], or it will be once the chat is back from PR detail: what the
+    /// agent does in the background must not show it.
+    pub fn center_kept_hidden(&self, cx: &App) -> bool {
+        self.state.read(cx).center_hidden(&self.props.workspace_id)
+            && self.has_left(cx)
+            && self.left_gutter_open()
+            && !self.props.main_blocked
+    }
+
+    /// The center shows this view (not hidden, nor covered by the terminal).
+    pub(crate) fn surface_showing(&self, s: MainSurface, cx: &App) -> bool {
+        self.main_surface(cx) == s && !self.term_is_center(cx) && !self.center_hidden(cx)
     }
 
     /// The right panel floats over the workspace as a flyout instead of taking a column (the
@@ -1104,23 +1170,15 @@ impl Observatory {
         self.term_max_phase != TermMaxPhase::Idle
     }
 
-    pub(crate) fn editor_tucked(&self, cx: &App) -> bool {
-        if self.term_overlaying() {
-            self.overlay_keep_editor_hidden
-        } else {
-            self.editor_hidden(cx)
-        }
-    }
-
     pub(crate) fn term_beside_layout(&self, cx: &App) -> bool {
-        self.term_open(cx) && self.term_beside(cx) && !self.editor_tucked(cx)
+        self.term_open(cx) && self.term_beside(cx) && !self.center_hidden(cx)
     }
 
-    /// The dock under every column, the full width of the Observatory.
+    /// The dock under the chat and the center, or under the chat alone while the center is
+    /// hidden.
     pub(crate) fn term_full_layout(&self, cx: &App) -> bool {
         self.term_open(cx)
-            && self.term_placement(cx) == TerminalPlacement::Full
-            && !self.editor_tucked(cx)
+            && (self.term_placement(cx) == TerminalPlacement::Full || self.center_hidden(cx))
     }
 
     // ---- derived: panels ----
@@ -1309,9 +1367,12 @@ impl Observatory {
         m
     }
 
-    /// [`crate::explorer::dir_status_index`] of the git status (memoized: every explorer row
-    /// reads it).
+    /// [`crate::explorer::dir_status_index`] of the git status, vs HEAD in the Uncommitted
+    /// scope (the since-base one memoized: every explorer row reads it).
     pub(crate) fn dir_status(&self) -> Rc<BTreeMap<String, String>> {
+        if self.scope_uncommitted && self.filter_changed() {
+            return Rc::new(crate::explorer::dir_status_index(&self.working_status));
+        }
         let key = self.paths_gen;
         let mut memo = self.paths_memo.borrow_mut();
         if let Some((k, v)) = &memo.dir_status
@@ -1343,9 +1404,9 @@ impl Observatory {
         x
     }
 
-    /// The tree of [`Observatory::review_paths`] (memoized).
+    /// The tree of [`Observatory::explorer_paths`] (memoized).
     pub(crate) fn changed_tree(&self, cx: &App) -> Rc<Vec<TreeEntry>> {
-        let paths = self.review_paths(cx);
+        let paths = self.explorer_paths(cx);
         let mut memo = self.paths_memo.borrow_mut();
         if let Some((p, t)) = &memo.changed_tree
             && Rc::ptr_eq(p, &paths)
@@ -1379,6 +1440,75 @@ impl Observatory {
         );
         memo.review = Some((scope, m, Rc::clone(&v)));
         v
+    }
+
+    /// The Changed scope's paths: the review paths, or the uncommitted ones.
+    pub(crate) fn explorer_paths(&self, cx: &App) -> Rc<Vec<String>> {
+        if self.scope_uncommitted {
+            self.uncommitted_paths(cx)
+        } else {
+            self.review_paths(cx)
+        }
+    }
+
+    /// The working status paths after the exclude globs, locale-sorted (memoized).
+    pub(crate) fn uncommitted_paths(&self, cx: &App) -> Rc<Vec<String>> {
+        let m = self.exclude_matchers(cx);
+        let mut memo = self.paths_memo.borrow_mut();
+        if let Some((raw, ex, v)) = &memo.uncommitted
+            && Rc::ptr_eq(ex, &m)
+            && self.working_status.keys().eq(raw.iter())
+        {
+            return v.clone();
+        }
+        let raw: Vec<String> = self.working_status.keys().cloned().collect();
+        let mut v: Vec<String> = raw
+            .iter()
+            .filter(|p| !is_excluded_by(p, &m))
+            .cloned()
+            .collect();
+        v.sort_by(|a, b| recur_code::collate::locale_compare(a, b));
+        let v = Rc::new(v);
+        memo.uncommitted = Some((raw, m, v.clone()));
+        v
+    }
+
+    /// The uncommitted files' checkboxes: the staged, and those staged with more edits on top.
+    pub(crate) fn working_index(&self) -> WorkingIndex {
+        let staged: HashSet<String> = self.staged_files.iter().cloned().collect();
+        WorkingIndex {
+            mixed: self
+                .unstaged_files
+                .iter()
+                .filter(|p| staged.contains(*p))
+                .cloned()
+                .collect(),
+            staged,
+            conflicted: self
+                .working_status
+                .iter()
+                .filter(|(_, st)| st.as_str() == "!")
+                .map(|(p, _)| p.clone())
+                .collect(),
+        }
+    }
+
+    /// The explorer stages and commits: the Uncommitted scope shows in a writable git tree.
+    pub(crate) fn explorer_commits(&self, cx: &App) -> bool {
+        self.scope_uncommitted && self.filter_changed() && self.is_git(cx) && self.tree_writable()
+    }
+
+    /// The explorer pins the commit composer: the review's Uncommitted tab is not showing it
+    /// in its file list (one view, mounted once a frame).
+    pub(crate) fn explorer_commit_foot(&self, cx: &App) -> bool {
+        self.explorer_commits(cx)
+            && self.working_dirty_count() > 0
+            && !(self.surface_showing(MainSurface::Review, cx)
+                && self.review_strip_tab(cx) == ReviewTab::Uncommitted
+                && self
+                    .review_surface
+                    .as_ref()
+                    .is_some_and(|r| r.read(cx).files_view().read(cx).sidebar_open()))
     }
 
     /// `+N −M` by changed file and by each folder over them, the excluded files left out as
@@ -1422,7 +1552,7 @@ impl Observatory {
         if q.is_empty() {
             return None;
         }
-        let changed = self.review_paths(cx);
+        let changed = self.explorer_paths(cx);
         let index = self
             .files_filter_index
             .clone()

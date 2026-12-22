@@ -17,7 +17,9 @@ const CREATE_WORKSPACE_SCHEMA: &str = r#"{
     "mode": {"type": "string", "enum": ["ask", "plan", "agent", "review", "loop"], "description": "Chat mode for the first tab (default agent). loop engages a workflow (the autopilot) with prompt as its goal"},
     "loop_id": {"type": "string", "description": "Bundle [[workflow]] id for mode=loop; defaults to Settings"},
     "policy_id": {"type": "string", "description": "Bundle [[policy]] id for mode=loop; defaults to Settings"},
-    "standalone": {"type": "boolean", "description": "true: an independent workspace that is never merged back here (its own branch off base_branch, its own PR). Default false: the workspace is a subagent of this one, branched off this branch; when it finishes you get a report and must call merge_child to land its work (or archive_child to close it). Scheduled runs and mode=loop default to standalone"}
+    "model": {"type": "string", "description": "Model for the new chat as provider/id from the model picker (e.g. claude-code/claude-sonnet-5-5). Omit to follow Settings"},
+    "standalone": {"type": "boolean", "description": "true: an independent workspace that is never merged back here (its own branch off base_branch, its own PR). Default false: the workspace is a subagent of this one, branched off this branch; when it finishes you get a report and must call merge_child to land its work (or archive_child to close it). Scheduled runs and mode=loop default to standalone"},
+    "attachments": {"type": "array", "items": {"type": "string"}, "description": "Optional ids of images the human attached in this chat (⟦attachment:id⟧) to send with the first message"}
   },
   "required": ["title", "prompt"]
 }"#;
@@ -30,7 +32,9 @@ static CREATE_WORKSPACE_IN: Shape = Shape::anon(&[
     field("mode", Ty::Str),
     field("loop_id", Ty::Str),
     field("policy_id", Ty::Str),
+    field("model", Ty::Str),
     field("standalone", Ty::OptBool),
+    field("attachments", Ty::List(&Ty::Str)),
 ]);
 
 pub struct CreateWorkspaceTool;
@@ -47,13 +51,13 @@ worktree from the base branch) and runs prompt on its first chat tab, or as a wo
 is loop. Use to fan work out into \
 independent workspaces, one per task. Give each a stable, descriptive title: a live \
 workspace in the project with the same title is returned instead of a duplicate, so \
-repeating the call is safe. Model and flags follow Settings (this chat vs that mode's default); Simplify follows this chat. The new \
+repeating the call is safe. model picks the new chat's model; without it Settings decide (this chat's model or that mode's default). Simplify follows this chat. The new \
 workspace runs on its own; this chat does not wait for it. Each call starts an agent \
-run: one child per distinct task, not extras. Prefer a child for anything beyond a very \
-simple change. By default the workspace is a subagent (child) \
+run: one child per distinct task, not extras. A child starts without this chat's context, so it pays off for independent tasks that can run in parallel or work that would flood this chat's context, not for work that depends on what this chat already knows. By default the workspace is a subagent (child) \
 of this one: it starts from this branch. When it finishes you get a report; call \
 merge_child to land its commits here, or archive_child to close it without merging. \
-Pass standalone=true for independent work that should ship on its own. From Ask Recur \
+Pass standalone=true for independent work that should ship on its own. Pass the human's \
+attached images on with attachments when they belong to the task. From Ask Recur \
 (no calling workspace) project_id is required and the workspace is always standalone."
     }
 
@@ -78,7 +82,9 @@ Pass standalone=true for independent work that should ship on its own. From Ask 
                 mode: a.str("mode").into(),
                 loop_id: a.str("loop_id").into(),
                 policy_id: a.str("policy_id").into(),
+                model: a.str("model").trim().into(),
                 standalone: a.opt_bool("standalone"),
+                attachments: a.strs("attachments"),
             },
         )
         .await)

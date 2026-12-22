@@ -1,6 +1,7 @@
 //! The shell with every view registered, as the desktop mounts it, on the typed service fakes over
 //! the e2e seed, with selector-driven input (`debug_selector` keys) for the home spec ports.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
@@ -33,14 +34,22 @@ pub fn boot<'a>(
     opts: Overrides,
     storage: LocalStorage,
 ) -> S<'a> {
+    let mut sd = Seed::e2e();
+    seed(&mut sd);
+    boot_on(cx, &Fake::new(sd, opts), storage)
+}
+
+pub fn boot_fake<'a>(cx: &'a mut TestAppContext, fake: &Arc<Fake>) -> S<'a> {
+    boot_on(cx, fake, LocalStorage::in_memory())
+}
+
+fn boot_on<'a>(cx: &'a mut TestAppContext, fake: &Arc<Fake>, storage: LocalStorage) -> S<'a> {
     let registry = registry();
     cx.update(|cx| {
         recur_app::init(&registry, cx);
         recur_ui::motion::freeze(cx);
     });
-    let mut sd = Seed::e2e();
-    seed(&mut sd);
-    let services = Fake::new(sd, opts).services();
+    let services = fake.services();
     let state = cx.update(|cx| AppState::install(services.clone(), storage, cx));
     let ctx = ViewContext {
         state: state.clone(),

@@ -869,7 +869,7 @@ impl SettingsView {
         self.prompts.err.clear();
         let epoch = self.vcx.state.read(cx).bundles_epoch;
         let load =
-            recur_view_chat::prompt_actions::PromptCatalog::load(&self.vcx.services, epoch, cx);
+            recur_view_chat::prompt_actions::PromptCatalog::load("", &self.vcx.services, epoch, cx);
         cx.spawn(async move |this, cx| {
             let list = load.await;
             let _ = this.update(cx, |this, cx| {

@@ -26,7 +26,7 @@ fn models_and_loops(s: &mut S) {
     assert!(s.has("sel:Review flags=High"));
     s.section("Workflows");
     assert!(s.has("sel:Workflow=recur.loops.pr"));
-    assert!(s.has("sel:Policy=Balanced"));
+    assert!(s.until(|s| s.has("sel:LOOP-2218 policy=Balanced")));
 }
 
 #[gpui::test]
@@ -401,8 +401,72 @@ fn loops_section_shows_loop_and_policy_pickers(cx: &mut TestAppContext) {
     s.open_settings();
     s.section("Workflows");
     assert!(s.has("sel:Workflow=recur.loops.pr"));
-    s.pick("Policy", "Balanced", "Aggressive");
-    assert!(s.has("sel:Policy=Aggressive"));
+    assert!(s.until(|s| s.has("sel:LOOP-2218 policy=Balanced")));
+    s.pick("LOOP-2218 policy", "Balanced", "Aggressive");
+    assert!(s.has("sel:LOOP-2218 policy=Aggressive"));
+    assert!(s.has("sel:LOOP-2231 policy=Balanced"), "others keep theirs");
+    let saved = s.saved();
+    assert_eq!(
+        saved.loop_policies.get("LOOP-2218").map(String::as_str),
+        Some("recur.policies.aggressive")
+    );
+}
+
+#[gpui::test]
+fn a_policy_is_edited_and_added_in_a_form(cx: &mut TestAppContext) {
+    let saved = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let list = saved.clone();
+    let opts = Overrides::default().save_policy(move |_, p| {
+        list.lock().push(p.clone());
+        Ok(p)
+    });
+    let mut s = with(cx, |_| {}, opts);
+    s.open_settings();
+    s.section("Workflows");
+    assert!(s.until(|s| s.has("btn:Edit Aggressive")));
+    s.click("btn:Edit Aggressive");
+    assert!(s.has("form-modal:Policy"));
+    assert!(!s.has("inp:Policy name"), "a shipped policy keeps its name");
+    assert!(s.has("btn:policy-save:off"), "nothing changed yet");
+    assert!(s.has("seg:Must fix:High:on") && s.has("seg:Must fix:Medium"));
+    s.click("seg:Must fix:Low");
+    assert!(s.has("seg:Must fix:Medium:on") && s.has("seg:Must fix:Info"));
+    assert!(
+        !s.has("num:Extra rounds=3"),
+        "only asked about when it asks"
+    );
+    s.click("seg:At the limit:Ask me");
+    assert!(s.has("num:Extra rounds=3"));
+    s.click("btn:Rounds less");
+    s.click("btn:policy-save");
+    assert!(s.until(|s| !s.has("form-modal:Policy")));
+    {
+        let p = saved.lock().remove(0);
+        assert_eq!(
+            (p.id.as_str(), p.fix_from.as_str(), p.max_rounds),
+            ("recur.policies.aggressive", "low", 5)
+        );
+        assert_eq!(
+            p.hint,
+            "Fix low and up; skip plan approval; escalate after 5 rounds"
+        );
+    }
+
+    s.click("btn:New policy");
+    assert!(s.has("btn:policy-save:off"), "it needs a name");
+    s.type_text("Night shift");
+    for _ in 0..5 {
+        if s.has("num:Rounds=1") {
+            break;
+        }
+        s.click("btn:Rounds less");
+    }
+    s.click("btn:Rounds less");
+    assert!(s.has("num:Rounds=1"), "never below one");
+    s.click("btn:policy-save");
+    assert!(s.until(|s| !s.has("form-modal:Policy")));
+    let p = saved.lock().remove(0);
+    assert_eq!((p.id.as_str(), p.name.as_str()), ("", "Night shift"));
 }
 
 #[gpui::test]
@@ -411,7 +475,8 @@ fn a_failed_policy_save_shows_an_error_toast(cx: &mut TestAppContext) {
     let mut s = with(cx, |_| {}, opts);
     s.open_settings();
     s.section("Workflows");
-    s.pick("Policy", "Balanced", "Aggressive");
+    assert!(s.until(|s| s.has("sel:LOOP-2218 policy=Balanced")));
+    s.pick("LOOP-2218 policy", "Balanced", "Aggressive");
     assert!(s.until(|s| s.toasted(ToastKind::Error, "")));
 }
 
@@ -569,4 +634,39 @@ fn terminals_page_toggle_shows_the_sidebar_row_and_route(cx: &mut TestAppContext
         .update(s.cx, |st, cx| st.set_terminal_prefs(|p| p.page = false, cx));
     assert_eq!(s.view(), ViewName::Briefing);
     assert!(!s.has("nav-terminals"));
+}
+
+#[gpui::test]
+fn a_copy_of_a_bundles_policy_is_reset_and_one_made_here_deleted(cx: &mut TestAppContext) {
+    let policy = |id: &str, name: &str| recur_services::api::PolicyInfo {
+        id: id.into(),
+        name: name.into(),
+        max_rounds: 3,
+        on_max_rounds: "escalate".into(),
+        bundle_name: "Policies".into(),
+        source_root: "user".into(),
+        ..Default::default()
+    };
+    let opts = Overrides::default().list_policies(move |_, ()| {
+        Ok(vec![
+            policy("team.policies.strict", "Strict"),
+            policy("user.policies.night-shift", "Night shift"),
+        ])
+    });
+    let mut s = with(cx, |_| {}, opts);
+    s.open_settings();
+    s.section("Workflows");
+    assert!(s.until(|s| s.has("btn:Edit Strict")));
+    s.click("btn:Edit Strict");
+    assert!(s.has("btn:Reset to defaults"));
+    assert!(s.has("num:Extra rounds=2"), "what a balanced run adds");
+    assert!(s.has("btn:policy-save:off"), "nothing changed yet");
+    s.keys("escape");
+    s.click("btn:Edit Night shift");
+    s.click("btn:Delete");
+    let epoch = s.state.read_with(s.cx, |s, _| s.bundles_epoch);
+    s.click("btn:policy-remove-yes");
+    assert!(s.until(|s| !s.has("form-modal:Policy")));
+    let now = s.state.read_with(s.cx, |s, _| s.bundles_epoch);
+    assert_eq!(now, epoch + 1, "open workspaces reload their pickers");
 }

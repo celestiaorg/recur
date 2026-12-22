@@ -12,6 +12,7 @@ gpui-kit.workspace = true
 recur-ui.workspace = true
 recur-content.workspace = true
 recur-services.workspace = true
+recur-bundles.workspace = true
 recur-domain.workspace = true
 recur-engine.workspace = true
 recur-agent.workspace = true

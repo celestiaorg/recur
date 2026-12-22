@@ -11,6 +11,7 @@ pub mod notify;
 pub mod open_boot;
 pub mod openipc;
 pub mod osfonts;
+pub mod pairing;
 pub mod power;
 pub mod updater;
 pub mod window_state;

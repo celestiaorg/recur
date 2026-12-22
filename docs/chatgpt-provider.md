@@ -106,3 +106,16 @@ mise run check
 cargo test -p recur-provider-chatgpt -p recur-provider-compatible
 cargo test -p recur-view-settings openai
 ```
+
+## Sandboxes
+
+A sandbox's engine runs this loop itself, in the box, with its tools in
+process (`docs/places.md`, Sandboxes). The box's `chatgpt-auth.json` has a
+stand-in of the Manager's active account (its account and workspace ids, a
+stand-in access token, an expiry in 2100, so the box never refreshes), and
+its settings the account and its models (`providers/chatgpt/src/sandbox.rs`).
+Its requests to `chatgpt.com/backend-api/codex/responses` and `/models` go
+through the box's proxy to the Manager's model proxy, which swaps the
+stand-in for the access token and `ChatGPT-Account-Id` of the Manager's own
+login here, refreshed as any turn here refreshes it.
+

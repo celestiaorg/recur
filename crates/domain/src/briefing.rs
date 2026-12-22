@@ -227,6 +227,9 @@ pub struct OpenAsk {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub agent_code: String,
     pub summary: String,
+    /// The child workspace that asked; empty for the workspace itself.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub workspace_id: String,
 }
 
 /// A session header without transcript (title, mode, recency).

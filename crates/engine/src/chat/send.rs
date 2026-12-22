@@ -1,6 +1,7 @@
 //! The chat send pipeline: one turn of a workspace coding-agent tab.
 //!
-//! Per tab, sends are FIFO by ticket. A text follow-up steers a live turn
+//! Per tab, sends are FIFO by ticket, except that a hidden notice lets later
+//! sends pass while it waits out a live turn. A text follow-up steers a live turn
 //! (with the life lock released: Claude acks after the next tool result and
 //! switch_mode needs the lock); otherwise the send waits out the live
 //! predecessor, applies any fork inject, registers its turn atomically with
@@ -11,9 +12,10 @@ use std::time::Instant;
 
 use recur_agent::attach::DISPLAY_HIDDEN_SENTINEL;
 use recur_agent::{AgentEvent, Flags, TurnRequest, TurnResult, UserImage};
+use recur_agent_tools::names::mcp;
 use recur_domain::{
     AgentRole, CHAT_MODE_AGENT, CHAT_MODE_LOOP, CHAT_MODE_PLAN, ChatAttachment,
-    normalize_chat_mode, run_active,
+    normalize_chat_mode, parse_model_ref, run_active,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -119,6 +121,14 @@ impl Drop for TurnCleanup<'_> {
 }
 
 impl Engine {
+    /// Why a chat takes no message: the workspace moved, or is gone.
+    pub(crate) fn chat_refused(&self, workspace_id: &str) -> String {
+        match self.refusal(workspace_id) {
+            Some(r) => r.to_string(),
+            None => WORKSPACE_GONE.into(),
+        }
+    }
+
     /// One turn of a workspace coding-agent tab (PA, PA2, …; empty = PA)
     /// in the worktree. The provider keeps its own system prompt; the tab's
     /// mode shapes tools (agent = read + edit; ask/plan/review read-only).
@@ -262,10 +272,48 @@ impl Engine {
         let slot = Arc::clone(&ticket.slot);
         let retry = is_chat_retry_display(display_text);
         let continuation = is_mode_switch_continue_display(display_text);
-        let Some(mut ws) = self.store.workspace(workspace_id) else {
-            return WORKSPACE_GONE.into();
-        };
+        // An agent-to-agent notice (hidden display: a subagent report) never
+        // steers: injected mid-reasoning it gets skimmed. It runs as its own
+        // turn on the same session, and gives its ticket back while a live
+        // turn runs so the human's follow-ups still reach that turn. Those may
+        // change the tab's picks, so the notice takes them after the wait.
+        let notice = display_text.starts_with(DISPLAY_HIDDEN_SENTINEL);
         let mut mode = self.resolve_chat_mode(workspace_id, code, mode);
+        let picks;
+        let (mut model, mut flags) = (model, flags);
+        if notice && mode != CHAT_MODE_LOOP {
+            slot.claim(ticket.seq).await;
+            while let Some(ended) = self.chat_turn_ended(workspace_id, code) {
+                ticket.settle().await;
+                ended.cancelled().await;
+                if slot.stop_gen() != stop_gen {
+                    return CHAT_STOPPED_REPLY.into();
+                }
+                ticket.seq = slot.begin().0;
+                ticket.pending = true;
+                slot.claim(ticket.seq).await;
+            }
+            picks = self.workspace_chat_selection(workspace_id, code);
+            if !picks.0.is_empty() {
+                (model, flags) = (&picks.0, Some(&picks.1));
+            }
+            // Loop picked but not engaged yet: only the human's own message
+            // may engage it.
+            let engaged = self
+                .store
+                .workspace(workspace_id)
+                .is_some_and(|ws| self.loop_engaged(&ws, code));
+            let picked = self.resolve_chat_mode(workspace_id, code, &picks.2);
+            if picked != CHAT_MODE_LOOP || engaged {
+                mode = picked;
+            }
+        }
+        let Some(mut ws) = self.store.workspace(workspace_id) else {
+            return self.chat_refused(workspace_id);
+        };
+        if !continuation && let Err(e) = self.check_owner(workspace_id) {
+            return e.0;
+        }
         if ws.is_pr_chat_host() && (mode == CHAT_MODE_AGENT || mode == CHAT_MODE_LOOP) {
             return "Create a workspace from this pull request to edit files in Agent or Autopilot. Ask, Plan, and Review still work from the project checkout.".into();
         }
@@ -280,6 +328,22 @@ impl Engine {
             };
         }
         if !retry && mode == CHAT_MODE_LOOP {
+            if !self.loop_engaged(&ws, code) {
+                // An earlier send may still be engaging the workflow: wait, so
+                // this one reaches its conductor.
+                let open = self.store.agent(workspace_id, code).is_some();
+                slot.claim(ticket.seq).await;
+                if slot.stop_gen() != stop_gen {
+                    return CHAT_STOPPED_REPLY.into();
+                }
+                if open && self.store.agent(workspace_id, code).is_none() {
+                    return String::new();
+                }
+                let Some(now) = self.store.workspace(workspace_id) else {
+                    return self.chat_refused(workspace_id);
+                };
+                ws = now;
+            }
             return self
                 .send_loop_chat_message(ws, code, &text, attachments, display_text)
                 .await;
@@ -289,7 +353,7 @@ impl Engine {
             if continuation {
                 self.uncount_mode_remount(workspace_id, code);
             }
-            return WORKSPACE_GONE.into();
+            return self.chat_refused(workspace_id);
         }
         let mut cleanup = TurnCleanup {
             eng: self,
@@ -377,7 +441,9 @@ impl Engine {
         // Persist mode + model + flags before the turn runs so a mid-turn
         // reload never reads a stale config.
         self.ensure_pair_agent(workspace_id, code, &model);
-        self.remember_pair_chat_selection(workspace_id, code, &model, Some(&flags), &mode, None);
+        // A notice keeps the tab's own mode pick.
+        let keep = if notice { "" } else { mode.as_str() };
+        self.remember_pair_chat_selection(workspace_id, code, &model, Some(&flags), keep, None);
 
         // The nudge is computed before the provisional title lands (the
         // workspace would already read as named). Retry skips naming.
@@ -458,8 +524,8 @@ impl Engine {
             self.mark_native_history_cutoff(workspace_id, code);
         }
         let mut resume = String::new();
-        if !isolate && let Some(a) = self.store.agent(workspace_id, code) {
-            resume = a.session_id;
+        if !isolate {
+            resume = self.chat_resume_handle(workspace_id, code);
         }
 
         let nested = !ws.parent_id.trim().is_empty();
@@ -484,7 +550,12 @@ impl Engine {
                 ),
                 &nudge,
             ),
-            turn_append_prompt: subject.clone(),
+            turn_append_prompt: match parse_model_ref(&model).to_string() {
+                m if !m.is_empty() && shape.tools.iter().any(|t| t == mcp::CREATE_WORKSPACE) => {
+                    join_append_prompt(&subject, &format!("This chat runs on {m}."))
+                }
+                _ => subject.clone(),
+            },
             allowed_tools: Some(shape.tools.clone()),
             prompt: prompt.clone(),
             display_text: if retry {
@@ -518,12 +589,8 @@ impl Engine {
         life = relocked;
         if !held {
             slot.finish(slot.lock());
-            return WORKSPACE_GONE.into();
+            return self.chat_refused(workspace_id);
         }
-        // An agent-to-agent notice (hidden display: a subagent report) never
-        // steers: injected mid-reasoning it gets skimmed. It runs as its own
-        // turn on the same session.
-        let notice = display_text.starts_with(DISPLAY_HIDDEN_SENTINEL);
         let mut steered = false;
         if !retry && !resume_turn && !notice && !continuation && !isolate && imgs.is_empty() {
             let ui = if display.is_empty() { &text } else { &display };
@@ -542,7 +609,7 @@ impl Engine {
             life = relocked;
             if !held {
                 slot.finish(slot.lock());
-                return WORKSPACE_GONE.into();
+                return self.chat_refused(workspace_id);
             }
         }
         {
@@ -566,7 +633,7 @@ impl Engine {
                 life = relocked;
                 if !held {
                     slot.finish(slot.lock());
-                    return WORKSPACE_GONE.into();
+                    return self.chat_refused(workspace_id);
                 }
                 let held = slot.lock();
                 if slot.stop_gen() != stop_gen {
@@ -575,11 +642,7 @@ impl Engine {
                 }
             }
             if !isolate {
-                resume = self
-                    .store
-                    .agent(workspace_id, code)
-                    .map(|a| a.session_id)
-                    .unwrap_or_default();
+                resume = self.chat_resume_handle(workspace_id, code);
                 req.resume_session = resume.clone();
                 req.refresh_standing =
                     self.refresh_standing(workspace_id, code, &mode, display_text, &resume);
@@ -600,7 +663,7 @@ impl Engine {
                     None => {
                         slot.finish(held);
                         if self.workspace_remove_blocks_chat(workspace_id) {
-                            return WORKSPACE_GONE.into();
+                            return self.chat_refused(workspace_id);
                         }
                         return String::new();
                     }
@@ -610,7 +673,7 @@ impl Engine {
                     Some(t) => t,
                     None => {
                         slot.finish(held);
-                        return WORKSPACE_GONE.into();
+                        return self.chat_refused(workspace_id);
                     }
                 }
             };

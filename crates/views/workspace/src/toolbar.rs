@@ -76,7 +76,10 @@ impl DockToolbar {
             cx.guarded_subscribe(&loops, |t, _, ev: &LoopPolicyEvent, cx| {
                 let _ = t.view.update(cx, |v, cx| {
                     let (l, p) = match ev {
-                        LoopPolicyEvent::Loop(id) => (id.clone(), v.dock_policy_id(cx)),
+                        LoopPolicyEvent::Loop(id) => (
+                            id.clone(),
+                            recur_engine::view::loops::default_policy_id(v.settings(cx), id),
+                        ),
                         LoopPolicyEvent::Policy(id) => (v.dock_loop_id(cx), id.clone()),
                     };
                     v.persist_loop_policy(&l, &p, cx).detach();
@@ -109,11 +112,11 @@ impl DockToolbar {
         let t = Theme::of(cx).tokens;
         let busy = v.composer_busy(cx);
         let ma = v.active_code() == "MA";
-        let (main, pr) = (v.is_main(cx), v.is_pr_host(cx));
+        let pr = v.is_pr_host(cx);
         let (opts, value) = if ma {
             (ChatMode::options(false, false), ChatMode::Loop)
         } else {
-            (ChatMode::options(main || pr, pr), v.chat_mode(cx))
+            (ChatMode::options(pr, pr), v.chat_mode(cx))
         };
         // `@container chat-in`: the dock's content width, less `.chat-dock` and `.chat-in` box.
         let chat_in = {
@@ -124,6 +127,7 @@ impl DockToolbar {
                 .get(&CodePanelKey::Maestro)
                 .copied()
                 .unwrap_or(PanelSide::Left);
+            let side_is_left = side == PanelSide::Left;
             let w = s.panels.size(if side == PanelSide::Right {
                 PanelKey::ObsSide
             } else {
@@ -133,6 +137,15 @@ impl DockToolbar {
             let vw = f32::from(window.viewport_size().width);
             let dock = if vw <= recur_view_observatory::style::NARROW_MAX_W {
                 vw
+            } else if let Some(side) = v.observatory().read(cx).beside_chat_alone(cx)
+                && side_is_left
+            {
+                let rail = if s.rail_collapsed {
+                    0.
+                } else {
+                    s.panels.size(PanelKey::Rail)
+                };
+                vw - rail - side
             } else {
                 w - 1.
             };
@@ -179,7 +192,7 @@ impl DockToolbar {
         };
         match pickers {
             Pickers::Loop => {
-                let settings = v.state.read(cx).settings.clone();
+                let settings = v.settings(cx).cloned();
                 let loops = enabled_loops(&v.catalog_loops, settings.as_ref());
                 let policies = enabled_policies(&v.catalog_policies, settings.as_ref());
                 let (l, p) = (v.dock_loop_id(cx), v.dock_policy_id(cx));
@@ -198,7 +211,7 @@ impl DockToolbar {
             Pickers::Pending | Pickers::None => {}
         }
         let simplify_on = v.simplify_on(cx);
-        let simplify_disabled = busy || v.state.read(cx).settings.is_none();
+        let simplify_disabled = busy || v.settings(cx).is_none();
         if (pickers, simplify_on, simplify_disabled, narrow)
             != (
                 self.pickers,

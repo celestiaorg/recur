@@ -28,7 +28,7 @@ export RECUR_UPDATE_MANIFEST_URL="${RECUR_UPDATE_URL:-}"
 export RECUR_LICENSES_MD="$ROOT/target/licenses.md"
 
 build() {
-  cargo build --release --locked -p recur-desktop -p recur-cli "$@"
+  cargo build --release --locked -p recur-desktop -p recur-cli -p recur-host "$@"
 }
 
 build_slice() {
@@ -49,7 +49,7 @@ if [ "${UNIVERSAL:-}" = true ]; then
   if [ "${PREBUILT:-}" != true ]; then
     for t in aarch64-apple-darwin x86_64-apple-darwin; do build_slice "$t"; done
   fi
-  for bin in recur recur-cli; do
+  for bin in recur recur-cli recur-host; do
     lipo -create -output "$APP/Contents/MacOS/$bin" \
       "$ROOT/target/aarch64-apple-darwin/release/$bin" "$ROOT/target/x86_64-apple-darwin/release/$bin"
     # Slices downloaded from a workflow artifact lost their executable bit.
@@ -57,7 +57,9 @@ if [ "${UNIVERSAL:-}" = true ]; then
   done
 else
   build
-  cp "$ROOT/target/release/recur" "$ROOT/target/release/recur-cli" "$APP/Contents/MacOS/"
+  for bin in recur recur-cli recur-host; do
+    cp "$ROOT/target/release/$bin" "$APP/Contents/MacOS/"
+  done
 fi
 
 cp "$ROOT/build/darwin/icons.icns" "$APP/Contents/Resources/"
@@ -66,9 +68,9 @@ cp "$ROOT/build/darwin/Info.plist" "$APP/Contents/"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "${VERSION%%+*}" "$APP/Contents/Info.plist"
 
-# Signed inside-out: the CLI, then the bundle (which seals the app binary).
+# Signed inside-out: the CLI and the host, then the bundle (which seals the app binary).
 if [ -n "${SIGN_IDENTITY:-}" ]; then
-  for target in "$APP/Contents/MacOS/recur-cli" "$APP"; do
+  for target in "$APP/Contents/MacOS/recur-cli" "$APP/Contents/MacOS/recur-host" "$APP"; do
     codesign --force --sign "$SIGN_IDENTITY" --timestamp --options runtime \
       ${ENTITLEMENTS:+--entitlements "$ENTITLEMENTS"} "$target"
   done
@@ -80,7 +82,7 @@ if [ -n "${SIGN_IDENTITY:-}" ]; then
   fi
 else
   ID="${RECUR_SIGN_IDENTITY:--}"
-  codesign --force --sign "$ID" "$APP/Contents/MacOS/recur-cli"
+  codesign --force --sign "$ID" "$APP/Contents/MacOS/recur-cli" "$APP/Contents/MacOS/recur-host"
   codesign --force --deep --sign "$ID" "$APP"
 fi
 codesign --verify --deep --strict "$APP"

@@ -966,6 +966,26 @@ async fn ensure_mcp_retries_after_failure_and_register_scopes_tools() {
     te.close().await;
 }
 
+/// The call limit is the current turn's CLI's, not the last one's.
+#[tokio::test]
+async fn a_call_limit_does_not_outlive_its_provider() {
+    let hold = std::time::Duration::from_secs(45);
+    let key = crate::codes::chat_turn_key("W1", "PA");
+    let in_process = ScriptedProvider::new(Vec::new()).imitating(Arc::new(
+        recur_provider_compatible::CompatibleProvider::new(Default::default()),
+    ));
+    for provider in [claude(), Arc::new(in_process) as Arc<dyn Provider>] {
+        let te = TestEngine::new(Some(provider));
+        te.engine.mcp_call_holds.lock().insert(key.clone(), hold);
+        te.engine
+            .register_mcp("W1", "PA", "PA", &[], "sonnet")
+            .await
+            .unwrap();
+        assert!(!te.engine.mcp_call_holds.lock().contains_key(&key));
+        te.close().await;
+    }
+}
+
 /// A bind failure is not remembered, so Retry can work once the condition
 /// clears.
 #[tokio::test]
@@ -1493,4 +1513,26 @@ async fn mirroring_runner_retry_resolves_user_message_id() {
         "a retry reuses the recorded row"
     );
     te.close().await;
+}
+
+#[tokio::test]
+async fn a_sandbox_without_its_manager_says_so_instead_of_running() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let r = Arc::clone(&ran);
+    let p = ScriptedProvider::new(vec![]).on_run(move |_| {
+        r.fetch_add(1, Ordering::SeqCst);
+    });
+    let (te, ws, _repo) = engine_with(Arc::new(p)).await;
+    let away = Arc::new(parking_lot::Mutex::new(None::<String>));
+    let a = Arc::clone(&away);
+    te.engine.in_sandbox(Arc::new(move || a.lock().clone()));
+    let tok = CancellationToken::new();
+    let spec = || coder_spec(&ws, "claude-sonnet-5", "go");
+    te.engine.run_agent(&tok, spec()).await.unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+    *away.lock() = Some("M1 is not connected.".into());
+    let e = te.engine.run_agent(&tok, spec()).await.unwrap_err();
+    assert_eq!(e.message, "M1 is not connected.");
+    assert_eq!(e.kind, ErrorKind::Transient);
+    assert_eq!(ran.load(Ordering::SeqCst), 1, "the agent never started");
 }

@@ -755,6 +755,11 @@ pub fn modal_scrim(window: &Window, panel: impl IntoElement) -> Div {
     vh_scrim(22., None, window, panel).px(px(16.)).pb(px(24.))
 }
 
+/// The modal scrim with its panel centered in the window, 24px from its edges at least.
+pub fn modal_scrim_centered(panel: impl IntoElement) -> Div {
+    scrim().items_center().p(px(24.)).px(px(16.)).child(panel)
+}
+
 /// `.palette-bg` around a [`palette_panel`] (`max-height: 64vh`).
 pub fn palette_scrim(window: &Window, panel: impl IntoElement) -> Div {
     vh_scrim(11., Some(64.), window, panel)

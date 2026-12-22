@@ -11,6 +11,7 @@ use recur_view_review::review_diff::ReviewTab;
 use serde_json::json;
 
 use super::harness::*;
+use crate::model::MainSurface;
 
 type Shared<T> = Arc<parking_lot::Mutex<T>>;
 
@@ -211,7 +212,7 @@ async fn typing_in_a_card_marks_it_unsaved_and_cmd_s_saves_it(cx: &mut TestAppCo
     );
     assert!(h.has("df-unsaved:src/a.go"));
     assert!(!h.has("df-unsaved:src/b.go"));
-    h.keys("cmd-s");
+    h.keys("secondary-s");
     h.wait(50);
     let want = "xpackage a\n// one\n";
     assert_eq!(tree.writes.lock().clone(), [strings(&["src/a.go", want])]);
@@ -228,6 +229,27 @@ async fn typing_in_a_card_marks_it_unsaved_and_cmd_s_saves_it(cx: &mut TestAppCo
     });
     assert_eq!(add, Some(2));
     assert_eq!(card_doc(&mut h, "src/a.go").as_deref(), Some(want));
+}
+
+#[gpui::test]
+async fn editing_a_card_in_the_default_review_reopens_on_the_review(
+    cx: &mut TestAppContext,
+    restarted: &mut TestAppContext,
+) {
+    let tree = Tree::new(&[("src/a.go", "package a\n", "package a\n// one\n")]);
+    let store = SessionStore::default();
+    let opts = || store.install(tree.opts());
+    let mut h = mount_unchosen(cx, |_| {}, opts(), |_| {}, |_| {});
+    h.click("obs-left-toggle");
+    h.update(|o, _, cx| o.set_review_tab(ReviewTab::Uncommitted, cx));
+    h.settle();
+    focus_card(&mut h, "src/a.go");
+    h.type_text("x");
+    debounce(&mut h);
+    h.quit();
+    assert_eq!(store.0.lock()[WS].open_files, Some(strings(&["src/a.go"])));
+    let mut h = mount_unchosen(restarted, |_| {}, opts(), |_| {}, |_| {});
+    assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Review);
 }
 
 #[gpui::test]
@@ -316,7 +338,7 @@ async fn a_card_and_the_editor_tab_of_its_file_share_one_buffer(cx: &mut TestApp
     // Back in the editor, a key there shows in the card.
     toggle_review(&mut h);
     h.focus_editor();
-    h.keys("cmd-end");
+    h.keys("secondary-end");
     h.type_text("!");
     debounce(&mut h);
     toggle_review(&mut h);
@@ -332,9 +354,112 @@ async fn editing_a_checked_file_leaves_it_partly_staged(cx: &mut TestAppContext)
     assert!(h.has("fl-check:src/a.go:On"));
     focus_card(&mut h, "src/a.go");
     h.type_text("y");
-    h.keys("cmd-s");
+    h.keys("secondary-s");
     h.wait(crate::obs::REVIEW_REFRESH_MS + 50);
     assert!(h.has("fl-check:src/a.go:Mixed"), "not staged again");
     let staged: HashSet<String> = tree.staged.lock().iter().cloned().collect();
     assert_eq!(staged, ["src/a.go".to_string()].into());
+}
+
+fn reload_from_review(h: &mut H) {
+    h.update(|o, window, cx| o.reload_from_disk(window, cx));
+    h.cx.pending_prompt().expect("a confirm");
+    h.cx.simulate_prompt_answer("Reload");
+    h.wait(600);
+}
+
+#[gpui::test]
+async fn reloading_from_review_discards_the_cards_unsaved_text(cx: &mut TestAppContext) {
+    let disk = "package a\n// one\n";
+    let tree = Tree::new(&[("src/a.go", "package a\n", disk)]);
+    // Once past the doc-change debounce, once within it.
+    let mut h = mount(cx, tree.opts(), |_| {}, |_| {});
+    h.click("obs-left-toggle");
+    h.update(|o, window, cx| {
+        o.open_path(crate::obs::OpenRequest::new("src/a.go"), window, cx)
+            .detach()
+    });
+    h.settle();
+    for past_debounce in [true, false] {
+        toggle_review(&mut h);
+        focus_card(&mut h, "src/a.go");
+        h.type_text("KEEPME");
+        if past_debounce {
+            debounce(&mut h);
+        }
+        reload_from_review(&mut h);
+        assert_eq!(h.editor_doc(), disk);
+        assert!(!h.read(|o, _| o.dirty() || o.tab_is_dirty("src/a.go")));
+    }
+}
+
+/// A card's editor is as tall as its file: a scroll plans the lines on screen, not all of them.
+#[gpui::test]
+async fn a_long_card_draws_only_the_lines_on_screen(cx: &mut TestAppContext) {
+    let disk = lines(2000, "disk");
+    let tree = Tree::new(&[("src/long.go", "", disk.as_str())]);
+    let mut h = wide(cx, &tree);
+    for top in [0., 9000., 20000.] {
+        h.update(move |o, window, cx| {
+            let r = o.review_surface.clone().expect("review");
+            let files = r.read(cx).files_view().clone();
+            files.update(cx, |f, _| f.stack().pane.set_scroll_top(top));
+            window.refresh();
+        });
+        h.settle();
+        let (first, last) = h.read(|o, cx| {
+            let e = o.card_editor_for("src/long.go").expect("card editor");
+            e.read(cx).visible_lines()
+        });
+        assert!(last - first < 200, "{first}..{last} at {top}");
+        assert_eq!(first > 100, top > 0., "{first}..{last} at {top}");
+    }
+}
+
+/// Cards above the viewport loading their editors (and dropping them) leave the ones on screen
+/// where the scroll put them.
+#[gpui::test]
+async fn cards_on_screen_move_only_with_the_scroll(cx: &mut TestAppContext) {
+    let files: Vec<(String, String)> = (0..24)
+        .map(|i| (format!("src/f{i:02}.go"), lines(3 + (i * 7) % 30, "disk")))
+        .collect();
+    let refs: Vec<(&str, &str, &str)> = files
+        .iter()
+        .map(|(p, d)| (p.as_str(), "", d.as_str()))
+        .collect();
+    let mut h = wide(cx, &Tree::new(&refs));
+    let pane = h.read(|o, cx| {
+        let r = o.review_surface.as_ref().expect("review").read(cx);
+        r.files_view().read(cx).stack().pane.clone()
+    });
+    let tops = |h: &mut H| -> BTreeMap<String, f32> {
+        h.settle();
+        let view = h.cx.debug_bounds("diffscroll").expect("pane");
+        files
+            .iter()
+            .filter_map(|(p, _)| {
+                let sel: &'static str = Box::leak(format!("cfile:live:{p}").into_boxed_str());
+                let b = h.cx.debug_bounds(sel)?;
+                (b.top() > view.top() && b.top() < view.bottom())
+                    .then(|| (p.clone(), f32::from(b.top())))
+            })
+            .collect()
+    };
+    let mut compared = 0;
+    for d in std::iter::repeat_n(250., 16).chain(std::iter::repeat_n(-200., 20)) {
+        let before = tops(&mut h);
+        let from = pane.scroll_top();
+        pane.set_scroll_top(from + d);
+        let moved = pane.scroll_top() - from;
+        for (p, top) in tops(&mut h) {
+            if let Some(was) = before.get(&p) {
+                compared += 1;
+                assert!(
+                    (top - (was - moved)).abs() < 1.1,
+                    "{p}: {was} - {moved}, {top}"
+                );
+            }
+        }
+    }
+    assert!(compared > 10, "only {compared} cards compared");
 }

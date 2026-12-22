@@ -18,10 +18,10 @@ use gpui_kit::{
     Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
-use recur_services::api::GLOBAL_TERMINALS;
+use recur_services::api::{GLOBAL_TERMINALS, TerminalService};
 use recur_services::{AppEvent, Services};
 use recur_terminal_view::{
-    FindBarEvent, TerminalBackend, TerminalEvent, TerminalFindBar, TerminalOptions,
+    BackendCall, FindBarEvent, TerminalBackend, TerminalEvent, TerminalFindBar, TerminalOptions,
     TerminalPrefs as FontPrefs, TerminalThemeInfo, TerminalView, ThemeContext,
     resolve_terminal_font,
 };
@@ -37,41 +37,69 @@ use recur_view_core::run::{run_label, workspace_run, workspace_runs};
 use recur_view_core::{AppState, call};
 use recur_view_review::style::hsla;
 
-/// Session calls a pane makes, through `TerminalService` (the desktop's PTY manager behind it).
+use crate::obs::ObservatoryEvent;
+
+/// Session calls a pane makes, through `TerminalService`: the desktop's PTY manager, or another
+/// machine's.
 pub struct ServicesBackend(pub Services);
 
+impl ServicesBackend {
+    fn call<F: Future<Output = recur_services::Result<()>> + Send>(
+        &self,
+        id: &str,
+        f: impl FnOnce(Arc<dyn TerminalService>, String) -> F + Send + 'static,
+    ) -> BackendCall {
+        let (t, id) = (self.0.terminal.clone(), id.to_string());
+        Box::pin(async move {
+            let _ = f(t, id).await;
+        })
+    }
+}
+
 impl TerminalBackend for ServicesBackend {
-    fn attach(&self, id: &str) -> Result<Vec<u8>, String> {
-        let b64 = futures::executor::block_on(self.0.terminal.attach_terminal(id))
-            .map_err(|e| e.message)?;
-        base64::engine::general_purpose::STANDARD
-            .decode(b64.as_bytes())
-            .map_err(|e| e.to_string())
+    fn attach(&self, id: &str) -> BackendCall<Result<Vec<u8>, String>> {
+        let (t, id) = (self.0.terminal.clone(), id.to_string());
+        Box::pin(async move {
+            let b64 = t.attach_terminal(&id).await.map_err(|e| e.message)?;
+            base64::engine::general_purpose::STANDARD
+                .decode(b64.as_bytes())
+                .map_err(|e| e.to_string())
+        })
     }
 
-    fn detach(&self, id: &str) {
-        let _ = futures::executor::block_on(self.0.terminal.detach_terminal(id));
+    fn detach(&self, id: &str) -> BackendCall {
+        self.call(id, |t, id| async move { t.detach_terminal(&id).await })
     }
 
-    fn ack(&self, id: &str, n: usize) {
-        let _ = futures::executor::block_on(self.0.terminal.ack_terminal(id, n as i64));
+    fn ack(&self, id: &str, n: usize) -> BackendCall {
+        self.call(id, move |t, id| async move {
+            t.ack_terminal(&id, n as i64).await
+        })
     }
 
-    fn write(&self, id: &str, data: &[u8]) {
-        let s = String::from_utf8_lossy(data);
-        let _ = futures::executor::block_on(self.0.terminal.write_terminal(id, &s));
+    fn write(&self, id: &str, data: &[u8]) -> BackendCall {
+        let s = String::from_utf8_lossy(data).into_owned();
+        self.call(id, |t, id| async move { t.write_terminal(&id, &s).await })
     }
 
-    fn resize(&self, id: &str, cols: u16, rows: u16) {
-        let _ = futures::executor::block_on(self.0.terminal.resize_terminal(
-            id,
-            i64::from(cols),
-            i64::from(rows),
-        ));
+    fn resize(&self, id: &str, cols: u16, rows: u16) -> BackendCall {
+        self.call(id, move |t, id| async move {
+            t.resize_terminal(&id, i64::from(cols), i64::from(rows))
+                .await
+        })
     }
 
-    fn clear_replay(&self, id: &str) {
-        let _ = futures::executor::block_on(self.0.terminal.clear_terminal(id));
+    fn clear_replay(&self, id: &str) -> BackendCall {
+        self.call(id, |t, id| async move { t.clear_terminal(&id).await })
+    }
+
+    /// A connection keeps its calls in order, so typing does not wait out a round trip per key.
+    fn writes_in_flight(&self, id: &str) -> usize {
+        if recur_domain::machine_of(id).is_some() {
+            32
+        } else {
+            1
+        }
     }
 }
 
@@ -114,6 +142,12 @@ pub struct Tab {
 #[derive(Clone, Debug, PartialEq)]
 pub enum DockEvent {
     TabsChanged(usize),
+    /// ⌘L: the tab and its selected text (empty without a selection).
+    AddToChat {
+        id: String,
+        title: String,
+        selection: String,
+    },
 }
 
 /// The props `<TerminalDock>` took.
@@ -130,8 +164,8 @@ pub struct DockProps {
 }
 
 pub struct TerminalDock {
-    state: Entity<AppState>,
-    services: Services,
+    pub(crate) state: Entity<AppState>,
+    pub(crate) services: Services,
     backend: Arc<dyn TerminalBackend>,
     workspace_id: String,
     pub props: DockProps,
@@ -151,6 +185,11 @@ pub struct TerminalDock {
     run_task: Option<Task<()>>,
     reorder_task: Option<Task<()>>,
     released: bool,
+    /// The machine the tabs are on.
+    place: Option<String>,
+    /// There were tabs when a move began.
+    had_tabs: bool,
+    closed_by_move: bool,
     seen_workspace: Option<recur_domain::Workspace>,
     /// The terminal theme context and what it was built from (`theme_key`).
     theme_memo: Option<(u64, ThemeContext)>,
@@ -158,6 +197,7 @@ pub struct TerminalDock {
     hidden: Vec<recur_term::Info>,
     bg_menu: bool,
     bg_hover: bool,
+    pub(crate) ports: crate::dock_ports::Ports,
     _subs: Vec<Subscription>,
 }
 
@@ -271,15 +311,42 @@ impl TerminalDock {
             run_task: None,
             reorder_task: None,
             released: false,
+            place: None,
+            had_tabs: false,
+            closed_by_move: false,
             seen_workspace: None,
             theme_memo: None,
             hidden: Vec::new(),
             bg_menu: false,
             bg_hover: false,
+            ports: Default::default(),
             _subs: subs,
         };
+        d.place = d.state.read(cx).place(&d.workspace_id);
         d.mount(window, cx);
         d
+    }
+
+    /// The workspace is on another machine now, and its terminals ended there.
+    fn note_move(&mut self, cx: &mut Context<Self>) {
+        let s = self.state.read(cx);
+        let (place, moving) = (
+            s.place(&self.workspace_id),
+            s.moving(&self.workspace_id).is_some(),
+        );
+        self.had_tabs |= moving && !self.tabs.is_empty();
+        if place == self.place {
+            self.had_tabs &= moving;
+            return;
+        }
+        self.place = place;
+        self.closed_by_move = std::mem::take(&mut self.had_tabs) || !self.tabs.is_empty();
+        let ids: Vec<String> = self.tabs.drain(..).map(|t| t.id).collect();
+        for id in ids {
+            self.drop_pane(&id, cx);
+        }
+        self.active_id.clear();
+        self.emit_tabs(cx);
     }
 
     pub fn workspace_id(&self) -> &str {
@@ -762,6 +829,19 @@ impl TerminalDock {
         self.refresh_find(window, cx);
     }
 
+    /// Selects and focuses a session's tab, showing it again if its tab was closed. False
+    /// while the dock has not listed it yet.
+    pub fn show_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.hidden.iter().any(|t| t.id == id) {
+            self.reopen_hidden(id, window, cx);
+        } else if self.tabs.iter().any(|t| t.id == id) {
+            self.select_tab(id, window, cx);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// `rotateTab` (⌥⌘←/→).
     pub fn rotate_tab(&mut self, dir: i32, window: &mut Window, cx: &mut Context<Self>) {
         let n = self.tabs.len();
@@ -888,6 +968,10 @@ impl TerminalDock {
                 .detach();
                 self.emit_tabs(cx);
             }
+            TerminalEvent::OpenLink(url) => {
+                let ws = self.workspace_id.clone();
+                self.state.update(cx, |s, cx| s.open_link(url, &ws, cx));
+            }
             TerminalEvent::Exit(code) => self.on_exit(id, *code, cx),
             TerminalEvent::FindResults {
                 index,
@@ -958,7 +1042,11 @@ impl TerminalDock {
 
     /// Run requests and focus requests from elsewhere (titlebar, palette, chat chips).
     fn state_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.watch_ports(cx);
         let ws = self.workspace_id.clone();
+        if !self.global() {
+            self.note_move(cx);
+        }
         if !self.loading && self.state.update(cx, |s, _| s.take_opened_terminals(&ws)) {
             self.adopt_new(window, cx);
         }
@@ -1307,6 +1395,21 @@ impl TerminalDock {
             DockKey::Rotate(dir) => self.rotate_tab(dir, window, cx),
             DockKey::NewTab => self.spawn(None, true, window, cx).detach(),
             DockKey::CloseTab => self.close_active_tab(window, cx),
+            DockKey::AddToChat => {
+                let Some(tab) = self.tabs.iter().find(|t| t.id == self.active_id) else {
+                    return;
+                };
+                let selection = self
+                    .panes
+                    .get(&tab.id)
+                    .map(|p| p.read(cx).selection_text().trim_end().to_owned())
+                    .unwrap_or_default();
+                cx.emit(DockEvent::AddToChat {
+                    id: tab.id.clone(),
+                    title: tab.title.clone(),
+                    selection,
+                });
+            }
         }
     }
 
@@ -1375,7 +1478,9 @@ impl TerminalDock {
             !recur_view_core::run::workspace_dev_cmd(&ws, &s.workspaces, &s.projects).is_empty();
         let (run_name, running) = self.dock_run(cx);
         let lit = self.props.lit;
-        let n = self.tabs.len();
+        let to_chat = !self.global();
+        // A lone tab still drags to the chat.
+        let drags = to_chat || self.tabs.len() > 1;
         let live_bg = self
             .tabs
             .iter()
@@ -1388,7 +1493,7 @@ impl TerminalDock {
         .chrome(true)
         .surface(term_bg)
         .active_key(SharedString::from(self.active_id.clone()))
-        .can_start(move |_| n > 1)
+        .can_start(move |_| drags)
         .on_reorder({
             let me = cx.entity().downgrade();
             move |order, before, _, cx| {
@@ -1406,7 +1511,13 @@ impl TerminalDock {
             .active(self.active_id == tab.id)
             .lit(lit)
             .muted(tab.exited)
-            .reorderable(n > 1)
+            .reorderable(drags)
+            .when(to_chat, |c| {
+                c.drag_payload(recur_view_core::file_drag::TerminalDrag {
+                    id: tab.id.clone(),
+                    title: tab.title.clone(),
+                })
+            })
             .when(tab.background, |c| {
                 c.icon(ChipIcon::App(IconName::Activity, None))
                     .title(format!("{} (background process)", tab.title))
@@ -1454,6 +1565,9 @@ impl TerminalDock {
                     )
                     .on_click(cx.guarded_listener(|d, _, window, cx| d.run_or_stop(window, cx))),
             ));
+        }
+        if let Some(ports) = self.render_ports(cx) {
+            strip = strip.trailing(ports);
         }
         if !self.hidden.is_empty() {
             strip = strip.trailing(self.render_hidden(cx));
@@ -1547,7 +1661,11 @@ impl TerminalDock {
         if self.loading {
             panes = panes.child(term_empty("Starting shell…", &t));
         } else if self.tabs.is_empty() {
-            panes = panes.child(term_empty("No terminals. Press + to start one.", &t));
+            let why = match self.closed_by_move {
+                true => "The terminals closed when the workspace moved. Press + to start one here.",
+                false => "No terminals. Press + to start one.",
+            };
+            panes = panes.child(term_empty(why, &t));
         }
         for tab in &self.tabs {
             let Some(p) = self.panes.get(&tab.id) else {
@@ -1690,6 +1808,7 @@ pub(crate) enum DockKey {
     Rotate(i32),
     NewTab,
     CloseTab,
+    AddToChat,
 }
 
 pub(crate) fn dock_key(
@@ -1747,6 +1866,7 @@ pub(crate) fn dock_key(
     match key {
         "t" => Some(DockKey::NewTab),
         "w" if has_active => Some(DockKey::CloseTab),
+        "l" if has_active => Some(DockKey::AddToChat),
         _ => None,
     }
 }
@@ -1919,11 +2039,29 @@ impl crate::obs::Observatory {
                     d.set_main_bounds(main);
                     d
                 });
-                let sub = cx.guarded_subscribe(&d, |o, _, ev: &DockEvent, cx| {
-                    let DockEvent::TabsChanged(n) = ev;
-                    o.term_tab_count = *n;
-                    o.sync_side_effects(cx);
-                });
+                let sub = cx.guarded_subscribe_in(
+                    &d,
+                    window,
+                    |o, _, ev: &DockEvent, window, cx| match ev {
+                        DockEvent::TabsChanged(n) => {
+                            o.term_tab_count = *n;
+                            o.sync_side_effects(cx);
+                        }
+                        DockEvent::AddToChat {
+                            id,
+                            title,
+                            selection,
+                        } => o.emit_to_chat(
+                            ObservatoryEvent::AddTerminalMention {
+                                id: id.clone(),
+                                title: title.clone(),
+                                selection: selection.clone(),
+                            },
+                            window,
+                            cx,
+                        ),
+                    },
+                );
                 let focus = d.read(cx).focus.clone();
                 self.dock_subs = vec![sub];
                 self.dock_subs.extend(self.watch_zone(&focus, window, cx));
@@ -1974,6 +2112,7 @@ mod tests {
         assert_eq!(on("cmd-t", true), Some(DockKey::NewTab));
         assert_eq!(on("cmd-w", true), Some(DockKey::CloseTab));
         assert_eq!(on("cmd-f", true), Some(DockKey::OpenFind));
+        assert_eq!(on("cmd-l", true), Some(DockKey::AddToChat));
         assert_eq!(on("cmd-alt-left", true), Some(DockKey::Rotate(-1)));
         assert_eq!(on("cmd-alt-right", true), Some(DockKey::Rotate(1)));
         // Copy / paste ride the app's own Edit menu on macOS.
@@ -1986,12 +2125,13 @@ mod tests {
     #[test]
     fn off_macos_bare_ctrl_chords_stay_with_the_shell() {
         // Ctrl+T / Ctrl+W / Ctrl+F are readline keys; Ctrl+C is the interrupt.
-        for s in ["ctrl-t", "ctrl-w", "ctrl-f", "ctrl-c", "ctrl-v"] {
+        for s in ["ctrl-t", "ctrl-w", "ctrl-f", "ctrl-l", "ctrl-c", "ctrl-v"] {
             assert_eq!(on(s, false), None, "{s}");
         }
         assert_eq!(on("ctrl-shift-t", false), Some(DockKey::NewTab));
         assert_eq!(on("ctrl-shift-w", false), Some(DockKey::CloseTab));
         assert_eq!(on("ctrl-shift-f", false), Some(DockKey::OpenFind));
+        assert_eq!(on("ctrl-shift-l", false), Some(DockKey::AddToChat));
         assert_eq!(on("ctrl-shift-c", false), Some(DockKey::Copy));
         assert_eq!(on("ctrl-shift-v", false), Some(DockKey::Paste));
         // In the find field, the chord copies the query, not the screen.

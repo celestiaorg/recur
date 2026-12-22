@@ -1,5 +1,6 @@
 <script lang="ts">
   import manifest from "../../../public/screenshots/manifest.json";
+  import type { Screen } from "../site.svelte";
 
   let {
     screen,
@@ -9,14 +10,7 @@
     onprev,
     onnext,
   }: {
-    screen:
-      | "workspace"
-      | "changes"
-      | "loop"
-      | "pull-request"
-      | "inbox"
-      | "issues"
-      | "schedules";
+    screen: Screen;
     eager?: boolean;
     /** Shown in the enlarged view; defaults to the capture title. */
     caption?: string;
@@ -107,13 +101,15 @@
       >
     </div>
   </header>
-  <img
-    {src}
-    alt="{capture.title}, enlarged"
-    width={displayWidth}
-    height={displayHeight}
-    loading="lazy"
-  />
+  <div class="pan">
+    <img
+      {src}
+      alt="{capture.title}, enlarged"
+      width={displayWidth}
+      height={displayHeight}
+      loading="lazy"
+    />
+  </div>
 </dialog>
 
 <style>
@@ -142,6 +138,13 @@
     border-radius: 10px;
     background: var(--pane);
     color: var(--text);
+  }
+  .pan {
+    overflow: auto;
+  }
+  .pan img {
+    width: var(--image-width);
+    max-width: none;
   }
   dialog::backdrop {
     background: #000b;

@@ -78,9 +78,19 @@ else
     fi
   fi
 
+  # Uncommitted work diffs against the index, or the empty tree before the
+  # first commit so staged files still show.
+  work_against=""
+  if git rev-parse -q --verify HEAD >/dev/null 2>&1; then
+    RECUR_GIT_MERGE_BASE="$(git merge-base HEAD "$base" 2>/dev/null || git rev-parse HEAD)"
+    RECUR_GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+  else
+    [ "$base" = "HEAD~1" ] && base="(no commits yet)"
+    RECUR_GIT_MERGE_BASE="$(git hash-object -t tree /dev/null)"
+    RECUR_GIT_BRANCH="$(git symbolic-ref --short HEAD 2>/dev/null || echo unknown)"
+    work_against="$RECUR_GIT_MERGE_BASE"
+  fi
   RECUR_GIT_BASE="$base"
-  RECUR_GIT_MERGE_BASE="$(git merge-base HEAD "$base" 2>/dev/null || git rev-parse HEAD)"
-  RECUR_GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
   export RECUR_GIT_BASE RECUR_GIT_MERGE_BASE RECUR_GIT_BRANCH
 
   export _RECUR_STATUS="$(git status --short 2>/dev/null | _recur_cap || true)"
@@ -94,11 +104,11 @@ else
     export _RECUR_DIFF_WORK="$(git diff "$RECUR_REVIEW_SINCE" "$RECUR_REVIEW_NOW" 2>/dev/null | _recur_cap "$_RECUR_DIFF_TOTAL_MAX" || true)"
   else
     export _RECUR_STAT="$(git diff --stat "$RECUR_GIT_MERGE_BASE"...HEAD 2>/dev/null | _recur_cap || true)"
-    export _RECUR_STAT_WORK="$(git diff --stat 2>/dev/null | _recur_cap || true)"
+    export _RECUR_STAT_WORK="$(git diff --stat $work_against 2>/dev/null | _recur_cap || true)"
     export _RECUR_DIFF_COMMITS="$(git diff "$RECUR_GIT_MERGE_BASE"...HEAD 2>/dev/null | _recur_cap || true)"
     _work_max=$(( _RECUR_DIFF_TOTAL_MAX - ${#_RECUR_DIFF_COMMITS} ))
     [ "$_work_max" -lt 1 ] && _work_max=1
-    export _RECUR_DIFF_WORK="$(git diff 2>/dev/null | _recur_cap "$_work_max" || true)"
+    export _RECUR_DIFF_WORK="$(git diff $work_against 2>/dev/null | _recur_cap "$_work_max" || true)"
   fi
   export _RECUR_UNTRACKED="$(git ls-files --others --exclude-standard 2>/dev/null | _recur_cap || true)"
   export _RECUR_PR_VIEW=""

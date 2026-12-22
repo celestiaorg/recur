@@ -3,6 +3,7 @@
 //! chip with its slot inputs, editing keys, paste and drops of images and files, undo, and the
 //! platform text input (IME) over the [`ComposerDoc`].
 
+use recur_services::machines::IdKind;
 use recur_ui::guard::Guarded;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -14,11 +15,12 @@ use gpui_kit::{
     Pixels, Point, UTF16Selection, Window, point, px,
 };
 use recur_engine::view::chat::{ChatAttachmentDraft, new_attachment_id};
-use recur_engine::view::composer::{PromptChipSpec, RefKind, Segment, parse_prompt_chip_values};
+use recur_engine::view::composer::{
+    PromptChipSpec, RefKind, Segment, expand_quotes, parse_prompt_chip_values,
+};
 use recur_engine::view::mentions::{
     attachment_marker, format_file_mention_chip, mention_query_at, parse_file_mention_chip,
     prepare_file_mention_insert, repair_file_mention_boundaries, skill_query_at,
-    strip_attachment_markers,
 };
 use recur_engine::view::prompts::{
     params_from_args, prompt_arg_slot_optional, prompt_arg_specs, prompt_required_args_filled,
@@ -28,7 +30,7 @@ use recur_services::api::{PromptActionInfo, PromptCompleteHitDto, PromptComplete
 use recur_ui::logic::fuzzy::{fuzzy_filter_prepared, prepare_fuzzy};
 use recur_ui::widgets::toasts::ToastKind;
 use recur_view_core::chat::{WorkspaceArtifact, WorkspaceTerminalTab};
-use recur_view_core::file_drag::ArtifactDrag;
+use recur_view_core::file_drag::{ArtifactDrag, TerminalDrag};
 use recur_view_core::file_drag::{classify_os_drop, encode_chat_drop_id, is_chipable_file_path};
 use recur_view_core::toast;
 
@@ -71,6 +73,7 @@ fn rekey_clip(clip: MessageClip) -> (String, Vec<ChatAttachmentDraft>) {
                 name: img.name,
                 mime: img.mime,
                 data_url: img.data_url,
+                capture: String::new(),
             }
         })
         .collect();
@@ -151,21 +154,25 @@ pub(crate) fn matching_terminal_hits(
 }
 
 /// Workspace (most recent first, never `exclude`) and project rows whose
-/// title or name contains the query or whose id starts with it. An empty
-/// query lists them only when `browse`.
+/// title or name contains the query or whose id starts with it, by the id `own` gives; `None`
+/// for what the chat's own machine does not have. An empty query lists them only when
+/// `browse`.
 pub(crate) fn matching_ref_hits(
     workspaces: &[recur_domain::Workspace],
     projects: &[recur_domain::Project],
     query: &str,
     browse: bool,
     exclude: &str,
+    own: &dyn Fn(RefKind, &str) -> Option<String>,
 ) -> Vec<MentionHit> {
     let q = js_trim(query).to_lowercase();
     if q.is_empty() && !browse {
         return Vec::new();
     }
     let hit = |title: &str, id: &str| {
-        q.is_empty() || title.to_lowercase().contains(&q) || id.to_lowercase().starts_with(&q)
+        q.is_empty()
+            || title.to_lowercase().contains(&q)
+            || recur_domain::bare_id(id).to_lowercase().starts_with(&q)
     };
     let project_name = |id: &str| {
         projects
@@ -178,7 +185,7 @@ pub(crate) fn matching_ref_hits(
         .iter()
         .filter(|w| !w.archived && w.id != exclude)
         .map(|w| (w, recur_engine::briefing::workspace_title(w)))
-        .filter(|(w, title)| hit(title, &w.id))
+        .filter(|(w, title)| hit(title, &w.id) && own(RefKind::Workspace, &w.id).is_some())
         .collect();
     ws.sort_by_key(|(w, _)| std::cmp::Reverse(w.last_activity_at));
     let mut out: Vec<MentionHit> = ws
@@ -195,10 +202,11 @@ pub(crate) fn matching_ref_hits(
         projects
             .iter()
             .filter(|p| hit(&p.name, &p.id))
+            .filter_map(|p| Some((p, own(RefKind::Project, &p.id)?)))
             .take(3)
-            .map(|p| MentionHit::Ref {
+            .map(|(p, id)| MentionHit::Ref {
                 kind: RefKind::Project,
-                id: p.id.clone(),
+                id,
                 title: p.name.clone(),
                 detail: "Project".into(),
             }),
@@ -277,7 +285,7 @@ impl AgentChat {
 
     pub(crate) fn ensure_prompt_index(&mut self, cx: &mut Context<Self>) {
         let epoch = self.state.read(cx).bundles_epoch;
-        if let Some(list) = PromptCatalog::peek(epoch, cx)
+        if let Some(list) = PromptCatalog::peek(&self.place(), epoch, cx)
             && !std::rc::Rc::ptr_eq(&list, &self.prompt_index)
             && !list.is_empty()
         {
@@ -289,7 +297,7 @@ impl AgentChat {
             return;
         }
         self.prompt_index_loading = true;
-        let load = PromptCatalog::load(&self.services, epoch, cx);
+        let load = PromptCatalog::load(&self.place(), &self.services, epoch, cx);
         self.prompt_task = Some(cx.spawn(async move |this, cx| {
             let list = load.await;
             let _ = this.update(cx, |c, cx| {
@@ -796,7 +804,9 @@ impl AgentChat {
             params,
             workspace_id: self.props.workspace_id.clone(),
         };
-        let services = self.services.clone();
+        let Ok(services) = self.services.on(&self.place()) else {
+            return;
+        };
         self.complete_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COMPLETE_DEBOUNCE).await;
             let Ok(task) = this.update(cx, |_, cx| complete_prompt_args(&info, req, &services, cx))
@@ -1644,8 +1654,20 @@ impl AgentChat {
             }
             "c" | "x" if cmd => {
                 if self.doc.has_selection() {
-                    let text = self.doc.selected_wire();
-                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                    let wire = self.doc.selected_wire();
+                    let item = match expand_quotes(&wire) {
+                        std::borrow::Cow::Owned(text) => {
+                            gpui_kit::ClipboardItem::new_string_with_json_metadata(
+                                text,
+                                MessageClip {
+                                    wire,
+                                    images: Vec::new(),
+                                },
+                            )
+                        }
+                        std::borrow::Cow::Borrowed(_) => gpui_kit::ClipboardItem::new_string(wire),
+                    };
+                    cx.write_to_clipboard(item);
                     if key == "x" {
                         self.doc.delete_backward();
                         self.after_edit(true, cx);
@@ -1715,6 +1737,26 @@ impl AgentChat {
 
     // ---- inserting chips and drafts ----
 
+    /// A quote chip on its own line at the end of the draft, after the chip it came `from`.
+    pub(crate) fn append_quote(
+        &mut self,
+        from: Option<Segment>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.doc.move_to(self.doc.text.len(), false);
+        if !self.doc.is_empty() && !self.doc.text.ends_with('\n') {
+            self.doc.break_line();
+        }
+        if let Some(from) = from {
+            self.doc.insert_chip(from, true);
+        }
+        self.doc.insert_chip(Segment::Quote(text.to_owned()), false);
+        self.after_edit(true, cx);
+        self.focus_composer(window, cx);
+    }
+
     /// `insertFileMention`: an `@file` chip at the caret (⌘L, drops). A 1-based loc becomes
     /// `@path:line` / `@path:start-end` / `@path:line:col-line:col`; an in-progress query is
     /// replaced and a whitespace boundary kept before the chip.
@@ -1741,6 +1783,30 @@ impl AgentChat {
         }
         let dir = recur_engine::view::composer::is_dir_chip_path(&chip);
         self.insert_chip_at_caret(Segment::File { path: chip, dir }, window, cx);
+    }
+
+    /// An `@terminal` chip at the caret, or with a `selection` at the end of the draft with the
+    /// selected text quoted after it.
+    pub fn insert_terminal_mention(
+        &mut self,
+        id: &str,
+        title: &str,
+        selection: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.props.readonly {
+            return;
+        }
+        let chip = Segment::Terminal {
+            id: id.to_owned(),
+            title: title.to_owned(),
+        };
+        if selection.trim().is_empty() {
+            self.insert_chip_at_caret(chip, window, cx);
+        } else {
+            self.append_quote(Some(chip), selection, window, cx);
+        }
     }
 
     /// An `@workspace` / `@project` chip at the caret (Inbox "Ask Recur"), titled from state.
@@ -1852,7 +1918,7 @@ impl AgentChat {
         self.insert_drafts(vec![draft], window, cx);
     }
 
-    /// `onPaste`: images become drafts (not on Ask Recur); text pastes as plain text.
+    /// `onPaste`: images become drafts; text pastes as plain text.
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
@@ -1881,9 +1947,7 @@ impl AgentChat {
             }
         }
         if !drafts.is_empty() {
-            if !self.app_surface() {
-                self.insert_drafts(drafts, window, cx);
-            }
+            self.insert_drafts(drafts, window, cx);
             return;
         }
         let text = item
@@ -1900,12 +1964,8 @@ impl AgentChat {
 
     /// A copied message bubble at the caret: its chips and images come back as chips.
     fn paste_message(&mut self, clip: MessageClip, cx: &mut Context<Self>) {
-        let (mut wire, drafts) = rekey_clip(clip);
-        if self.app_surface() {
-            wire = strip_attachment_markers(&wire);
-        } else {
-            self.attachments.extend(drafts);
-        }
+        let (wire, drafts) = rekey_clip(clip);
+        self.attachments.extend(drafts);
         self.doc.insert_text("");
         let text = self.doc.wire();
         let caret = self.doc.wire_caret();
@@ -1923,10 +1983,19 @@ impl AgentChat {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.props.readonly || self.app_surface() {
+        if self.props.readonly {
             return;
         }
-        let drop = classify_os_drop(&paths, &[], &self.props.root_path);
+        // Nothing on this disk is in another machine's worktree.
+        let machine = self.machine();
+        let root = match &machine {
+            Some(_) => "",
+            None => &*self.props.root_path,
+        };
+        let mut drop = classify_os_drop(&paths, &[], root);
+        if let Some(key) = machine {
+            self.upload_dropped(key, std::mem::take(&mut drop.mentions), window, cx);
+        }
         if let Some(first) = drop.skipped.first() {
             let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
             toast(
@@ -1975,6 +2044,38 @@ impl AgentChat {
         self.insert_drafts(drafts, window, cx);
     }
 
+    /// Files dropped on another machine's chat go there first; its copies are mentioned.
+    fn upload_dropped(
+        &mut self,
+        key: String,
+        paths: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let services = self.services.clone();
+        for p in paths {
+            let (services, key) = (services.clone(), key.clone());
+            let name = p.rsplit(['/', '\\']).next().unwrap_or(&p).to_string();
+            let upload = cx.background_spawn(async move {
+                let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
+                let sent = services.machines.upload(&key, &name, bytes).await;
+                sent.map_err(|e| e.message)
+                    .map_err(|e| format!("{name}: {e}"))
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let sent = upload.await;
+                let _ = this.update_in(cx, |c, window, cx| match sent {
+                    Ok(path) if is_chipable_file_path(&path) => {
+                        c.insert_file_mention(&path, None, None, None, None, window, cx);
+                    }
+                    Ok(path) => toast(ToastKind::Error, format!("Can't mention {path}"), cx),
+                    Err(e) => toast(ToastKind::Error, format!("Could not send file: {e}"), cx),
+                });
+            })
+            .detach();
+        }
+    }
+
     /// An explorer drag (`fileDragPaths`) dropped on the chat.
     pub(crate) fn drop_explorer_paths(
         &mut self,
@@ -2018,13 +2119,26 @@ impl AgentChat {
         self.prefetch_artifacts(cx);
     }
 
+    pub(crate) fn drop_terminal(
+        &mut self,
+        drag: &TerminalDrag,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_drop_over = false;
+        if self.app_surface() {
+            return;
+        }
+        self.insert_terminal_mention(&drag.id, &drag.title, "", window, cx);
+    }
+
     /// `files.dropped` routed to this tab by its `data-chat-drop` id.
     pub(crate) fn on_files_dropped(
         &mut self,
         d: &recur_services::events::FilesDropped,
         cx: &mut Context<Self>,
     ) {
-        if self.props.readonly || self.app_surface() || d.files.is_empty() {
+        if self.props.readonly || d.files.is_empty() {
             return;
         }
         let target = d
@@ -2076,7 +2190,7 @@ impl AgentChat {
                 .map(|t| t.id.clone())
                 .unwrap_or_default()
         } else {
-            id.to_string()
+            self.host_id(IdKind::Other, id)
         };
         let ws = self.props.workspace_id.clone();
         if tid.is_empty() || ws.is_empty() {
@@ -2147,7 +2261,7 @@ impl AgentChat {
                 let i = self.prompt_slot_focus.unwrap_or(0);
                 self.focus_prompt_slot(i, window, cx);
             }
-            Segment::Skill(_) | Segment::Text(_) => {}
+            Segment::Skill(_) | Segment::Text(_) | Segment::Quote(_) => {}
         }
     }
 

@@ -135,6 +135,26 @@ fn stored_images_reload() {
         user_images_by_ids(root.path(), "WS1", &["img1".into(), "gone".into()]).len(),
         1
     );
+    // A message of another machine may say anything.
+    std::fs::write(root.path().join("secrets.json"), "keys").unwrap();
+    std::fs::write(root.path().join("workspaces/WS1/other"), "x").unwrap();
+    for path in [
+        "secrets.json",
+        "workspaces/../secrets.json",
+        "workspaces/WS1/attachments/../../../secrets.json",
+        "workspaces/WS1/other",
+        "/workspaces/WS1/../../secrets.json",
+    ] {
+        let payload = ImagePayload {
+            id: "img1".into(),
+            path: path.into(),
+            ..Default::default()
+        };
+        assert!(
+            user_image_from_stored(root.path(), &payload).is_none(),
+            "{path}"
+        );
+    }
     assert!(
         user_image_from_stored(
             root.path(),

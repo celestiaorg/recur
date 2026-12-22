@@ -6,12 +6,31 @@
 #[error("{message}")]
 pub struct Error {
     pub message: String,
+    pub kind: ErrorKind,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ErrorKind {
+    #[default]
+    Other,
+    /// The project is not on the machine the call was for.
+    NotThere,
+    /// The machine did not answer: the call may or may not have run.
+    Unreached,
 }
 
 impl Error {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            kind: ErrorKind::Other,
+        }
+    }
+
+    pub fn not_there(message: impl Into<String>) -> Self {
+        Self {
+            kind: ErrorKind::NotThere,
+            ..Self::new(message)
         }
     }
 

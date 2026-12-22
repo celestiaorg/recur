@@ -671,6 +671,7 @@ pub fn save_explorer_exclude(storage: &mut LocalStorage, patterns: &[String]) {
 pub struct DockChrome {
     pub open: HashSet<String>,
     pub maximized: HashSet<String>,
+    /// Workspaces whose center column is hidden.
     pub editor_hidden: HashSet<String>,
     /// Workspaces with a placement of their own; the rest follow the app-wide default.
     pub placement: BTreeMap<String, TerminalPlacement>,
@@ -728,7 +729,7 @@ impl DockChrome {
             workspace_id: String::new(),
             open,
             maximized: open && self.maximized.contains(id),
-            editor_hidden: open && self.editor_hidden.contains(id),
+            editor_hidden: self.editor_hidden.contains(id),
             beside: self.placement(id) == Some(TerminalPlacement::Beside),
             beside_pct: clamp_beside_pct(self.beside_pct.get(id).copied().unwrap_or(0) as f64),
             placement: self
@@ -738,13 +739,11 @@ impl DockChrome {
         }
     }
 
-    /// `setTerminalDockOpen`. Hiding drops maximize and restores the editor (an empty middle
-    /// panel is never useful).
+    /// `setTerminalDockOpen`. Hiding drops maximize.
     pub fn set_open(&mut self, id: &str, on: bool) {
         flag(&mut self.open, id, on);
         if !on {
             flag(&mut self.maximized, id, false);
-            flag(&mut self.editor_hidden, id, false);
         }
     }
 
@@ -756,16 +755,13 @@ impl DockChrome {
         flag(&mut self.maximized, id, on);
     }
 
-    /// `setEditorHidden`: hiding the editor opens the dock so the terminal can take the space.
+    /// Hides or shows the center column, whatever the terminal does.
     pub fn set_editor_hidden(&mut self, id: &str, on: bool) {
-        if on {
-            self.set_open(id, true);
-        }
         flag(&mut self.editor_hidden, id, on);
     }
 
     /// The workspace's own placement, or `None` to follow the default again. Choosing one
-    /// shows the terminal there, with the editor back if ⌥⌘E had hidden it.
+    /// shows the terminal there, with the center back if it was hidden.
     pub fn set_placement(&mut self, id: &str, p: Option<TerminalPlacement>) {
         flag(&mut self.editor_hidden, id, false);
         match p {
@@ -801,9 +797,9 @@ impl DockChrome {
                 if r.maximized {
                     self.maximized.insert(id.into());
                 }
-                if r.editor_hidden {
-                    self.editor_hidden.insert(id.into());
-                }
+            }
+            if r.editor_hidden {
+                self.editor_hidden.insert(id.into());
             }
             // `beside` is how builds before the placement menu stored that layout.
             let placement = TerminalPlacement::parse(&r.placement)
@@ -993,6 +989,23 @@ mod tests {
         assert!(d.is_open("ws-1"));
         let s = d.snapshot("ws-1");
         assert!(s.open && s.beside && s.placement == "beside");
+    }
+
+    #[test]
+    fn a_hidden_center_round_trips_without_the_terminal() {
+        let mut d = DockChrome::default();
+        d.set_editor_hidden("ws-1", true);
+        assert!(!d.is_open("ws-1"), "hiding does not open the terminal");
+        d.set_open("ws-1", true);
+        d.set_open("ws-1", false);
+        assert!(d.is_editor_hidden("ws-1"), "nor does closing it show");
+        let saved = TerminalDockChrome {
+            workspace_id: "ws-1".into(),
+            ..d.snapshot("ws-1")
+        };
+        let mut restored = DockChrome::default();
+        restored.apply(&[saved]);
+        assert!(restored.is_editor_hidden("ws-1") && !restored.is_open("ws-1"));
     }
 
     #[test]

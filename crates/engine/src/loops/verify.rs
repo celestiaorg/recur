@@ -183,12 +183,13 @@ impl Walk {
         let (inbox, _inject) = self.h.bind_inject(&rs.code);
 
         let goal = self.goal.clone();
-        let mut sys = qa_system_prompt(&goal, app_url, &shot_dir);
+        let goal_text = crate::view::composer::expand_quotes(&goal);
+        let mut sys = qa_system_prompt(&goal_text, app_url, &shot_dir);
         let mut prompt = self.apply_pending_steer(&format!("Verify in the browser: {goal}"));
         let mut display = format!("Verify in the browser: {goal_label}");
         let verifier = self.phase_role_id("verifier");
         let extra = qa_runtime_extra(app_url, &shot_dir);
-        sys = self.bundle_system_prompt(&verifier, &sys, &goal, &extra);
+        sys = self.bundle_system_prompt(&verifier, &sys, &goal_text, &extra);
         let (expanded, disp) = self.expand_phase_prompt(cancel, "verify", &prompt).await?;
         prompt = expanded;
         if !disp.is_empty() {

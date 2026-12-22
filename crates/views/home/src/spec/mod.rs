@@ -2,5 +2,6 @@
 //! bridge.
 
 mod harness;
+mod machines;
 mod new_task;
 mod welcome;

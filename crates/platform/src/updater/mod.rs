@@ -10,12 +10,15 @@ mod extract;
 mod helper;
 pub mod manifest;
 mod recur;
+mod release;
 mod semver;
 mod verify;
 
 pub use endpoint::{EndpointConfig, EndpointProvider};
 pub use helper::handle_helper_mode;
 pub use recur::{RecurUpdater, SignedOnly};
+pub use release::SignedRelease;
+pub use semver::is_newer;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

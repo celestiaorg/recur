@@ -12,7 +12,7 @@ Recur is a native Rust app built on [GPUI](https://www.gpui.rs/). It runs on mac
 - **Child workspaces.** An agent can spawn a child worktree for a subtask, then read, merge, or archive its result.
 - **Review surface.** Diff viewer with inline comments and an approve flow, so review happens where the code is.
 - **Editor.** A native code editor with TextMate grammars, themes, snippets, symbol outlines, and language servers, all supplied by bundles.
-- **Providers.** Claude Code, Cursor, OpenAI Codex, and any OpenAI-compatible `/v1/responses` endpoint. See `docs/` for how each is wired.
+- **Providers.** Claude Code, Cursor, OpenAI Codex, and any OpenAI-compatible `/v1/responses` endpoint. Switch a chat's model or provider mid-conversation and the new one picks up the conversation so far. See `docs/` for how each is wired.
 - **Pull requests.** A PR dashboard across your projects that pulls in every open PR on each repo, not just the ones Recur opened. Review, comment, approve, fix checks, and merge without leaving the app. See [Pull requests](#pull-requests) below.
 - **Schedules.** Save a prompt or workflow to run on a cron cadence, once at a set time, or every time Recur starts. Each run gets its own fresh workspace. See [Schedules](#schedules) below.
 - **Integrations.** Linear via MCP, with issue search and `/linear` straight from the composer. Recur's own MCP host tools let agents report findings, artifacts, and permission requests back to the app.

@@ -19,6 +19,7 @@
 
 mod attention;
 mod insights;
+mod machines;
 mod seed;
 mod services;
 
@@ -29,11 +30,13 @@ use futures::future::BoxFuture;
 use parking_lot::Mutex;
 
 pub use attention::ChatAttention;
+pub use machines::{FakeHost, FakeMachines};
 pub use seed::Seed;
 pub use services::Overrides;
 
 use crate::Services;
-use crate::events::{AppEvent, EventHub};
+use crate::events::{AppEvent, EventHub, MachinesChanged};
+use crate::machines::MachineState;
 
 /// What an override answers: a result now, or one that arrives later.
 pub enum Answer<R> {
@@ -106,7 +109,7 @@ macro_rules! own_by_value {
     )*};
 }
 
-own_by_value!(bool, i64, f32, Option<bool>);
+own_by_value!(bool, i64, f32, Option<bool>, crate::api::SandboxAction);
 
 /// Generates [`Overrides`] (one slot and builder per method), the default
 /// bodies, and each service trait's impl on [`Fake`]: the override when set,
@@ -185,6 +188,8 @@ pub struct Fake {
     attention: Mutex<attention::State>,
     overrides: Overrides,
     events: EventHub,
+    machines: Arc<FakeMachines>,
+    host: Arc<FakeHost>,
 }
 
 impl Fake {
@@ -195,6 +200,8 @@ impl Fake {
             attention: Mutex::default(),
             overrides,
             events: EventHub::new(),
+            machines: Arc::default(),
+            host: Arc::default(),
         })
     }
 
@@ -205,7 +212,35 @@ impl Fake {
 
     /// The services the app holds, all answered by this fake.
     pub fn services(self: &Arc<Self>) -> Services {
-        Services::new(self.clone(), self.events.clone())
+        let mut s = Services::new(self.clone(), self.events.clone());
+        self.machines.set_services("", s.clone());
+        s.machines = self.machines.clone();
+        s.this_machine = self.host.clone();
+        s
+    }
+
+    /// Shows another machine in `state` with `rows`, whose ids become its own.
+    pub fn add_machine(&self, name: &str, state: MachineState, rows: Seed) -> String {
+        let key = self.machines.add(name, state);
+        self.with(|s| rows.join(&key, s, &self.machines));
+        key
+    }
+
+    pub fn machines(&self) -> &FakeMachines {
+        &self.machines
+    }
+
+    pub fn host(&self) -> &FakeHost {
+        &self.host
+    }
+
+    /// Changes a machine's state, as its connection would.
+    pub fn set_machine_state(&self, key: &str, state: MachineState) {
+        self.machines.set_state(key, state);
+        self.dispatch(AppEvent::MachinesChanged(MachinesChanged {
+            machine: key.to_owned(),
+            ..Default::default()
+        }));
     }
 
     pub fn events(&self) -> &EventHub {

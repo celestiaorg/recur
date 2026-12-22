@@ -70,6 +70,12 @@ pub const SHORTCUTS: &[(&str, &str, &str, &[&str])] = &[
         "⌘O",
         &["external editor", "finder", "terminal"],
     ),
+    (
+        "General",
+        "Move workspace to…",
+        "⇧⌘M",
+        &["machine", "sandbox", "continue on", "remote"],
+    ),
     ("General", "Toggle sidebar", "⌘B", &[]),
     ("General", "Settings", "⌘,", &[]),
     ("General", "Back", "esc", &["escape"]),
@@ -96,6 +102,12 @@ pub const SHORTCUTS: &[(&str, &str, &str, &[&str])] = &[
         "⌘L",
         &["@ file", "mention", "reference"],
     ),
+    (
+        "Navigation",
+        "Quote selected chat text in draft",
+        "⌘L",
+        &["transcript", "blockquote", "composer"],
+    ),
     ("Navigation", "Previous tab", "⌥⌘←", &[]),
     ("Navigation", "Next tab", "⌥⌘→", &[]),
     ("Navigation", "Last tab", "⌘9", &[]),
@@ -105,9 +117,15 @@ pub const SHORTCUTS: &[(&str, &str, &str, &[&str])] = &[
     ("Workbench", "Toggle right panel", "⌥⌘⇧B", &[]),
     (
         "Workbench",
-        "Toggle editor",
+        "Toggle center",
         "⌥⌘E",
-        &["hide editor", "show editor"],
+        &[
+            "hide editor",
+            "show editor",
+            "hide center",
+            "show center",
+            "chat only",
+        ],
     ),
     (
         "Workbench",
@@ -236,6 +254,12 @@ pub const SHORTCUTS: &[(&str, &str, &str, &[&str])] = &[
     ("Explorer", "Copy relative path", "⇧⌥⌘C", &[]),
     ("Explorer", "Reveal in Finder", "⌥⌘R", &[]),
     ("Terminal", "New terminal tab", "⌘T", &[]),
+    (
+        "Terminal",
+        "Add terminal / selected output to chat",
+        "⌘L",
+        &["@ terminal", "mention", "quote", "composer"],
+    ),
     ("Terminal", "Close terminal tab", "⌘W", &[]),
     ("Terminal", "Previous / next tab", "⌥⌘← ⌥⌘→", &[]),
 ];
@@ -511,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_cmd_l_add_file_or_selection_to_chat_under_navigation() {
+    fn lists_both_cmd_l_shortcuts_under_navigation() {
         assert_eq!(
             find("⌘L", None),
             entry(
@@ -521,6 +545,12 @@ mod tests {
                 &["@ file", "mention", "reference"]
             )
         );
+        assert!(shortcuts().contains(&entry(
+            "Navigation",
+            "Quote selected chat text in draft",
+            "⌘L",
+            &["transcript", "blockquote", "composer"],
+        )));
     }
 
     #[test]

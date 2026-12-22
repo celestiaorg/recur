@@ -1,5 +1,6 @@
 //! The plan pane's head (`planHead`): Details / Attachments / Todos tabs, and the plan's
-//! Approve, Execute in chat and Run as loop actions.
+//! actions: Approve or Run as workflow before approval, Execute in chat after approving a plan
+//! whose filing chat is not open.
 
 use std::time::Duration;
 
@@ -7,6 +8,7 @@ use gpui_kit::{
     Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
+use recur_engine::view::loop_cockpit::is_pair_chat_code;
 use recur_ui::text::{LineHeight, TextStyled, text};
 use recur_ui::tooltip::titled;
 use recur_ui::widgets::tab_chip::{ChipIcon, tab_chip};
@@ -41,9 +43,12 @@ impl PlanHead {
         let Some(view) = self.view.upgrade() else {
             return div().into_any_element();
         };
-        let (plan, has_run) = {
+        let (plan, has_run, filing_tab_open) = {
             let v = view.read(cx);
-            (v.ws(cx).and_then(|w| w.plan.clone()), v.has_run(cx))
+            let plan = v.ws(cx).and_then(|w| w.plan.clone());
+            let code = plan.as_ref().map_or("", |p| p.chat_code.trim());
+            let open = is_pair_chat_code(code) && v.tabs().iter().any(|t| t.code == code);
+            (plan, v.has_run(cx), open)
         };
         let (tab, editing) = {
             let p = self.panel.read(cx);
@@ -85,7 +90,18 @@ impl PlanHead {
                     cx,
                     |p, cx| p.approve_plan(cx),
                 ));
-            } else {
+                if !has_run {
+                    strip = strip.trailing(self.approve(
+                        "wsv-plan-run",
+                        "Run as workflow",
+                        "Engage the autopilot with this plan",
+                        window,
+                        cx,
+                        |p, cx| p.run_as_loop(cx),
+                    ));
+                }
+            } else if !filing_tab_open {
+                // Approve already handed a chat-filed plan to its still-open tab.
                 // `.wsv-plan-act`: ghost text button.
                 let panel = self.panel.clone();
                 strip = strip.trailing(titled(
@@ -112,16 +128,6 @@ impl PlanHead {
                         )
                         .on_click(move |_, _, cx| panel.update(cx, |p, cx| p.execute_in_chat(cx))),
                 ));
-                if !has_run {
-                    strip = strip.trailing(self.approve(
-                        "wsv-plan-run",
-                        "Run as workflow",
-                        "Engage the autopilot with this plan",
-                        window,
-                        cx,
-                        |p, cx| p.run_as_loop(cx),
-                    ));
-                }
             }
         }
         div()

@@ -145,9 +145,15 @@ impl Manager {
     /// [`commits_behind`](Self::commits_behind) when the UI must know whether
     /// GitHub's merge base moved.
     pub async fn fetch_compare_ref(&self, base: &str) -> String {
+        self.fetch_compare_ref_fresh(base).await.0
+    }
+
+    /// [`fetch_compare_ref`](Self::fetch_compare_ref), and whether the ref is
+    /// current: false when it is a remote's tip and the fetch failed.
+    pub async fn fetch_compare_ref_fresh(&self, base: &str) -> (String, bool) {
         let base = base.trim();
         if base.is_empty() {
-            return String::new();
+            return (String::new(), false);
         }
         let (remote, branch) = match self.parse_remote_tracking(base).await {
             Some(rb) => rb,
@@ -156,10 +162,12 @@ impl Manager {
                 base.strip_prefix("refs/heads/").unwrap_or(base).to_string(),
             ),
         };
-        if !remote.is_empty() && !branch.is_empty() {
-            let _ = self.fetch_remote_branch(&remote, &branch).await;
-        }
-        self.compare_ref(base).await
+        let fetched = !remote.is_empty()
+            && !branch.is_empty()
+            && self.fetch_remote_branch(&remote, &branch).await.is_ok();
+        let compare = self.compare_ref(base).await;
+        let fresh = fetched || self.parse_remote_tracking(&compare).await.is_none();
+        (compare, fresh)
     }
 
     /// How far the worktree HEAD is behind [`compare_ref`](Self::compare_ref)

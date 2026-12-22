@@ -223,3 +223,23 @@ fn highlights_left_from_older_content_never_cut_a_char(cx: &mut TestAppContext) 
     assert!(cx.debug_bounds("guard-failed").is_none());
     assert_eq!(count(&view, cx), "No results");
 }
+
+#[gpui::test]
+fn asks_for_a_frame_when_restoring_a_saved_offset(cx: &mut TestAppContext) {
+    init(cx);
+    let md: &'static str = (0..80)
+        .map(|i| format!("Paragraph {i} with enough words to take a line.\n\n"))
+        .collect::<String>()
+        .leak();
+    let scroll = Rc::new(RefCell::new(PreviewScrollStore::new()));
+    scroll.borrow_mut().remember(
+        "DOC.md",
+        recur_content::preview::scroll::PreviewScroll::at(400., 0.),
+    );
+    let (_view, cx) = cx.add_window_view(move |window, cx| {
+        FilePreview::new(PreviewKind::Markdown, md, "DOC.md", scroll, window, cx)
+    });
+    cx.run_until_parked();
+    let frames = cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(frames > 0, "the restore must redraw at the saved offset");
+}

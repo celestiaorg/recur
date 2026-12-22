@@ -1,6 +1,9 @@
 //! The human permission broker: agent permission prompts reach a human and
-//! block the asking MCP handler (or Codex approval) until an answer, the turn
-//! ends, or the 10-minute timeout denies.
+//! block the asking MCP handler (or Codex approval) until an answer or the
+//! turn's end, and only until Settings' permission timeout when one is set.
+//! The turn's own deadlines stand still meanwhile. A Recur tool called by a
+//! CLI that cannot hold a tool call that long is parked as a question instead
+//! ([`Engine::request_permission`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -21,8 +24,8 @@ use crate::bus::{EngineEvent, PermissionResolved};
 use crate::codes::chat_turn_key;
 use crate::text::unix_nanos;
 
-/// How long an agent's tool call waits on a human before it is denied.
-pub const PERMISSION_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// The tool result of a call whose approval was parked as a question.
+pub const PERMISSION_PARK_RESULT: &str = "This call was not run: it needs the user's approval, which was delivered to them as a question. Stop now and wait: their answer will arrive as a later message naming this call. Do not retry it or continue working.";
 
 /// The UI asks inline in the chat thread.
 pub const PERMISSION_SURFACE_CHAT: &str = "chat";
@@ -47,21 +50,26 @@ struct BrokerState {
 
 /// Routes permission requests to a human. Every method is safe for
 /// concurrent use: requests arrive on MCP tasks, answers on the UI's.
+#[derive(Default)]
 pub struct PermissionBroker {
     state: Mutex<BrokerState>,
-    timeout: Mutex<Duration>,
+    /// Woken whenever the pending set changes.
+    changed: tokio::sync::Notify,
     notify: Mutex<Option<Notify>>,
     resolved: Mutex<Option<Resolved>>,
 }
 
-impl Default for PermissionBroker {
-    fn default() -> Self {
-        Self {
-            state: Mutex::default(),
-            timeout: Mutex::new(PERMISSION_TIMEOUT),
-            notify: Mutex::new(None),
-            resolved: Mutex::new(None),
-        }
+/// A request's place in the queue: it leaves when the asker stops waiting,
+/// also when the asking call itself is dropped (its CLI gave up).
+struct Queued<'a> {
+    broker: &'a PermissionBroker,
+    id: &'a str,
+}
+
+impl Drop for Queued<'_> {
+    fn drop(&mut self) {
+        self.broker
+            .withdraw(self.id, "the agent stopped before this was answered");
     }
 }
 
@@ -84,16 +92,14 @@ impl PermissionBroker {
         *self.resolved.lock() = Some(Arc::new(f));
     }
 
-    pub fn set_timeout(&self, d: Duration) {
-        *self.timeout.lock() = d;
-    }
-
-    /// Blocks until the human answers, `cancel` fires (abandoned), or the
-    /// timeout denies. An expiry is a verdict, not an error.
+    /// Blocks until the human answers, `cancel` fires (abandoned), or
+    /// `timeout`, when there is one, denies. An expiry is a verdict, not an
+    /// error.
     pub async fn request(
         &self,
         cancel: &CancellationToken,
         mut req: PermissionRequest,
+        timeout: Option<Duration>,
     ) -> Result<PermissionDecision, PermissionAbandoned> {
         let key = turn_key(&req.workspace_id, &req.agent_code);
         let rx = {
@@ -117,32 +123,59 @@ impl PermissionBroker {
             );
             rx
         };
+        let _queued = Queued {
+            broker: self,
+            id: &req.id,
+        };
+        self.changed.notify_waiters();
         let notify = self.notify.lock().clone();
-        let timeout = *self.timeout.lock();
         if let Some(f) = notify {
             f(&req);
         }
+        let expiry = async {
+            match timeout {
+                Some(d) => {
+                    tokio::time::sleep(d).await;
+                    timeout_reason(d)
+                }
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             d = rx => Ok(d.unwrap_or_default()),
-            _ = cancel.cancelled() => {
-                self.forget(&req.id);
-                self.publish_resolved(&req.id, &PermissionDecision {
-                    reason: "the agent stopped before this was answered".into(),
+            _ = cancel.cancelled() => Err(PermissionAbandoned),
+            reason = expiry => {
+                self.withdraw(&req.id, &reason);
+                Ok(PermissionDecision {
+                    reason,
                     ..PermissionDecision::default()
-                });
-                Err(PermissionAbandoned)
+                })
             }
-            _ = tokio::time::sleep(timeout) => {
-                self.forget(&req.id);
-                let d = PermissionDecision {
-                    reason: format!(
-                        "no answer within {}: denied automatically",
-                        recur_project::runconfig::go_duration(timeout)
-                    ),
-                    ..PermissionDecision::default()
-                };
-                self.publish_resolved(&req.id, &d);
-                Ok(d)
+        }
+    }
+
+    /// Sleeps for `d`, not counting the time a request of `workspace_id`
+    /// waits on the human.
+    pub(crate) async fn sleep_unless_waiting(&self, workspace_id: &str, d: Duration) {
+        let mut left = d;
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let waiting = self
+                .state
+                .lock()
+                .pending
+                .values()
+                .any(|p| p.req.workspace_id == workspace_id);
+            if waiting {
+                changed.await;
+                continue;
+            }
+            let start = tokio::time::Instant::now();
+            tokio::select! {
+                () = tokio::time::sleep(left) => return,
+                () = changed => left = left.saturating_sub(start.elapsed()),
             }
         }
     }
@@ -166,6 +199,7 @@ impl PermissionBroker {
             }
             p
         };
+        self.changed.notify_waiters();
         let _ = p.done.send(d.clone());
         self.publish_resolved(id, &d);
         true
@@ -201,6 +235,7 @@ impl PermissionBroker {
                 .collect();
             ids.iter().filter_map(|id| st.pending.remove(id)).collect()
         };
+        self.changed.notify_waiters();
         for p in stale {
             let d = PermissionDecision {
                 reason: "the turn ended before this was answered".into(),
@@ -211,8 +246,19 @@ impl PermissionBroker {
         }
     }
 
-    fn forget(&self, id: &str) {
-        self.state.lock().pending.remove(id);
+    /// Takes an unanswered request off the queue; nothing when it left.
+    fn withdraw(&self, id: &str, reason: &str) {
+        if self.state.lock().pending.remove(id).is_none() {
+            return;
+        }
+        self.changed.notify_waiters();
+        self.publish_resolved(
+            id,
+            &PermissionDecision {
+                reason: reason.to_owned(),
+                ..PermissionDecision::default()
+            },
+        );
     }
 
     fn publish_resolved(&self, id: &str, d: &PermissionDecision) {
@@ -223,7 +269,34 @@ impl PermissionBroker {
     }
 }
 
+/// Why an unanswered request was denied.
+fn timeout_reason(d: Duration) -> String {
+    format!(
+        "no answer within {}: denied automatically",
+        recur_project::runconfig::go_duration(d)
+    )
+}
+
 impl Engine {
+    /// Asks the human and waits, with the asking chat turn's deadline held.
+    pub(crate) async fn ask_permission(
+        &self,
+        cancel: &CancellationToken,
+        mut req: PermissionRequest,
+    ) -> Result<PermissionDecision, PermissionAbandoned> {
+        if req.surface.is_empty() {
+            req.surface = self
+                .permission_surface_for(&req.workspace_id, &req.agent_code)
+                .to_owned();
+        }
+        let _held = self
+            .live_chat_turn(&req.workspace_id, &req.agent_code)
+            .map(|t| t.hold_deadline());
+        self.perms
+            .request(cancel, req, self.settings().permission_timeout())
+            .await
+    }
+
     /// How the UI should ask: an in-flight chat turn on this tab is watched
     /// by a human (even with a loop running); an unattended loop agent gets
     /// the floating/inbox surface.
@@ -285,7 +358,10 @@ impl Engine {
     }
 
     /// Host `request_permission`: the engine half of the Claude permission
-    /// prompt tool and the compatible harness's Bash gate.
+    /// prompt tool, Recur's own gated tools and the compatible harness's Bash
+    /// gate. When the CLI cannot hold a tool call for long, an unanswered
+    /// request is parked: the asking chat turn ends and the answer starts the
+    /// next one.
     pub async fn request_permission(
         &self,
         cancel: &CancellationToken,
@@ -293,29 +369,66 @@ impl Engine {
         agent_code: &str,
         ask: PermissionAsk,
     ) -> Result<PermissionVerdict, HostError> {
-        let summary = recur_agent::permission::summary(&ask.tool, &ask.input);
-        let d = self
-            .perms
-            .request(
-                cancel,
-                PermissionRequest {
-                    workspace_id: workspace_id.to_owned(),
-                    agent_code: agent_code.to_owned(),
-                    surface: self
-                        .permission_surface_for(workspace_id, agent_code)
-                        .to_owned(),
-                    tool: ask.tool,
-                    input: ask.input,
-                    summary,
-                    ..PermissionRequest::default()
-                },
-            )
-            .await
-            .map_err(|e| HostError(e.to_string()))?;
+        if self
+            .ask_users
+            .take_grant(workspace_id, agent_code, &ask.tool, &ask.input)
+        {
+            return Ok(PermissionVerdict {
+                allow: true,
+                reason: String::new(),
+            });
+        }
+        let request = self.ask_permission(
+            cancel,
+            PermissionRequest {
+                workspace_id: workspace_id.to_owned(),
+                agent_code: agent_code.to_owned(),
+                summary: recur_agent::permission::summary(&ask.tool, &ask.input),
+                tool: ask.tool.clone(),
+                input: ask.input.clone(),
+                ..PermissionRequest::default()
+            },
+        );
+        let turn = self.live_chat_turn(workspace_id, agent_code);
+        let hold = self
+            .mcp_call_holds
+            .lock()
+            .get(&chat_turn_key(workspace_id, agent_code))
+            .copied();
+        let d = match hold.filter(|_| turn.is_some() && !workspace_id.is_empty()) {
+            None => request.await,
+            Some(hold) => match tokio::time::timeout(hold, request).await {
+                Ok(d) => d,
+                Err(_) => {
+                    self.park_permission(workspace_id, agent_code, ask, hold);
+                    return Err(HostError::new(PERMISSION_PARK_RESULT));
+                }
+            },
+        }
+        .map_err(|e| HostError(e.to_string()))?;
         Ok(PermissionVerdict {
             allow: d.allow,
             reason: d.reason,
         })
+    }
+
+    /// Re-asks an unanswered request as a parked question.
+    fn park_permission(
+        &self,
+        workspace_id: &str,
+        agent_code: &str,
+        ask: PermissionAsk,
+        waited: Duration,
+    ) {
+        let id = self.ask_user_approval(workspace_id, agent_code, ask);
+        let Some(timeout) = self.settings().permission_timeout() else {
+            return;
+        };
+        let eng = self.arc();
+        tokio::spawn(async move {
+            tokio::time::sleep(timeout.saturating_sub(waited)).await;
+            eng.answer_ask_user(&id, "", &timeout_reason(timeout), Vec::new());
+        });
     }
 
     /// Resolves a pending permission request from the UI. False when it is
@@ -329,7 +442,7 @@ impl Engine {
         self.perms.pending()
     }
 
-    /// The broker (tests shorten its timeout).
+    /// The broker (tests ask through it directly).
     pub fn permission_broker(&self) -> &PermissionBroker {
         &self.perms
     }
@@ -337,6 +450,7 @@ impl Engine {
     /// `permission.requested`; a loop turn also raises an inbox row and an
     /// OS notification, since nobody may be watching the autopilot.
     pub(crate) fn publish_permission_requested(&self, req: &PermissionRequest) {
+        self.mark_save(&req.workspace_id, "waiting");
         self.bus
             .publish(EngineEvent::PermissionRequested(req.clone()));
         if req.surface != PERMISSION_SURFACE_LOOP {

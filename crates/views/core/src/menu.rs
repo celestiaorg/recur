@@ -39,6 +39,7 @@ pub fn menu_state_idle() -> MenuState {
         save: Some(false),
         open_in: Some(false),
         copy_path: Some(false),
+        move_to: Some(false),
         close_tab: Some(false),
         toggle_left_panel: Some(false),
         toggle_right_panel: Some(false),

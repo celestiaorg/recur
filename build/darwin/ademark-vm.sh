@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Benches this branch's Recur in the ADEMark macOS VM: package, install, re-pin, Track A, summary.
 # VM setup, calibration and gotchas: .agents/skills/ademark-bench/SKILL.md
-#   ADEMARK_VM      ssh target (default ademark@192.168.64.2)
+#   ADEMARK_VM      ssh target (default ademark@192.168.66.2)
 #   ADEMARK_VM_KEY  ssh key (default ~/.ssh/ademark_vm)
 #   ADEMARK_ADES    ADEs to run in order (default "recur"), e.g. "super-engineering recur"
 #   ADEMARK_FULL=1  full Track A instead of --smoke
 #   SKIP_PACKAGE=1  reuse target/package/Recur.dmg
 set -euo pipefail
 
-VM=${ADEMARK_VM:-ademark@192.168.64.2}
+VM=${ADEMARK_VM:-ademark@192.168.66.2}
 KEY=${ADEMARK_VM_KEY:-$HOME/.ssh/ademark_vm}
 ADES=${ADEMARK_ADES:-recur}
 MODE=--smoke

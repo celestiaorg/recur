@@ -288,6 +288,8 @@ extend_rounds = 1
 
 The shipped policies are `recur.policies.cautious`, `recur.policies.balanced`, and `recur.policies.aggressive`. See [Workflows](/concepts/workflows#policies) for what each one does. A phase's own `findings_threshold` must be the same as the policy's or stricter.
 
+A user bundle policy with the same id as a shipped one replaces it. **Settings → Workflows** works this way: editing a policy there writes it to `~/.recur/bundles/Policies/bundle.toml`, and Reset removes the copy. That bundle loads last, so it wins over your other bundles. Settings saves only a minimum severity for `findings_threshold`, so caps above zero are dropped when you save. To keep them, edit the file by hand.
+
 ## Start your workflow
 
 After a reload, your workflow appears in the workflow picker of any task workspace's Autopilot chat, sorted by name. **Settings → Workflows** can make it the default workflow for new work.
@@ -300,6 +302,17 @@ To start it from the composer, add a `[[prompt]]` with `mode = "autopilot"` and 
 recur bundles lint ~/.recur/bundles/Team
 ```
 
-Then choose **Navigate → Reload Bundles**. An agent in Agent or Autopilot mode can also install a bundle it wrote in the worktree with its `install_bundle` tool: Recur lints it, asks you to approve (showing its workflows, roles, prompts, commands, and anything that runs shell code), then copies it to `~/.recur/bundles/<folder>/` and reloads. A bundle that fails to load is skipped, and **Settings → Bundles** shows why. Lint checks each bundle on its own, so it does not catch a typo in the id of a role from another bundle. Check those against the tables above.
+Then choose **Navigate → Reload Bundles**. A bundle that fails to load is skipped, and **Settings → Bundles** shows why. Lint checks each bundle on its own, so it does not catch a typo in the id of a role from another bundle. Check those against the tables above.
+
+### Have an agent install it
+
+An agent in Agent mode, or a `mode = "agent"` workflow role such as the Coder, can install a bundle it wrote in the worktree:
+
+- `install_bundle` lints the bundle. Lint errors go back to the agent and nothing is installed. Otherwise Recur asks you to approve, showing its workflows, roles, policies, prompts, commands, language servers, and anything that runs shell code, and whether it replaces a bundle you already have. Every install asks, even with **Bypass tool permissions** on, because bundle shell code runs as you. Once approved, the bundle is copied to `~/.recur/bundles/<folder>/` and bundles reload. Symlinks are not copied.
+- `reload_bundles` reloads bundles and lists the installed workflows, roles and policies, plus any bundle that was skipped and why.
+
+To keep them from a custom `mode = "agent"` role, name them in its `disabled_tools`.
+
+## Examples
 
 For more complete examples, copy from the shipped `Workflows` bundle: its `bundle.toml` defines every shipped workflow, role, and policy, and its `prompts/` folder holds their instructions.

@@ -20,6 +20,8 @@ pub const PROJECT_HOOK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookKind {
     Setup,
+    /// Setup of a workspace that is not here yet: nothing goes on its feed.
+    Incoming,
     Teardown,
 }
 

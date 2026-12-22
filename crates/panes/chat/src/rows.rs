@@ -256,6 +256,7 @@ impl AgentChat {
         let key = key.into();
         self.markdown_seen.insert(key.clone());
         let created = !self.markdown.contains_key(&key);
+        let workspace = self.props.workspace_id.clone();
         let entry = self.markdown.entry(key.clone()).or_insert_with(|| {
             cx.new(|cx| {
                 let mut v = recur_content::MarkdownView::new(
@@ -264,6 +265,7 @@ impl AgentChat {
                     demote_images,
                     cx,
                 );
+                v.set_workspace(workspace);
                 if let Some(s) = sheet.clone() {
                     v.set_sheet(s, cx);
                 }
@@ -293,6 +295,7 @@ impl AgentChat {
         let key = key.into();
         self.markdown_seen.insert(key.clone());
         let active = self.props.shell_active && self.props.presentation_active;
+        let workspace = self.props.workspace_id.clone();
         let entry = self.streams.entry(key).or_insert_with(|| {
             cx.new(|cx| {
                 // The markdown host's parse thread is outside the test scheduler.
@@ -308,6 +311,7 @@ impl AgentChat {
                 );
                 #[cfg(not(test))]
                 let mut s = recur_content::StreamingMarkdown::new(cx);
+                s.set_workspace(workspace, cx);
                 if let Some(sh) = sheet.clone() {
                     s.set_sheet(sh, cx);
                 }
@@ -352,6 +356,9 @@ impl AgentChat {
         }
         if v.is_create_workspace() {
             return self.create_workspace_row(&v, key, cx);
+        }
+        if v.is_coordinator_tool() {
+            return self.coordinator_row(&v, key, cx);
         }
         if v.is_open_pr() {
             return self.open_pr_row(&v, key, cx);
@@ -740,7 +747,6 @@ impl AgentChat {
         key: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = Theme::of(cx).tokens;
         let m = v.m;
         let ws_id = v.create_workspace_id();
         let failed = v.create_workspace_failed();
@@ -758,20 +764,7 @@ impl AgentChat {
             spans.push(span(title).weight(700.));
         }
         if !ws_id.is_empty() {
-            tail.push(
-                div()
-                    .id(SharedString::from(format!("open-ws-{key}")))
-                    .flex_none()
-                    .cursor_pointer()
-                    .text_color(hsla(t.cyan))
-                    .hover(|s| s.text_color(hsla(t.text)))
-                    .child(recur_ui::style::button_label("Open", 13.333, 400.))
-                    .on_click(cx.guarded_listener(move |this, _, _, cx| {
-                        this.state
-                            .update(cx, |s, cx| s.open_workspace(&ws_id, false, cx));
-                    }))
-                    .into_any_element(),
-            );
+            tail.push(self.open_workspace_link(ws_id, key, cx));
         }
         self.skillrow(
             IconName::Plus,
@@ -779,6 +772,62 @@ impl AgentChat {
             true,
             tail,
             m.result.clone(),
+            cx,
+        )
+    }
+
+    fn open_workspace_link(&self, ws_id: String, key: &str, cx: &mut Context<Self>) -> AnyElement {
+        let t = Theme::of(cx).tokens;
+        div()
+            .id(SharedString::from(format!("open-ws-{key}")))
+            .debug_selector(|| format!("open-ws:{ws_id}"))
+            .flex_none()
+            .cursor_pointer()
+            .text_color(hsla(t.cyan))
+            .hover(|s| s.text_color(hsla(t.text)))
+            .child(recur_ui::style::button_label("Open", 13.333, 400.))
+            .on_click(cx.guarded_listener(move |this, _, _, cx| {
+                this.state
+                    .update(cx, |s, cx| s.open_workspace(&ws_id, false, cx));
+            }))
+            .into_any_element()
+    }
+
+    fn coordinator_row(&self, v: &ToolView<'_>, key: &str, cx: &mut Context<Self>) -> AnyElement {
+        let failed = v.coordinator_failed();
+        let (mut target, note) = (v.coordinator_target(), v.coordinator_note());
+        let ws_id = v.child_tool_id();
+        let ws = self
+            .state
+            .read(cx)
+            .workspaces
+            .iter()
+            .find(|w| w.id == ws_id);
+        let open = ws.is_some_and(|w| !w.archived);
+        if let Some(w) = ws.filter(|w| target == ws_id && !w.short.trim().is_empty()) {
+            target = w.short.trim().to_string();
+        }
+        let mut spans = vec![span(v.coordinator_label())];
+        if !target.is_empty() {
+            spans.push(span(" "));
+            spans.push(span(target).weight(700.));
+        }
+        let mut tail = Vec::new();
+        if !note.is_empty() {
+            tail.push(self.skill_args(note, cx));
+        }
+        if failed {
+            tail.push(self.skill_tag("refused", cx));
+        }
+        if open {
+            tail.push(self.open_workspace_link(ws_id, key, cx));
+        }
+        self.skillrow(
+            v.icon().icon(),
+            self.skill_name(spans, true, cx),
+            true,
+            tail,
+            v.coordinator_tip(),
             cx,
         )
     }
@@ -1510,18 +1559,15 @@ impl AgentChat {
                     .text_size(px(12.5))
                     .line_height(relative(1.55))
                     .text_color(hsla(t.text));
+                let qmd = self.md(format!("{rk}-askq"), &q, None, false, cx);
                 body = body.child(
                     div()
                         .when(!ctx.is_empty(), |d| d.mb(px(12.5 * 0.55)))
-                        .child(text(q).id(SharedString::from(format!("{rk}-askq")))),
+                        .child(qmd),
                 );
                 if !ctx.is_empty() {
-                    body = body.child(
-                        text(ctx)
-                            .id(SharedString::from(format!("{rk}-askc")))
-                            .size(12.)
-                            .color(t.faint),
-                    );
+                    let cmd = self.md(format!("{rk}-askc"), &ctx, Some(muted_sheet()), false, cx);
+                    body = body.child(cmd);
                 }
                 p.push(Part::Other, div().px(px(10.)).py(px(8.)).child(body));
             }
@@ -2404,6 +2450,7 @@ impl AgentChat {
             return tip.into_any_element();
         }
         let href = href.to_string();
+        let workspace = self.props.workspace_id.clone();
         div()
             .id(SharedString::from(format!("{idk}-url")))
             .flex_none()
@@ -2412,7 +2459,7 @@ impl AgentChat {
             .child(tip)
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                recur_content::links::open_external_url(&href, cx);
+                recur_content::links::open_url_of(&href, &workspace, cx);
             })
             .into_any_element()
     }

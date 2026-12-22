@@ -47,6 +47,8 @@ pub struct MarkdownView {
     sheet: Option<Sheet>,
     demote_images: bool,
     pub(crate) doc: Arc<Doc>,
+    /// Source spans by selection key, for the texts built so far.
+    sources: HashMap<u64, crate::render::source::SourcePos>,
     fences: Vec<String>,
     hover_fence: Option<usize>,
     copied: HashSet<usize>,
@@ -60,6 +62,8 @@ pub struct MarkdownView {
     render_task: Option<Task<()>>,
     width: f32,
     hover_link: Option<(usize, usize)>,
+    /// The workspace its text is of.
+    workspace: SharedString,
     highlights: HashMap<usize, Vec<(std::ops::Range<usize>, bool)>>,
     pub(crate) texts: Rc<RefCell<Vec<TextBlock>>>,
     lightbox: Option<Entity<AttachmentLightbox>>,
@@ -212,6 +216,7 @@ impl MarkdownView {
             sheet: None,
             demote_images,
             doc: Arc::default(),
+            sources: HashMap::new(),
             fences: Vec::new(),
             hover_fence: None,
             copied: HashSet::new(),
@@ -224,6 +229,7 @@ impl MarkdownView {
             render_task: None,
             width: 0.,
             hover_link: None,
+            workspace: SharedString::default(),
             highlights: HashMap::new(),
             texts: Rc::default(),
             lightbox: None,
@@ -251,6 +257,11 @@ impl MarkdownView {
         let mut v = MarkdownView::new("", class, false, cx);
         v.enhance = false;
         v
+    }
+
+    /// Its links to `localhost` are to the machine that has `workspace`.
+    pub fn set_workspace(&mut self, workspace: impl Into<SharedString>) {
+        self.workspace = workspace.into();
     }
 
     /// Replaces the class's sheet (a host's cascade on top of `.chat-canvas`).
@@ -325,6 +336,7 @@ impl MarkdownView {
         self.render_task = None;
         let opts = ParseOptions {
             demote_images: self.demote_images,
+            sourcepos: self.class == MarkdownClass::MdDoc,
         };
         if self.text.len() > ASYNC_RENDER_MIN_BYTES && !markdown_doc_is_cached(&self.text, opts) {
             // A large file preview parses for long enough to freeze the window; the previous
@@ -352,6 +364,7 @@ impl MarkdownView {
 
     fn set_doc(&mut self, doc: Arc<Doc>, cx: &mut Context<Self>) {
         self.doc = doc;
+        self.sources.clear();
         self.windowed = None;
         self.fences = fence_texts(&self.doc);
         self.hover_fence = None;
@@ -535,6 +548,23 @@ impl MarkdownView {
         &self.highlights
     }
 
+    /// Where the text `sel` selects sits in the markdown source.
+    pub fn selected_source(
+        &self,
+        sel: &recur_ui::selection::State,
+    ) -> Option<crate::render::source::SourceSelection> {
+        use crate::render::source;
+        let range = self
+            .sources
+            .iter()
+            .filter_map(|(key, pos)| {
+                let r = sel.range_of(*key).filter(|r| !r.is_empty())?;
+                source::source_range(&self.text, *pos, &sel.item_text(*key)?, r)
+            })
+            .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))?;
+        Some(source::selection(&self.text, range))
+    }
+
     pub fn text_blocks(&self) -> Vec<(usize, String)> {
         self.texts
             .borrow()
@@ -575,6 +605,7 @@ fn handlers(this: WeakEntity<MarkdownView>) -> Handlers {
     let h = this.clone();
     let c = this.clone();
     let o = this.clone();
+    let l = this.clone();
     Handlers {
         fence_hover: Rc::new(move |(i, on), _, cx| {
             let _ = h.update(cx, |v, cx| {
@@ -595,7 +626,10 @@ fn handlers(this: WeakEntity<MarkdownView>) -> Handlers {
             let _ = c.update(cx, |v, cx| v.copy_fence(i, cx));
         }),
         link_hover: Rc::new(|_, _, _| {}),
-        open_link: Rc::new(|href, _, cx| crate::links::open_external_url(&href, cx)),
+        open_link: Rc::new(move |href, _, cx| {
+            let workspace = l.read_with(cx, |v, _| v.workspace.clone());
+            crate::links::open_url_of(&href, &workspace.unwrap_or_default(), cx);
+        }),
         open_image: Rc::new(move |(src, name), window, cx| {
             let _ = o.update(cx, |v, cx| v.open_image(src, name, window, cx));
         }),
@@ -656,6 +690,8 @@ impl MarkdownView {
             n: Counters::default(),
             texts: Vec::new(),
             dry: false,
+            pos: None,
+            sources: Vec::new(),
         };
         let items = items(&doc.nodes, "root");
         let scroller = self
@@ -692,6 +728,7 @@ impl MarkdownView {
                 (blocks, texts)
             }
         };
+        self.sources.extend(b.sources.drain(..));
         let (body, first, last) = stack(blocks);
         let changed = {
             let old = self.texts.borrow();
@@ -786,7 +823,7 @@ impl MarkdownView {
                     if e.click_count == 1
                         && let Some((_, _, href)) = v.link_at(e.position, window)
                     {
-                        crate::links::open_external_url(&href, cx);
+                        crate::links::open_url_of(&href, &v.workspace, cx);
                     }
                 }),
             )
@@ -794,7 +831,7 @@ impl MarkdownView {
                 gpui_kit::MouseButton::Middle,
                 cx.guarded_listener(|v, e: &gpui_kit::MouseUpEvent, window, cx| {
                     if let Some((_, _, href)) = v.link_at(e.position, window) {
-                        crate::links::open_external_url(&href, cx);
+                        crate::links::open_url_of(&href, &v.workspace, cx);
                     }
                 }),
             );

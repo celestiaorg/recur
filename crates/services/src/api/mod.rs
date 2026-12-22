@@ -16,12 +16,15 @@ mod inbox;
 mod insights;
 mod lsp_service;
 mod maestro;
+mod manager;
 mod observatory;
 mod permissions;
 mod policy;
 mod projects;
 mod prs;
 mod questions;
+mod sandboxes;
+mod saves;
 mod serde_util;
 mod settings;
 mod shell;
@@ -46,11 +49,12 @@ pub use inbox::InboxService;
 pub use insights::*;
 pub use lsp_service::LspService;
 pub use maestro::MaestroService;
+pub use manager::*;
 pub use models::*;
 pub use observatory::ObservatoryService;
 pub use permissions::PermissionsService;
 pub use policy::PolicyService;
-pub use projects::ProjectsService;
+pub use projects::{ProjectInstall, ProjectsService};
 pub use prs::PrsService;
 pub use questions::QuestionsService;
 pub use recur_agent::catalog::{FlagDimension, FlagOption, ModelChoice, ModelGroup};
@@ -63,12 +67,15 @@ pub use recur_provider_compatible::CompatibleTestResult;
 pub use recur_provider_cursor::CursorStatus;
 pub use recur_term::Info as TermInfo;
 pub use recur_usage::{CursorUsageConnect, ModelRow, ProviderQuota, Snapshot, Window};
+pub use sandboxes::*;
+pub use saves::SavesService;
 pub use settings::SettingsService;
 pub use shell::ShellService;
 pub use terminal::{GLOBAL_TERMINALS, TerminalService};
 pub use workspaces::WorkspacesService;
 
 use crate::events::{AppEvent, EventHub};
+use crate::machines::{MachinesService, NoHost, NoMachines, ThisMachine};
 
 /// A backend that implements every service: the real services over the
 /// engine or [`crate::fake::Fake`].
@@ -85,12 +92,14 @@ pub trait Backend:
     + InsightsService
     + LspService
     + MaestroService
+    + ManagerService
     + ObservatoryService
     + PermissionsService
     + PolicyService
     + ProjectsService
     + PrsService
     + QuestionsService
+    + SavesService
     + SettingsService
     + ShellService
     + TerminalService
@@ -112,12 +121,14 @@ impl<T> Backend for T where
         + InsightsService
         + LspService
         + MaestroService
+        + ManagerService
         + ObservatoryService
         + PermissionsService
         + PolicyService
         + ProjectsService
         + PrsService
         + QuestionsService
+        + SavesService
         + SettingsService
         + ShellService
         + TerminalService
@@ -141,16 +152,22 @@ pub struct Services {
     pub insights: Arc<dyn InsightsService>,
     pub lsp: Arc<dyn LspService>,
     pub maestro: Arc<dyn MaestroService>,
+    pub manager: Arc<dyn ManagerService>,
     pub observatory: Arc<dyn ObservatoryService>,
     pub permissions: Arc<dyn PermissionsService>,
     pub policy: Arc<dyn PolicyService>,
     pub projects: Arc<dyn ProjectsService>,
     pub prs: Arc<dyn PrsService>,
     pub questions: Arc<dyn QuestionsService>,
+    pub saves: Arc<dyn SavesService>,
     pub settings: Arc<dyn SettingsService>,
     pub shell: Arc<dyn ShellService>,
     pub terminal: Arc<dyn TerminalService>,
     pub workspaces: Arc<dyn WorkspacesService>,
+    /// The machines whose rows these services also hold. Not on the wire.
+    pub machines: Arc<dyn MachinesService>,
+    /// Remote control of this machine. Not on the wire.
+    pub this_machine: Arc<dyn ThisMachine>,
     events: EventHub,
 }
 
@@ -170,17 +187,55 @@ impl Services {
             insights: backend.clone(),
             lsp: backend.clone(),
             maestro: backend.clone(),
+            manager: backend.clone(),
             observatory: backend.clone(),
             permissions: backend.clone(),
             policy: backend.clone(),
             projects: backend.clone(),
             prs: backend.clone(),
             questions: backend.clone(),
+            saves: backend.clone(),
             settings: backend.clone(),
             shell: backend.clone(),
             terminal: backend.clone(),
             workspaces: backend,
+            machines: Arc::new(NoMachines),
+            this_machine: Arc::new(NoHost),
             events,
+        }
+    }
+
+    /// The services of the machine `id` belongs to, for a call that has a machine and no id of
+    /// its own (model list, loops, branches of a path, …).
+    pub fn on(&self, id: &str) -> crate::Result<Services> {
+        match self.machines.place(id) {
+            None => Ok(self.clone()),
+            Some(key) => self.machine(&key),
+        }
+    }
+
+    fn machine(&self, key: &str) -> crate::Result<Services> {
+        let services = self.machines.services(key);
+        services.ok_or_else(|| crate::Error::new("that machine is not connected"))
+    }
+
+    /// The services of the machine `key` (empty is this one), for a call about `project_id`
+    /// that a person chose the machine for. It is an [`ErrorKind::NotThere`] error when that
+    /// machine does not have the project; an empty project is anywhere.
+    ///
+    /// [`ErrorKind::NotThere`]: crate::ErrorKind::NotThere
+    pub fn at(&self, key: &str, project_id: &str) -> crate::Result<Services> {
+        let is = |place: &Option<String>| place.as_deref().unwrap_or_default() == key;
+        let places = self.machines.project_places(project_id);
+        if !project_id.is_empty() && !places.iter().any(|(place, _)| is(place)) {
+            let name = self.machines.list().into_iter().find(|m| m.key == key);
+            let name = name.map_or("this machine".to_owned(), |m| m.name);
+            let e = format!("This project is not on {name} yet");
+            return Err(crate::Error::not_there(e));
+        }
+        match key {
+            "" => Ok(self.clone()),
+            key => self.machine(key),
         }
     }
 

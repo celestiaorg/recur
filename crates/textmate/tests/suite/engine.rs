@@ -221,7 +221,7 @@ fn fill_jobs_on_another_thread_match_the_foreground_fill_and_drop_stale_results(
     let mut fg = ts_engine();
     assert!(fg.ensure_grammar("source.ts").unwrap());
     fg.open_doc("d", "source.ts", &text);
-    assert!(fg.fill_sync("d", LONG));
+    assert!(fg.fill_sync("d", Duration::from_secs(60)));
     let mut bg = ts_engine();
     assert!(bg.ensure_grammar("source.ts").unwrap());
     bg.open_doc("d", "source.ts", &text);

@@ -7,7 +7,7 @@ use super::{Fx, FxOpts, write};
 use crate::api::{IssuesView, ShellState};
 use crate::app::projects::preview_scheduled_prompt;
 use crate::app::shell::{
-    INSIGHTS_VIEW_FILE, ISSUES_VIEW_FILE, SCHEDULE_VIEW_FILE, SHELL_SAVE_DEBOUNCE,
+    INSIGHTS_VIEW_FILE, ISSUES_VIEW_FILE, RUNS_ON_FILE, SCHEDULE_VIEW_FILE, SHELL_SAVE_DEBOUNCE,
     SHELL_STATE_FILE, UI_VIEW_FILE, clamp_shell_state,
 };
 
@@ -193,6 +193,25 @@ async fn issues_view_round_trip() {
     );
     write(fx.root.join(ISSUES_VIEW_FILE), "{not json");
     assert_eq!(sh.get_issues_view().await.unwrap().layout, "");
+    fx.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_on_round_trip() {
+    let fx = Fx::new().await;
+    let sh = &fx.s.shell;
+    assert!(sh.get_runs_on().await.unwrap().is_empty());
+    sh.set_runs_on("p1", "m0123456789ab").await.unwrap();
+    sh.set_runs_on("p2", "").await.unwrap();
+    let got = fresh_shell(&fx).await.get_runs_on().await.unwrap();
+    assert_eq!((&*got["p1"], &*got["p2"]), ("m0123456789ab", ""));
+    sh.set_forwarded_project("p1", true).await.unwrap();
+    sh.set_forwarded_project("p2", true).await.unwrap();
+    sh.set_forwarded_project("p1", false).await.unwrap();
+    let got = fresh_shell(&fx).await.get_forwarded_projects().await;
+    assert_eq!(got.unwrap(), ["p2"]);
+    write(fx.root.join(RUNS_ON_FILE), "{not json");
+    assert!(sh.get_runs_on().await.unwrap().is_empty());
     fx.close().await;
 }
 

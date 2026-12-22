@@ -181,7 +181,7 @@ Three things are easy to get wrong here, and each cost a round of debugging:
   diff. The runner folds frames into exactly one step and one result per call id.
 - **A failed tool call gets NO terminal frame at all**, despite the SDK's own
   type saying otherwise. `SDKToolUseMessage.status` is documented as
-  `"running" | "completed" | "error"`, but on SDK 1.0.31 (1.3.1 maps tool
+  `"running" | "completed" | "error"`, but on SDK 1.0.31 (1.5.0 maps tool
   status the same way) a read of a missing file emits `running` and then
   nothing. Cursor sends `running`
   and then simply stops: no result, no error status, and the run still finishes
@@ -222,7 +222,7 @@ Three things are easy to get wrong here, and each cost a round of debugging:
   The SDK's `enableDeltas` flag is ON so Recur's `onDelta` sees
   `InteractionUpdate` as documented: `turn-ended` (context meter) and
   `summary` / `summary-started` / `summary-completed` (compact cards).
-  Stock cursor-sdk 1.3.1's `RunInteractionAccumulator.apply` still skips
+  Stock cursor-sdk 1.5.0's `RunInteractionAccumulator.apply` still skips
   those summary members of the union; Recur's install minify patch
   restores the documented callback. `SDKMessage` `type: "task"` is
   task/subagent status (`SDKTaskMessage`), not compaction: even though
@@ -289,9 +289,9 @@ the fence (the history already has it). A CreateAgent fallback after a
 failed resume still includes it.
 
 **Mid-turn steering (D49) prefers `run.steer`.** Cursor's SDK can append a
-user message to a run in flight (`SteerRun` on Recur's patched bridge).
-`complete_delivered` means the turn has the text: Recur does not CancelRun or
-resend. `revert_to_followup`, a missing RPC, or any other failure maps to
+user message to a run in flight (`SteerRun`, native since SDK 1.4.2).
+`OUTCOME_COMPLETE_DELIVERED` means the turn has the text: Recur does not CancelRun or
+resend. `OUTCOME_REVERT_TO_FOLLOWUP`, a missing RPC, or any other failure maps to
 `CancelRun` then `Send` of the concatenated steers on the **same** agentId:
 still inside one `Run`, so the engine does not see a failed specialist turn.
 A user Stop still uses `ctx` cancel and must `CancelRun` the follow-up run
@@ -330,6 +330,32 @@ refreshes them within 7 days of `exp`.
 fully-qualified ids with empty alias lists), so `sonnet`/`opus` are not valid
 there. Cursor's ids are fetched live into the model catalogue rather than
 hardcoded anywhere.
+
+## Sandboxes
+
+The bridge runs in the box with Cursor's own tools, as anywhere (`docs/places.md`,
+Native agents). The box has no bridge in its image: its first Cursor turn
+installs the pinned SDK with Recur's patch from PyPI. Its key is a stand-in
+(`providers/cursor/src/sandbox.rs`), and its model requests go through the
+Manager's model proxy:
+
+- The SDK trades its key for a bearer at `POST
+  api2.cursor.sh/auth/exchange_user_api_key`. The proxy answers that itself
+  with a stand-in bearer that expires in 2100, so the SDK never schedules
+  another exchange.
+- `RunSSE`, `BidiAppend` and the two team-policy calls
+  (`GetTeamAdminSettingsOrEmptyIfNotInTeam`, `GetTeamReposOrEmptyIfNotInTeam`:
+  refused, every file tool fails closed) of `api2.cursor.sh` are signed with
+  the bearer the Manager's key is exchanged for, kept until five minutes before
+  its end or a 401; `GET api.cursor.com/v1/models` with the key itself.
+- `GetServerConfig` is refused: its `http2Config` could move a run back to
+  HTTP/2, which `http2.connect` would make past the proxy. So are analytics and
+  `GetUserPrivacyMode` (the SDK then sends `x-ghost-mode: true`).
+- Under an HTTPS proxy (any, a box's among them) the bridge gets
+  `NODE_USE_ENV_PROXY=1`, so its Node's `fetch` takes the proxy, and
+  `CURSOR_SDK_USE_HTTP1_FOR_AGENT=1`, so agents run over `RunSSE` and
+  `BidiAppend` (HTTP/1.1) instead of the bidi `Run` (HTTP/2), which would not
+  go through it.
 
 ## Installing the bridge
 

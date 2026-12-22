@@ -6,13 +6,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Local, TimeZone, Utc};
+use recur_agent::catalog::{FlagDimension, FlagOption, ModelChoice, ModelGroup};
 use recur_agent::error::ErrorKind;
 use recur_agent::{Provider, ProviderError};
 use recur_agent_tools::CreateWorkspaceRequest;
 use recur_domain::{
     APP_AGENT_CODE, AgentRole, CHAT_MODE_ASK, CHAT_MODE_LOOP, CHAT_MODE_PLAN,
-    CHILD_WORKSPACE_MODEL_MODE, CHILD_WORKSPACE_MODEL_PARENT, Flags, PROVIDER_CLAUDE_CODE, Pr,
-    PrSource, ScheduledPrompt, ScheduledPromptRun, UserQuestion, WorkspaceState,
+    CHILD_WORKSPACE_MODEL_AGENT, CHILD_WORKSPACE_MODEL_MODE, CHILD_WORKSPACE_MODEL_PARENT, Flags,
+    PROVIDER_CLAUDE_CODE, Pr, PrSource, ScheduledPrompt, ScheduledPromptRun, Settings,
+    UserQuestion, WorkspaceState,
 };
 use tokio_util::task::TaskTracker;
 
@@ -176,6 +178,7 @@ async fn a_scheduled_prompt_runs_once_in_a_fresh_workspace() {
     let id = sx.eng().run_scheduled_prompt_now(&p.id).await.unwrap();
     sx.drain_schedules().await;
     assert_ne!(id, ws.id, "Run now reused the workspace");
+    assert!(recur_domain::is_permanent(&id), "{id}");
     sx.te.close().await;
 }
 
@@ -703,6 +706,79 @@ async fn create_workspace_from_chat() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ask_recur_create_workspace_sends_attached_images() {
+    let c = scripted("spawned", "Done.");
+    let sx = Sx::new(Some(c.provider()));
+    let eng = sx.eng();
+    let shot = recur_domain::ChatAttachment {
+        id: "shot".into(),
+        name: "shot.png".into(),
+        mime: "image/png".into(),
+        data: "aGVsbG8=".into(),
+    };
+    crate::attachments::prepare_chat_attachments(
+        &eng.data_dir,
+        crate::app_chat::APP_CHAT_ATTACHMENTS_ID,
+        "",
+        &[shot],
+    )
+    .unwrap();
+    let req = CreateWorkspaceRequest {
+        title: "Brief replies".into(),
+        prompt: "Make replies briefer, see the screenshot.".into(),
+        project_id: sx.proj.clone(),
+        attachments: vec!["nope".into()],
+        ..CreateWorkspaceRequest::default()
+    };
+    let r = eng
+        .create_workspace_from_chat("", APP_AGENT_CODE, req.clone())
+        .await;
+    assert_eq!(r, "create_workspace: no attached image nope in this chat");
+    let req = CreateWorkspaceRequest {
+        attachments: vec!["shot".into()],
+        ..req
+    };
+    let r = eng
+        .create_workspace_from_chat("", APP_AGENT_CODE, req.clone())
+        .await;
+    assert!(r.starts_with("Created workspace "), "{r}");
+    sx.drain_schedules().await;
+    let ws = spawned(&sx, &req.title);
+    let spec = c
+        .with_role(AgentRole::Coder)
+        .into_iter()
+        .find(|s| s.worktree.to_string_lossy() == ws.worktree_path)
+        .expect("spawned turn");
+    assert_eq!(spec.prompt, format!("{}\n⟦attachment:shot⟧", req.prompt));
+    assert_eq!(spec.images.len(), 1);
+    sx.te.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn working_copy_creates_child_workspaces() {
+    let c = scripted("spawned", "Done.");
+    let sx = Sx::new(Some(c.provider()));
+    let eng = sx.eng();
+    let main = eng.open_main_workspace(&sx.proj).await.unwrap();
+    eng.ensure_pair_agent(&main.id, PAIR_AGENT_CODE, "");
+    let req = CreateWorkspaceRequest {
+        title: "Child of the working copy".into(),
+        prompt: "Do the thing.".into(),
+        ..CreateWorkspaceRequest::default()
+    };
+    let reply = eng
+        .create_workspace_from_chat(&main.id, PAIR_AGENT_CODE, req.clone())
+        .await;
+    assert!(reply.starts_with("Created subagent "), "{reply}");
+    sx.drain_schedules().await;
+    let ws = spawned(&sx, &req.title);
+    assert_eq!(ws.parent_id, main.id, "{ws:?}");
+    assert_eq!(ws.base_branch, main.branch, "{ws:?}");
+    assert!(!ws.worktree_path.is_empty(), "{ws:?}");
+    sx.te.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ask_recur_creates_and_directs_workspaces() {
     let c = CaptureScript::new(|_| crate::turn::test_support::maestro_tool_fixture("spawned"));
     let sx = Sx::new(Some(c.provider()));
@@ -765,15 +841,29 @@ async fn ask_recur_creates_and_directs_workspaces() {
             }),
         "{tools:?}"
     );
-    eng.send_app_message_viewing(APP_AGENT_CODE, "How is this going?", &ws.id, "", None)
-        .await;
+    let shot = recur_domain::ChatAttachment {
+        id: "shot".into(),
+        name: "shot.png".into(),
+        mime: "image/png".into(),
+        data: "aGVsbG8=".into(),
+    };
+    eng.send_app_message_viewing(
+        APP_AGENT_CODE,
+        "How is this going?",
+        &ws.id,
+        "",
+        None,
+        &[shot],
+    )
+    .await;
     assert!(
         c.with_role(AgentRole::Maestro).iter().any(|s| {
             s.prompt.contains(&format!("workspace {} (", ws.id))
                 && s.prompt.contains("open in the Inbox")
-                && s.prompt.ends_with("How is this going?")
+                && s.prompt.ends_with("How is this going?\n⟦attachment:shot⟧")
+                && s.images.len() == 1
         }),
-        "the turn is told which workspace is open"
+        "the turn is told which workspace is open and gets the image"
     );
     let r = eng.read_workspace_from_app(&ws.id, false).await;
     for want in [
@@ -855,7 +945,23 @@ async fn ask_recur_creates_and_directs_workspaces() {
     let r = eng.read_workspace_from_app("nope", false).await;
     assert!(r.starts_with("read_workspace: no workspace"), "{r}");
     let r = eng
-        .message_workspace_from_app(APP_AGENT_CODE, &ws.id, "Also add a test.")
+        .message_workspace_from_app(
+            APP_AGENT_CODE,
+            &ws.id,
+            "Also add a test.",
+            "",
+            &["nope".into()],
+        )
+        .await;
+    assert_eq!(r, "message_workspace: no attached image nope in this chat");
+    let r = eng
+        .message_workspace_from_app(
+            APP_AGENT_CODE,
+            &ws.id,
+            "Also add a test.",
+            "",
+            &["shot".into()],
+        )
         .await;
     assert!(r.contains("started a new Agent chat turn"), "{r}");
     wait_for(Duration::from_secs(10), "second report", || {
@@ -866,7 +972,8 @@ async fn ask_recur_creates_and_directs_workspaces() {
     assert!(
         c.with_role(AgentRole::Coder)
             .iter()
-            .any(|s| s.prompt == "Also add a test.")
+            .any(|s| s.prompt == "Also add a test.\n⟦attachment:shot⟧" && s.images.len() == 1),
+        "the image goes along to the workspace agent"
     );
     eng.send_workspace_message(
         &ws.id,
@@ -915,29 +1022,126 @@ async fn ask_recur_creates_and_directs_workspaces() {
     .await;
     wait_for(Duration::from_secs(10), "rearmed report settles", &settled).await;
     let r = eng
-        .message_workspace_from_app(APP_AGENT_CODE, "nope", "hi")
+        .message_workspace_from_app(APP_AGENT_CODE, "nope", "hi", "", &[])
         .await;
     assert!(r.starts_with("message_workspace: no open workspace"), "{r}");
     sx.te.close().await;
 }
 
+fn picker_catalog() -> Vec<ModelGroup> {
+    let choice = |r: &str| ModelChoice {
+        model_ref: r.into(),
+        label: r.into(),
+        flags: vec![FlagDimension {
+            id: "effort".into(),
+            label: "Effort".into(),
+            options: vec![FlagOption {
+                value: "max".into(),
+                label: "Max".into(),
+                default: true,
+            }],
+        }],
+        ..ModelChoice::default()
+    };
+    vec![
+        ModelGroup {
+            provider: "claude-code".into(),
+            label: "Claude Code".into(),
+            models: vec![choice("claude-code/opus"), choice("claude-code/sonnet")],
+        },
+        ModelGroup {
+            provider: "cursor".into(),
+            label: "Cursor".into(),
+            models: vec![choice("cursor/composer-2.5")],
+        },
+    ]
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn create_workspace_from_chat_follows_the_child_model_setting() {
-    for (setting, want, not) in [
-        ("", "composer", ""),
-        (CHILD_WORKSPACE_MODEL_PARENT, "composer", ""),
-        (CHILD_WORKSPACE_MODEL_MODE, "sonnet", "composer"),
+    const OPUS: &str = "claude-code/opus";
+    const COMPOSER: &str = "cursor/composer-2.5";
+    for (setting, model, catalog, want, not, effort) in [
+        ("", "", true, "composer", "", Some("low")),
+        (
+            CHILD_WORKSPACE_MODEL_PARENT,
+            "",
+            true,
+            "composer",
+            "",
+            Some("low"),
+        ),
+        (
+            CHILD_WORKSPACE_MODEL_MODE,
+            "",
+            true,
+            "sonnet",
+            "composer",
+            None,
+        ),
+        (
+            CHILD_WORKSPACE_MODEL_AGENT,
+            "",
+            true,
+            "composer",
+            "",
+            Some("low"),
+        ),
+        (
+            CHILD_WORKSPACE_MODEL_MODE,
+            OPUS,
+            true,
+            "opus",
+            "sonnet",
+            Some("max"),
+        ),
+        (
+            CHILD_WORKSPACE_MODEL_PARENT,
+            OPUS,
+            true,
+            "opus",
+            "composer",
+            Some("max"),
+        ),
+        (
+            CHILD_WORKSPACE_MODEL_AGENT,
+            OPUS,
+            true,
+            "opus",
+            "composer",
+            Some("max"),
+        ),
+        (
+            CHILD_WORKSPACE_MODEL_AGENT,
+            COMPOSER,
+            true,
+            "composer",
+            "",
+            Some("low"),
+        ),
+        (
+            CHILD_WORKSPACE_MODEL_AGENT,
+            OPUS,
+            false,
+            "opus",
+            "composer",
+            None,
+        ),
     ] {
         let c = scripted("spawned", "Triaged.");
         let sx = Sx::new(Some(c.provider()));
         let eng = sx.eng();
+        if catalog {
+            eng.set_model_catalog(picker_catalog());
+        }
         let caller = eng.create_workspace(&sx.proj, "triage", "").await.unwrap();
         eng.ensure_pair_agent(&caller.id, PAIR_AGENT_CODE, "");
+        let low = Flags::from([("effort".to_owned(), "low".to_owned())]);
         eng.remember_workspace_chat_selection(
             &caller.id,
             PAIR_AGENT_CODE,
-            "cursor/composer-2.5",
-            None,
+            COMPOSER,
+            Some(&low),
             "agent",
             None,
         )
@@ -953,6 +1157,7 @@ async fn create_workspace_from_chat_follows_the_child_model_setting() {
                 CreateWorkspaceRequest {
                     title: "ACME-12: model pick".into(),
                     prompt: "Fix it.".into(),
+                    model: model.into(),
                     ..CreateWorkspaceRequest::default()
                 },
             )
@@ -972,8 +1177,77 @@ async fn create_workspace_from_chat_follows_the_child_model_setting() {
                 spec.model
             );
         }
+        if effort.is_some() {
+            assert_eq!(
+                spec.flags.get("effort").map(String::as_str),
+                effort,
+                "{setting:?} {model:?}"
+            );
+        }
         sx.te.close().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn create_workspace_from_chat_rejects_a_model_outside_the_picker() {
+    let sx = Sx::new(Some(scripted("spawned", "Triaged.").provider()));
+    let eng = sx.eng();
+    eng.set_model_catalog(picker_catalog());
+    let caller = eng.create_workspace(&sx.proj, "triage", "").await.unwrap();
+    let reply = eng
+        .create_workspace_from_chat(
+            &caller.id,
+            PAIR_AGENT_CODE,
+            CreateWorkspaceRequest {
+                title: "ACME-13: bad model".into(),
+                prompt: "Fix it.".into(),
+                model: "codex/gpt-9".into(),
+                ..CreateWorkspaceRequest::default()
+            },
+        )
+        .await;
+    assert_eq!(
+        reply,
+        "create_workspace: model \"codex/gpt-9\" is not available; use one of: claude-code/opus, claude-code/sonnet, cursor/composer-2.5"
+    );
+    assert!(
+        sx.te
+            .store
+            .workspaces()
+            .iter()
+            .all(|w| w.parent_id.is_empty())
+    );
+    sx.te.close().await;
+}
+
+#[test]
+fn create_workspace_model_note_lists_models_and_follows_the_setting() {
+    let groups = picker_catalog();
+    let note = |setting: &str, from_app: bool| {
+        let set = Settings {
+            child_workspace_model: setting.into(),
+            ..Settings::default()
+        };
+        crate::chat::create_tool::create_workspace_model_note(&set, &groups, from_app)
+    };
+    let list = "Available models: claude-code/opus, claude-code/sonnet, cursor/composer-2.5. ";
+    let only_named = "Set model only when the human named a model for this child; otherwise omit it and Settings decide.";
+    for setting in ["", CHILD_WORKSPACE_MODEL_PARENT, CHILD_WORKSPACE_MODEL_MODE] {
+        assert_eq!(note(setting, false), format!("{list}{only_named}"));
+    }
+    assert_eq!(
+        note(CHILD_WORKSPACE_MODEL_AGENT, false),
+        format!(
+            "{list}Choose the model that fits each child's task; omit to use this chat's model."
+        )
+    );
+    assert!(
+        note(CHILD_WORKSPACE_MODEL_AGENT, true).ends_with("omit to use that mode's default model.")
+    );
+    assert_eq!(
+        crate::chat::create_tool::create_workspace_model_note(&Settings::default(), &[], false),
+        only_named
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

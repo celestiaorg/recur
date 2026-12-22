@@ -6,6 +6,7 @@
 use futures::FutureExt;
 use futures::future::Shared;
 use gpui_kit::{AppContext, Context, Task};
+use recur_engine::view::loops::{LoopInfo, PolicyInfo, fallback_loops, fallback_policies};
 
 use crate::models::{CatalogModel, flatten_model_catalog};
 use crate::nav::ViewName;
@@ -70,15 +71,28 @@ impl AppState {
         remember: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.refuse_offline(id, cx) {
+            return;
+        }
         self.permission_requests.retain(|r| r.id != id);
         cx.notify();
         let services = self.services.clone();
+        let remote = self.place(id).is_some();
         let (id, reason) = (id.to_string(), reason.to_string());
-        cx.background_spawn(async move {
-            let _ = services
+        cx.spawn(async move |this, cx| {
+            let res = services
                 .permissions
                 .answer_permission(&id, allow, &reason, remember)
                 .await;
+            // Over a lost connection the request may still wait.
+            if let Err(e) = res
+                && remote
+            {
+                let _ = this.update(cx, |s, cx| {
+                    crate::toast(recur_ui::widgets::ToastKind::Error, e.message, cx);
+                    s.reload_pending_prompts(cx);
+                });
+            }
         })
         .detach();
     }
@@ -92,6 +106,9 @@ impl AppState {
         answer: AskUserAnswer,
         cx: &mut Context<Self>,
     ) -> Task<bool> {
+        if self.refuse_offline(id, cx) {
+            return Task::ready(false);
+        }
         let question = self.user_questions.iter().find(|q| q.id == id).cloned();
         self.user_questions.retain(|q| q.id != id);
         cx.notify();
@@ -302,6 +319,80 @@ impl AppState {
     /// `peekModelCatalog`: the last good catalog (empty before the first load).
     pub fn peek_model_catalog(&self) -> &[CatalogModel] {
         self.chat.catalog.models.as_deref().unwrap_or(&[])
+    }
+
+    /// The models of the machine `id` is on, as last known.
+    pub fn peek_model_catalog_on(&self, id: &str) -> &[CatalogModel] {
+        match self.place(id) {
+            None => self.peek_model_catalog(),
+            Some(_) => self.known(id).map_or(&[], |k| &k.models),
+        }
+    }
+
+    /// [`Self::load_model_catalog`] of the machine `id` is on. Another machine's is the last
+    /// known one at once; `model_catalog_rev` moves when its own answer differs.
+    pub fn load_model_catalog_on(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Task<Vec<CatalogModel>> {
+        let Some(key) = self.place(id) else {
+            return self.load_model_catalog(cx);
+        };
+        self.services.machines.refresh_known(&key);
+        Task::ready(self.peek_model_catalog_on(id).to_vec())
+    }
+
+    /// The workflows and policies of the machine `id` is on, or the shipped ones.
+    pub fn load_loops(
+        &self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Task<(Vec<LoopInfo>, Vec<PolicyInfo>)> {
+        let map = |loops: Vec<recur_services::api::LoopInfo>,
+                   policies: Vec<recur_services::api::PolicyInfo>| {
+            let loops: Vec<_> = loops
+                .into_iter()
+                .map(|l| LoopInfo {
+                    id: l.id,
+                    name: l.name,
+                    hint: l.hint,
+                })
+                .collect();
+            let policies: Vec<_> = policies
+                .into_iter()
+                .map(|p| PolicyInfo {
+                    id: p.id,
+                    name: p.name,
+                    hint: p.hint,
+                })
+                .collect();
+            (
+                if loops.is_empty() {
+                    fallback_loops()
+                } else {
+                    loops
+                },
+                if policies.is_empty() {
+                    fallback_policies()
+                } else {
+                    policies
+                },
+            )
+        };
+        if self.place(id).is_some() {
+            let known = self.known(id).map(|k| &k.known);
+            return Task::ready(map(
+                known.map(|k| k.loops.clone()).unwrap_or_default(),
+                known.map(|k| k.policies.clone()).unwrap_or_default(),
+            ));
+        }
+        let svc = self.services.clone();
+        cx.background_spawn(async move {
+            let loops = svc.bundle.list_loops().await.unwrap_or_default();
+            let policies = svc.bundle.list_policies().await.unwrap_or_default();
+            map(loops, policies)
+        })
     }
 
     /// `modelCatalogRev`.

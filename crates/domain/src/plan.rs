@@ -81,6 +81,18 @@ fn settled(status: &str) -> bool {
 }
 
 impl Plan {
+    /// Whether the plan waits on the human: unapproved, has content, and no
+    /// step started. Agents often plan and go without asking; once a step
+    /// moved, nobody is waiting on an Approve.
+    pub fn awaits_approval(&self) -> bool {
+        !self.approved
+            && (!self.body.trim().is_empty() || !self.steps.is_empty())
+            && self
+                .steps
+                .iter()
+                .all(|s| s.status.is_empty() || s.status == STEP_PENDING)
+    }
+
     fn lead(&self) -> &str {
         match self.body.trim() {
             "" => self.summary.trim(),

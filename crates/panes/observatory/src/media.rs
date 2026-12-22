@@ -42,6 +42,18 @@ pub fn install_image_loader(services: &Services, cx: &mut App) {
     recur_content::set_image_loader(cx, Arc::new(ServicesImageLoader(services.clone())));
 }
 
+/// The largest video fetched from another machine: the player reads a file, so all of it comes
+/// before any of it plays.
+const MAX_REMOTE_VIDEO: i64 = 100 * 1024 * 1024;
+
+/// Another machine's video, copied here while its pane shows; the copy goes with it.
+#[derive(Default)]
+pub struct RemoteVideo {
+    src: String,
+    copy: Option<tempfile::NamedTempFile>,
+    note: String,
+}
+
 /// The media pane's state (`imageBaseFailedSrc`, the decoded images, the PDF document).
 #[derive(Default)]
 pub struct MediaPane {
@@ -62,7 +74,8 @@ impl Observatory {
             return format!("data:{};base64,{}", f.mime, f.content);
         }
         if is_abs_filesystem_path(&f.path) {
-            return external_file_url(&f.path, f.mtime);
+            let machine = self.services.machines.place(&self.props.workspace_id);
+            return external_file_url(machine.as_deref(), &f.path, f.mtime);
         }
         workspace_file_url(
             &self.props.project_id,
@@ -296,8 +309,14 @@ impl Observatory {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<Entity<recur_content::video::VideoPlayer>> {
+        let remote = !self.local_files();
+        if remote {
+            self.fetch_video(cx);
+        }
         let f = self.file.as_ref()?;
-        let abs = if is_abs_filesystem_path(&f.path) {
+        let abs = if remote {
+            self.remote_video.copy.as_ref()?.path().to_path_buf()
+        } else if is_abs_filesystem_path(&f.path) {
             std::path::PathBuf::from(&f.path)
         } else {
             std::path::Path::new(&self.workspace_root(cx)).join(&f.path)
@@ -316,6 +335,54 @@ impl Observatory {
         });
         self.video = Some(v.clone());
         Some(v)
+    }
+
+    fn fetch_video(&mut self, cx: &mut Context<Self>) {
+        let (src, Some(f)) = (self.media_src(), self.file.clone()) else {
+            return;
+        };
+        if self.remote_video.src == src {
+            return;
+        }
+        self.remote_video = RemoteVideo {
+            src: src.clone(),
+            copy: None,
+            note: "Fetching the video…".into(),
+        };
+        if f.size > MAX_REMOTE_VIDEO {
+            self.remote_video.note = "This video is too large to play from another machine.".into();
+            return;
+        }
+        let svc = self.services.clone();
+        let ext = f.path.rsplit_once('.').map(|(_, e)| format!(".{e}"));
+        let load = cx.background_spawn(async move {
+            let (_, bytes) = crate::workspace_file::fetch_bytes(&svc, &src).await?;
+            let mut copy = tempfile::Builder::new()
+                .prefix("recur-video-")
+                .suffix(&ext.unwrap_or_default())
+                .tempfile()
+                .map_err(|e| e.to_string())?;
+            std::io::Write::write_all(&mut copy, &bytes).map_err(|e| e.to_string())?;
+            Ok::<_, String>((src, copy))
+        });
+        cx.spawn(async move |this, cx| {
+            let res = load.await;
+            let _ = this.update(cx, |o, cx| {
+                match res {
+                    Ok((src, copy)) if src == o.remote_video.src => {
+                        o.remote_video.copy = Some(copy);
+                    }
+                    Ok(_) => return,
+                    Err(e) => o.remote_video.note = format!("Could not fetch the video: {e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn video_note(&self) -> &str {
+        &self.remote_video.note
     }
 
     /// `zoomVideo`: pause the pane and play on in the lightbox from the same time; closing it

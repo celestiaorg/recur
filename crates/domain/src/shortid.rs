@@ -38,11 +38,15 @@ pub fn new(prefix: &str, length: i64) -> Result<String, Error> {
     if !valid_prefix(prefix) {
         return Err(Error::Prefix(prefix.to_owned()));
     }
+    Ok(format!("{prefix}_{}", suffix(length)?))
+}
+
+/// The random part of an id alone.
+pub fn suffix(length: i64) -> Result<String, Error> {
     if !(MIN_LENGTH..=MAX_LENGTH).contains(&length) {
         return Err(Error::Length);
     }
-    let suffix = random_string(length as usize).map_err(Error::Random)?;
-    Ok(format!("{prefix}_{suffix}"))
+    random_string(length as usize).map_err(Error::Random)
 }
 
 /// Generates IDs until `taken` reports the candidate is free, or `attempts`
@@ -73,9 +77,13 @@ pub fn is_valid(id: &str) -> bool {
     let Some((prefix, suffix)) = id.split_once('_') else {
         return false;
     };
+    valid_prefix(prefix) && is_suffix(suffix)
+}
+
+/// Whether `suffix` is well-formed as the random part of an id.
+pub fn is_suffix(suffix: &str) -> bool {
     let suffix = suffix.as_bytes();
-    valid_prefix(prefix)
-        && (MIN_LENGTH as usize..=MAX_LENGTH as usize).contains(&suffix.len())
+    (MIN_LENGTH as usize..=MAX_LENGTH as usize).contains(&suffix.len())
         && LETTERS.contains(&suffix[0])
         && suffix.iter().all(|b| ALPHABET.contains(b))
 }

@@ -4,7 +4,7 @@
 //! persists. `send_maestro_message`, loop engage and the chat send pipeline
 //! all use them.
 
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use recur_agent::attach::strip_markers;
 use recur_agent::display::hard_truncate_runes;
@@ -73,6 +73,7 @@ pub fn truncate_words(s: &str, n: usize) -> String {
 /// most [`WORKSPACE_TITLE_WORDS`], rune-capped. "" leaves New Workspace.
 pub fn provisional_workspace_title(text: &str) -> String {
     let text = strip_markers(text);
+    let text = crate::view::composer::expand_quotes(&text);
     let Some(line) = text.split('\n').map(str::trim).find(|l| !l.is_empty()) else {
         return String::new();
     };
@@ -85,6 +86,13 @@ pub fn provisional_workspace_title(text: &str) -> String {
         return String::new();
     }
     title
+}
+
+pub(crate) fn display_goal<'a>(goal: &'a str, display: &'a str) -> Cow<'a, str> {
+    match display.trim() {
+        "" => crate::view::composer::expand_quotes(goal),
+        label => Cow::Borrowed(label),
+    }
 }
 
 /// sha256 hex of a standing system prompt.
@@ -414,14 +422,8 @@ impl Engine {
         patch.insert("name".into(), "Agent".into());
         let mut flags_json = String::new();
         if !model.is_empty() {
-            if let Some(a) = self.store.agent(workspace_id, &code)
-                && !a.session_id.is_empty()
-            {
-                let switched =
-                    !old_provider.is_empty() && !provider.is_empty() && old_provider != provider;
-                if switched || !self.resume_fits_provider(&a.session_id, &provider) {
-                    patch.insert("forkInject".into(), true.into());
-                }
+            if self.resume_goes_stale(&sess.provider_session_ref, &old_provider, &provider) {
+                patch.insert("forkInject".into(), true.into());
             }
             patch.insert("model".into(), model.into());
             flags_json = match flags {
@@ -449,6 +451,13 @@ impl Engine {
                 );
             }
         }
+    }
+
+    /// A dock switch from `old` to `new` that leaves `handle` unusable: the
+    /// next user send replays the transcript instead of resuming it.
+    pub(crate) fn resume_goes_stale(&self, handle: &str, old: &str, new: &str) -> bool {
+        let switched = !old.is_empty() && !new.is_empty() && old != new;
+        !handle.is_empty() && (switched || !self.resume_fits_provider(handle, new))
     }
 
     /// Whether a stored resume handle belongs to the provider: an empty handle

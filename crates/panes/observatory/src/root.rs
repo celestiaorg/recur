@@ -233,7 +233,12 @@ impl Observatory {
                             .explorer(crate::ExplorerReveal::Scroll);
                         o.open_path(req, window, cx).detach();
                     }
-                    E::PickSymbol { line, .. } => o.scroll_to_line(*line, 0, 0, 0, window, cx),
+                    E::PickSymbol { line, .. } => {
+                        if o.editor_hidden(cx) {
+                            o.show_editor_surface(cx);
+                        }
+                        o.scroll_to_line(*line, 0, 0, 0, window, cx)
+                    }
                     E::Closed => {}
                 }
             },
@@ -281,10 +286,18 @@ impl Observatory {
 
     pub(crate) fn after_state_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Docking the right panel shows it: a column that appears closed would look like
-        // nothing happened.
+        // nothing happened. Undocking leaves it open only in the workspace on screen: parked
+        // ones rest closed, as a floating panel does when its workspace opens.
         let float = self.state.read(cx).panels.side_float();
-        if self.side_float_seen.replace(float) == Some(true) && !float && !self.show_side {
-            self.set_show_side(true, cx);
+        match (self.side_float_seen.replace(float), float) {
+            (Some(true), false) if !self.show_side => self.set_show_side(true, cx),
+            (Some(false), true) if self.show_side && !self.props.shell_active => {
+                // Parked shells do not render, so an open flyout's slide is still set and would
+                // play its close on return.
+                self.side_slide = None;
+                self.set_show_side(false, cx)
+            }
+            _ => {}
         }
         self.track_base(cx);
         self.keep_panel_kinds_valid(cx);
@@ -469,7 +482,8 @@ impl Observatory {
             &self.props.workspace_id,
         );
         self.scope_chosen = saved_scope.is_some();
-        self.browse_all = saved_scope.unwrap_or(!self.props.loop_scoped);
+        self.browse_all = saved_scope.map_or(!self.props.loop_scoped, |s| s.0);
+        self.scope_uncommitted = saved_scope.is_some_and(|s| s.1);
         self.changed_collapsed.clear();
         self.open_files.clear();
         self.scratch_docs.clear();
@@ -503,7 +517,7 @@ impl Observatory {
         self.skip_view_restore = false;
         self.file_tab_scroll_restore = None;
         self.review_restore = None;
-        self.main_surface_pref = MainSurface::Editor;
+        self.main_surface_pref = None;
         self.draft.clear();
         self.saved_content.clear();
         self.editor_path.clear();
@@ -517,7 +531,7 @@ impl Observatory {
         self.session_load_settled = false;
         self.syntax_maps_ready = false;
         self.restore_session_from_backend(root, self.root_token, window, cx);
-        if self.editor_hidden(cx) && self.term_open(cx) && !ws.is_empty() {
+        if self.term_is_center(cx) && !ws.is_empty() {
             let token = self.root_token;
             let queued = window.focused(cx);
             cx.on_next_frame(window, move |o, window, cx| {
@@ -738,6 +752,7 @@ impl Observatory {
             base_doc: self.base_doc.clone(),
             base_doc_path: self.base_doc_path.clone(),
             browse_all: self.browse_all,
+            scope_uncommitted: self.scope_uncommitted,
             scope_chosen: self.scope_chosen,
             left_kind: self.left_kind,
             right_kind: self.right_kind,
@@ -820,6 +835,7 @@ impl Observatory {
             self.remember_base_doc(&snap.base_doc_path, &snap.base_doc);
         }
         self.browse_all = snap.browse_all;
+        self.scope_uncommitted = snap.scope_uncommitted;
         self.scope_chosen = snap.scope_chosen;
         self.left_kind = snap.left_kind;
         self.right_kind = snap.right_kind;
@@ -993,13 +1009,16 @@ impl Observatory {
                     true,
                     cx,
                 );
-                if o.main_surface_pref == MainSurface::Editor
+                if o.main_surface_pref.is_none()
                     && o.open_files.is_empty()
                     && o.selected_path.is_empty()
                 {
-                    o.main_surface_pref =
-                        MainSurface::parse(sess.as_ref().map_or("", |s| &s.main_surface));
+                    o.main_surface_pref = sess
+                        .as_ref()
+                        .filter(|s| !s.main_surface.is_empty() || !s.open_files.is_empty())
+                        .map(|s| MainSurface::parse(&s.main_surface));
                 }
+                cx.notify();
                 o.apply_session_pane_chrome(sess.as_ref(), cx);
                 if !o.props.initial_path.is_empty() {
                     return;
@@ -1074,7 +1093,10 @@ impl Observatory {
                         let _ = this.update_in(cx, |o, window, cx| {
                             o.focused_pane = Pane::Main;
                             o.sync_editors(window, cx);
-                            if let Some(e) = o.main_editor.clone() {
+                            if let Some(e) = o.main_editor.clone()
+                                && !o.center_hidden(cx)
+                                && !o.term_is_center(cx)
+                            {
                                 e.update(cx, |e, cx| e.focus(window, cx));
                             }
                             cx.notify();
@@ -1153,7 +1175,7 @@ impl Observatory {
         let (syn_path, syn_type, syn_non_empty) = self.syntax_snapshot(cx);
         if self.open_files.is_empty()
             && !syn_non_empty
-            && self.main_surface_pref == MainSurface::Editor
+            && self.main_surface_pref.is_none()
             && !self.pane_chrome_non_default(cx)
         {
             return;
@@ -1195,10 +1217,10 @@ impl Observatory {
             file_views: Some(views.into_iter().collect()),
             syntax_by_path: Some(syn_path),
             syntax_by_file_type: Some(syn_type),
-            main_surface: match self.main_surface_pref {
-                MainSurface::Editor => String::new(),
-                s => s.key().into(),
-            },
+            main_surface: self
+                .main_surface_pref
+                .map(|s| s.key().to_string())
+                .unwrap_or_default(),
             left_kind: Some(self.left_kind.key().to_string()),
             right_kind: Some(self.right_kind.key().to_string()),
             left_open: Some(self.left_gutter_open()),
@@ -1218,7 +1240,7 @@ impl Observatory {
         }
         if self.open_files.is_empty()
             && !self.pane_chrome_non_default(cx)
-            && self.main_surface_pref == MainSurface::Editor
+            && self.main_surface_pref.is_none()
         {
             self.persist_or_clear_editor_session(cx);
             return;
@@ -1245,7 +1267,7 @@ impl Observatory {
         let (_, _, syn_non_empty) = self.syntax_snapshot(cx);
         if self.open_files.is_empty()
             && !syn_non_empty
-            && self.main_surface_pref == MainSurface::Editor
+            && self.main_surface_pref.is_none()
             && !self.pane_chrome_non_default(cx)
         {
             if self.session_load_settled && self.syntax_maps_ready {
@@ -1290,6 +1312,27 @@ impl Observatory {
                 }
                 self.schedule_live_refresh(cx);
             }
+            AppEvent::MachinesChanged(m) => {
+                let id = &self.props.workspace_id;
+                let moved = !id.is_empty() && m.workspace_id == *id;
+                if moved
+                    || m.missed && self.services.machines.place(id).as_ref() == Some(&m.machine)
+                {
+                    self.schedule_live_refresh(cx);
+                }
+                if moved && self.props.shell_active {
+                    // Unsaved text that was typed while it was held.
+                    let root = self.loaded_root.clone();
+                    self.persist_session_for_root(&root, Some(window), cx);
+                    // Its language servers ended with the move.
+                    self.detach_lsp(cx);
+                    crate::lsp::client::LspHub::global(cx).clear_workspace(&m.workspace_id, cx);
+                    let path = self.selected_path.clone();
+                    if !path.is_empty() {
+                        self.refresh_lsp(&path, window, cx);
+                    }
+                }
+            }
             AppEvent::WorkspaceFileIndex(f) if f.workspace_id == self.props.workspace_id => {
                 self.load_files_filter_index(cx);
             }
@@ -1320,7 +1363,10 @@ impl Observatory {
                 let Some(a) = recur_engine::view::artifacts::artifact_from_event(&raw) else {
                     return;
                 };
-                if e.workspace_id != self.props.workspace_id || !self.props.shell_active {
+                if e.workspace_id != self.props.workspace_id
+                    || !self.props.shell_active
+                    || self.center_kept_hidden(cx)
+                {
                     self.bump_unseen_artifact(&e.workspace_id, &a.id, cx);
                     return;
                 }
@@ -1531,7 +1577,7 @@ impl Observatory {
         cx.default_global::<crate::Owners>().menu = id.clone();
         let zone = self.focus_zone;
         let in_term = zone == FocusZone::Terminal;
-        let in_editor = zone == FocusZone::Editor;
+        let in_editor = zone == FocusZone::Editor && !self.center_hidden(cx);
         let in_agent = zone == FocusZone::Agent;
         let in_review = in_editor && self.main_surface(cx) == MainSurface::Review;
         let tab_count = if in_term {

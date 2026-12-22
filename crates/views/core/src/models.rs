@@ -2,8 +2,12 @@
 //! (`SettingsService::list_model_catalog`); [`AppState`](crate::AppState) keeps the shared
 //! cache and its revision, these are the pure rules over it.
 
+use std::collections::BTreeMap;
+
 pub use recur_engine::view::modes::CatalogModel;
 use recur_services::api::{FlagDimension, ModelGroup};
+
+use crate::local_storage::LocalStorage;
 
 pub type FlagMap = recur_domain::Flags;
 
@@ -72,6 +76,28 @@ pub fn normalize_flags(dims: &[FlagDimension], cur: Option<&FlagMap>) -> FlagMap
     out
 }
 
+const LAST_FLAGS_KEY: &str = "recur.modelFlags";
+
+fn last_flags_all(storage: &LocalStorage) -> BTreeMap<String, FlagMap> {
+    storage
+        .get(LAST_FLAGS_KEY)
+        .and_then(|v| serde_json::from_str(v).ok())
+        .unwrap_or_default()
+}
+
+/// The flags last picked for `model`, if any.
+pub fn last_model_flags(storage: &LocalStorage, model: &str) -> Option<FlagMap> {
+    last_flags_all(storage).remove(model)
+}
+
+pub fn remember_model_flags(storage: &mut LocalStorage, model: &str, flags: &FlagMap) {
+    let mut all = last_flags_all(storage);
+    all.insert(model.to_owned(), flags.clone());
+    if let Ok(v) = serde_json::to_string(&all) {
+        storage.set(LAST_FLAGS_KEY, v);
+    }
+}
+
 pub fn flags_equal(a: &FlagMap, b: &FlagMap) -> bool {
     a == b
 }
@@ -118,7 +144,7 @@ fn friendly_codex_slug(id: &str) -> String {
     if s.is_empty() {
         return s;
     }
-    if s.len() >= 4 && s[..4].eq_ignore_ascii_case("gpt-") {
+    if s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("gpt-")) {
         s = format!("GPT-{}", &s[4..]);
     }
     if let Some(dash) = s.rfind('-')
@@ -203,6 +229,12 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn any_model_ref_has_a_label() {
+        assert_eq!(short_model_label("codex/gpt-9-max"), "GPT-9 Max");
+        assert_eq!(short_model_label("codex/ab\u{20ac}d"), "ab\u{20ac}d");
     }
 
     #[test]
@@ -302,6 +334,16 @@ mod tests {
                 .map(String::as_str),
             Some("high")
         );
+    }
+
+    #[test]
+    fn last_model_flags_round_trip() {
+        let mut st = LocalStorage::in_memory();
+        assert_eq!(last_model_flags(&st, "codex/gpt-6.3-astra"), None);
+        let high = FlagMap::from([("effort".into(), "high".into())]);
+        remember_model_flags(&mut st, "codex/gpt-6.3-astra", &high);
+        remember_model_flags(&mut st, "claude-code/opus", &FlagMap::new());
+        assert_eq!(last_model_flags(&st, "codex/gpt-6.3-astra"), Some(high));
     }
 
     #[test]

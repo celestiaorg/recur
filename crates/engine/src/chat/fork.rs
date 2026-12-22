@@ -326,7 +326,7 @@ impl Engine {
         if resume_turn && !req.resume_session.is_empty() {
             return false;
         }
-        let Some(sess) = self.store.session_for_loop_agent(workspace_id, code) else {
+        let Some(sess) = self.chat_tab_session(workspace_id, code) else {
             return false;
         };
         let cfg = AgentConfig::parse(&sess.config_json);
@@ -404,20 +404,19 @@ impl Engine {
         if !injected {
             return;
         }
-        let mut new_id = res.session_id.trim().to_owned();
-        if let Some(a) = self.store.agent(workspace_id, code)
-            && !a.session_id.trim().is_empty()
+        if res.session_id.trim().is_empty()
+            && self
+                .chat_resume_handle(workspace_id, code)
+                .trim()
+                .is_empty()
         {
-            new_id = a.session_id;
-        }
-        if new_id.is_empty() {
             return;
         }
         self.consume_fork_inject(workspace_id, code);
     }
 
     pub(crate) fn consume_fork_inject(&self, workspace_id: &str, code: &str) {
-        let Some(sess) = self.store.session_for_loop_agent(workspace_id, code) else {
+        let Some(sess) = self.chat_tab_session(workspace_id, code) else {
             return;
         };
         if !AgentConfig::parse(&sess.config_json).fork_inject {

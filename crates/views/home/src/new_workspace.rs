@@ -109,6 +109,22 @@ pub fn wire_attachments(drafts: &[ChatAttachmentDraft]) -> Vec<ChatAttachment> {
         .collect()
 }
 
+/// The first message of a workspace as it is sent; empty for none.
+pub fn opening_wire(text: &str, drafts: &[ChatAttachmentDraft]) -> String {
+    let ids: Vec<&str> = drafts.iter().map(|a| a.id.as_str()).collect();
+    let marked = compose_marked_text(text, ids).trim().to_string();
+    if marked.is_empty() && drafts.is_empty() {
+        return String::new();
+    }
+    attach_chat_surface(
+        &marked,
+        &ChatSurface {
+            surface: CHAT_SURFACE_WORKSPACE.into(),
+            ..Default::default()
+        },
+    )
+}
+
 /// `waitForWorktree`: the workspace once create and setup finished, `None` if it failed, was
 /// aborted or left the store.
 pub async fn wait_for_worktree(

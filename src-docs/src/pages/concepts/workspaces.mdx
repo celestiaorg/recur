@@ -9,18 +9,22 @@ A **workspace** is the unit of work in Recur: a checkout plus the UI around it (
 
 ## Working copy vs task workspaces
 
-- **Working copy**: your project's real git checkout. Titlebar actions are **Commit**, **Update**, and **Push**. It cannot Merge or open a PR (it *is* the project tree), and it does not offer Autopilot mode.
+- **Working copy**: your project's real git checkout. Titlebar actions are **Commit**, **Update**, and **Push**. It cannot Merge or open a PR (it *is* the project tree). A workflow run here edits the checkout in place and ends without a PR: commit or push the result yourself.
 - **Task workspaces**: isolated git worktrees on their own branches. Run any [chat mode](/concepts/modes) here without colliding with other tasks.
 
 ## Layout
 
-A workspace shows the agent chat on the left, one view at a time with the terminal in the center (or wherever you [place it](#layout)), and a right panel for the lists you open files from: files, search, artifacts and so on. The last icon in the toolbar (`⌥⌘⇧B`) shows and hides the right panel, and the pin beside it switches it between floating and docked.
+A workspace shows the agent chat on the left, one view at a time with the terminal in the center (or wherever you [place it](#terminal-placement)), and a right panel for the lists you open files from: files, search, artifacts and so on. The last icon in the toolbar (`⌥⌘⇧B`) shows and hides the right panel, and the pin beside it switches it between floating and docked.
 
 The buttons at the front of the toolbar's center group pick the center's view: **Plan**, **Editor**, **Review** and, once the workspace has one, **Pull request**. A button switches to its view and does nothing when it is already showing. The Plan button counts the plan's remaining steps. A link to the plan in the chat switches the center to it.
+
+The icon before them hides the center, so the chat has the whole width (and the right panel beside or over it). Click it again to bring the center back on the view it had. Opening something also brings it back: a view button, a file, a diff, a plan or finding link, or a file picked from the right panel. Work the agent does in the background does not: an artifact it presents waits on the Artifacts icon, and a plan it files waits in the Plan view. `⌥⌘E` goes to the editor from another view, hides the center from the editor, and shows it on the editor when it is hidden. The chat and the center are never hidden together: hiding one shows the other. Each workspace remembers whether its center is hidden.
 
 The **Artifacts** panel is on the right by default, beside the chat: opening an artifact from it opens the artifact as an editor tab while the list stays in view, and you can drag a row into the chat to @-mention it. Its icon counts the artifacts that arrived since you last looked at the list.
 
 The left column holds the chat and the **Findings** panel, one at a time, switched by their icons at the left of the toolbar; the first icon (`⌥⌘B`) hides and shows the column. Findings are on the left so you can read one beside the code it is about: a link to a finding in the chat opens the panel and the finding's file. The Findings icon counts the open ones. Other panels you place on the left in Settings show their icons there too.
+
+### Right panel
 
 The right panel is either floating or docked. This is one setting for every workspace:
 
@@ -29,6 +33,8 @@ The right panel is either floating or docked. This is one setting for every work
 
 Switch in **Settings → Code editor → Code panels → Right panel**, with `⌥⌘J`, the pin button in the toolbar, or **View → Float Right Panel**. In a narrow window the panels stack either way.
 
+### Terminal placement
+
 The Terminal button in the toolbar (``⌃` ``) shows and hides the terminal, and the chevron beside it opens a menu of where the terminal shows:
 
 - **Below the editor** (the default): under the center column.
@@ -36,7 +42,11 @@ The Terminal button in the toolbar (``⌃` ``) shows and hides the terminal, and
 - **In place of the editor**: the terminal is a view of the center column, like the editor or the review. The Terminal button switches to it, and the other views' buttons switch away; the shells keep running. ``⌃` `` switches to the terminal and back to the view it covered, and `⌥⌘E` switches between the terminal and the editor.
 - **Beside the editor**: the editor and the terminal side by side, with a split you can drag.
 
-Picking a placement shows the terminal there and is remembered for that workspace. Workspaces you have not picked one for follow **Settings → Code editor → Code panels → Terminal**; **Use default** in the menu puts a workspace back on it. Below the editor or the chat, drag the terminal's top edge to resize it (the two share one height). In a narrow window the full-width terminal sits under the stacked panels. ``⌃⇧` `` maximizes the terminal in every placement.
+While the center is hidden, the terminal is a row under the chat in every placement but **In place of the editor**, where it hides and shows with the center. Closing the terminal leaves the center hidden.
+
+Picking a placement shows the terminal there (and the center, if it was hidden) and is remembered for that workspace. Workspaces you have not picked one for follow **Settings → Code editor → Code panels → Terminal**; **Use default** in the menu puts a workspace back on it. Below the editor or the chat, drag the terminal's top edge to resize it (the two share one height). In a narrow window the full-width terminal sits under the stacked panels. ``⌃⇧` `` maximizes the terminal in every placement.
+
+### Pull request view
 
 Once a workspace has a pull request, a pull request button appears beside the review button in the toolbar, with a badge for failing checks. It shows the pull request where the editor is, with its own tabs in the row under the toolbar: **Overview** (the conversation, led by the pull request's state, title, people and attention labels), **Commits**, **Files changed** and **Checks**. Everything you can do to the pull request is in the workspace, so there is no separate page to switch to. See [Pull requests](/concepts/pull-requests).
 
@@ -46,7 +56,7 @@ Once a workspace has a pull request, a pull request button appears beside the re
 - Setup, teardown, named Runs, and env live in committed [`.recur/project.toml`](/concepts/project-toml)
 - Inside a workspace, open multiple agent chats, each with its own mode
 
-[Child workspaces](/concepts/modes#child-workspaces) started from an Agent chat or a [workflow](/concepts/workflows) nest under their parent in the sidebar. Use [Inbox](/concepts/inbox) to find work across projects, or [Schedules](/concepts/schedules) to start tasks automatically while Recur is open.
+[Child workspaces](/concepts/modes#child-workspaces) started from an Agent chat or a [workflow](/concepts/workflows) nest under their parent in the sidebar. Agents can leave [background processes](/concepts/background) running in the terminal dock. Use [Inbox](/concepts/inbox) to find work across projects, or [Schedules](/concepts/schedules) to start tasks automatically while Recur is open.
 
 ## Landing the work
 
@@ -72,7 +82,7 @@ On a Mac with [Conductor](https://conductor.build) data, **File → Import Condu
 - Each visible Conductor chat becomes a chat tab with its transcript. The first message you send starts a new agent session that receives the earlier conversation, because Conductor's own agent sessions cannot be resumed
 - Running the import again skips worktrees already in Recur
 
-Conductor Cloud workspaces run on Conductor's servers, so the import cannot see them. Move each one to your Mac first: in Conductor, right-click it and choose **Transfer to local**, then run the import. Do this before Conductor Cloud turns read-only on November 13, 2026.
+Conductor Cloud workspaces run on Conductor's servers, so the import cannot see them. Move each one to your Mac first: in Conductor, right-click it and choose **Transfer to local**, then run the import.
 
 ## Editor
 
@@ -82,6 +92,7 @@ Conductor Cloud workspaces run on Conductor's servers, so the import cannot see 
 - Preview Markdown, HTML, SVG, Mermaid, and PDF files. `⌘F` searches inside Markdown, HTML, SVG, and Mermaid previews
 - Uncommitted work is the review's **Uncommitted** tab, where you check files into a commit and write its message. See [Commit from the review](/concepts/review#commit-from-the-review)
 - The file explorer shows the files changed since the base branch, or all files. Each changed file carries its `+N −M`, the same counts as the review, and each folder the total under it
+- The chevron beside **Changed** switches the explorer between the files changed since the base branch and the **Uncommitted** ones. In Uncommitted each file and folder has the review's checkbox for what goes into the commit, and the commit message box sits at the bottom of the explorer (while the review's Uncommitted tab is open, the box is there instead)
 - **Filter files** at the top of the explorer keeps the files whose name or path contains what you type, in the scope showing. In all files it also finds files in folders you have not opened. `Esc` clears it, and the tree comes back as you left it
 - Drag files in the explorer to move them
 - `⌘F` in a terminal tab opens a find panel

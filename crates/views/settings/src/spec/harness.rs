@@ -101,18 +101,25 @@ impl S<'_> {
         self.bounds(sel).is_some()
     }
 
-    /// Scrolls an off-screen `sel` to the middle of the window, as Playwright scrolls a target
-    /// into view before acting on it.
+    /// Scrolls an off-screen `sel` to the middle of the window, or of the open modal's body, as
+    /// Playwright scrolls a target into view before acting on it.
     pub fn reveal(&mut self, sel: &str) {
         for _ in 0..12 {
             let Some(b) = self.bounds(sel) else { return };
             let vh = f32::from(self.cx.update(|w, _| w.viewport_size().height));
-            if f32::from(b.origin.y) >= 0. && f32::from(b.bottom()) <= vh {
+            let (top, bottom) = match self.bounds("form-modal-body") {
+                Some(m) if m.contains(&b.center()) || m.bottom() < b.bottom() => {
+                    (f32::from(m.origin.y), f32::from(m.bottom()))
+                }
+                _ => (0., vh),
+            };
+            if f32::from(b.origin.y) >= top && f32::from(b.bottom()) <= bottom {
                 return;
             }
-            let dy = vh / 2. - f32::from(b.center().y);
+            let mid = (top + bottom) / 2.;
+            let dy = mid - f32::from(b.center().y);
             self.cx.simulate_event(gpui::ScrollEvent {
-                position: point(b.center().x, px(vh / 2.)),
+                position: point(b.center().x, px(mid)),
                 delta: gpui::ScrollDelta::Pixels(point(px(0.), px(dy))),
                 ..Default::default()
             });

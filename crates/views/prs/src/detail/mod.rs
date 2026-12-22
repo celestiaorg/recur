@@ -964,10 +964,16 @@ impl PrDetail {
         recur_view_review::line_note::pr_conversation_locked(self.pr_ref(cx))
     }
 
+    /// Its machine is out of reach: nothing here can be changed.
+    pub(crate) fn offline(&self, cx: &App) -> bool {
+        self.state().read(cx).offline(&self.pr_id(cx))
+    }
+
     pub(crate) fn can_post_findings(&self, cx: &App) -> bool {
         self.pr_ref(cx)
             .is_some_and(|p| p.source == PrSource::GitHub)
             && !self.conversation_locked(cx)
+            && !self.offline(cx)
     }
 
     /// `postFindings`: queue each as a pending review comment at its GitHub anchor.
@@ -1398,7 +1404,11 @@ impl PrDetail {
         cx: &mut Context<Self>,
     ) {
         let body = self.reply.value(cx).trim().to_string();
-        if body.is_empty() || !self.saving.is_empty() || self.conversation_locked(cx) {
+        if body.is_empty()
+            || !self.saving.is_empty()
+            || self.conversation_locked(cx)
+            || self.offline(cx)
+        {
             return;
         }
         let pr_id = self.pr_id(cx);
@@ -1417,27 +1427,34 @@ impl PrDetail {
         cx.notify();
         let services = self.vcx.services.clone();
         let root_id = root_id.to_string();
-        cx.spawn(async move |d, cx| {
+        cx.spawn_in(window, async move |d, cx| {
             let posted = call(
                 cx,
                 services.prs.reply_pr_comment(&pr_id, &root_id, &body),
                 "Could not reply",
             )
             .await;
-            let _ = d.update(cx, |d, cx| match posted.filter(|p| !p.id.is_empty()) {
-                Some(posted) => {
-                    let pid = posted.id.clone();
-                    d.patch_comments(
-                        &pr_id,
-                        |v| settle_posted_reply(v, &pending_id, Some(posted)),
-                        cx,
-                    );
-                    d.live_comments.retain(|c| c.id != pid);
-                    toast(ToastKind::Success, "Reply posted", cx);
-                    cx.notify();
-                }
-                None => {
-                    d.patch_comments(&pr_id, |v| settle_posted_reply(v, &pending_id, None), cx);
+            let _ = d.update_in(cx, |d, window, cx| {
+                match posted.filter(|p| !p.id.is_empty()) {
+                    Some(posted) => {
+                        let pid = posted.id.clone();
+                        d.patch_comments(
+                            &pr_id,
+                            |v| settle_posted_reply(v, &pending_id, Some(posted)),
+                            cx,
+                        );
+                        d.live_comments.retain(|c| c.id != pid);
+                        toast(ToastKind::Success, "Reply posted", cx);
+                        cx.notify();
+                    }
+                    None => {
+                        d.patch_comments(&pr_id, |v| settle_posted_reply(v, &pending_id, None), cx);
+                        if d.reply_for.is_empty() && d.pr_id(cx) == pr_id {
+                            d.reply_for.clone_from(&root_id);
+                            d.reply.set(&body, window, cx);
+                            cx.notify();
+                        }
+                    }
                 }
             });
         })
@@ -1824,7 +1841,11 @@ impl PrDetail {
     /// `submitComposer`: a conversation comment, posted at once (not a review).
     pub(crate) fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.composer.value(cx).trim().to_string();
-        if draft.is_empty() || self.conversation_locked(cx) || !self.saving.is_empty() {
+        if draft.is_empty()
+            || self.conversation_locked(cx)
+            || !self.saving.is_empty()
+            || self.offline(cx)
+        {
             return;
         }
         self.saving = "composer".into();

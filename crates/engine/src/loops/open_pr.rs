@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Engine;
 use crate::bus::{EngineEvent, PrRef};
+use crate::chat_shared::display_goal;
 use crate::loops::verify::{VERIFY_STATE_FAILED, VERIFY_STATE_PASSED};
 use crate::loops::wrap_up::format_loop_elapsed;
 use crate::loops::{TurnScope, Walk};
@@ -40,7 +41,7 @@ pub fn pr_fallback_intro(goal: &str, display: &str) -> String {
     if !display.trim().is_empty() {
         return String::new();
     }
-    goal.trim().to_owned()
+    crate::view::composer::expand_quotes(goal.trim()).into_owned()
 }
 
 /// A factual PR description from the diff when the one-shot is empty.
@@ -339,7 +340,7 @@ impl Engine {
     pub fn pr_goal(&self, workspace_id: &str) -> String {
         self.store
             .workspace(workspace_id)
-            .map(|l| l.goal_label().to_owned())
+            .map(|l| display_goal(&l.goal, &l.goal_display).into_owned())
             .unwrap_or_default()
     }
 
@@ -437,10 +438,35 @@ impl Engine {
 }
 
 impl Walk {
+    /// Whether this walk runs in the project's main working copy.
+    pub(crate) fn on_main(&self) -> bool {
+        self.eng
+            .store
+            .workspace(&self.id)
+            .is_some_and(|w| w.is_main)
+    }
+
+    /// The phase a converged walk rests in once the PR door is done.
+    pub(crate) fn ready_phase(&self) -> &'static str {
+        if self.on_main() {
+            "Done: the changes are in the working copy"
+        } else {
+            "PR open: ready for your review"
+        }
+    }
+
     /// Builds and persists the PR for a converged walk and emits pr.updated
     /// plus the ready inbox row. Git reads degrade to an empty diff rather
-    /// than wedging the walk.
+    /// than wedging the walk. The working copy opens none.
     pub(crate) async fn open_pr(&mut self, cancel: &CancellationToken) -> crate::Result<String> {
+        if self.on_main() {
+            self.emit_feed(
+                "MA",
+                "Maestro",
+                "Done. The working copy opens no PR: review, commit or push the changes from here.",
+            );
+            return Ok(String::new());
+        }
         let base = self.base_branch();
         // A rework round reuses the PR id and number.
         let (mut pr_id, mut pr_num, mut source) = (String::new(), 0, PrSource::Local);

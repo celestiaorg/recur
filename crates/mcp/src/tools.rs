@@ -16,7 +16,11 @@ pub(crate) struct ToolSpec {
 }
 
 pub(crate) fn all_tools() -> Vec<ToolSpec> {
-    host_tools()
+    specs(host_tools())
+}
+
+fn specs(tools: Vec<Arc<dyn Tool>>) -> Vec<ToolSpec> {
+    tools
         .into_iter()
         .map(|tool| ToolSpec {
             name: tool.name(),

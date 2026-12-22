@@ -66,8 +66,17 @@ impl Engine {
             }
         };
         for w in due {
+            let change = match self.change(&w.workspace_id) {
+                Ok(c) => c,
+                // It goes along with the workspace, or stays with this copy.
+                Err(_) => {
+                    let _ = self.store.save_chat_wakeup(&w);
+                    continue;
+                }
+            };
             let e = self.arc();
             tokio::spawn(async move {
+                let _change = change;
                 let label = format!(
                     "{WAKEUP_NOTICE_PREFIX}: {}",
                     truncate(&w.reason, NOTICE_REASON_MAX)

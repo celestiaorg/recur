@@ -14,19 +14,20 @@ use recur_ui::guard::Guarded;
 use recur_ui::text::{Span, Text, TextStyled, span};
 use recur_ui::widgets::select::{Select, SelectEvent, SelectOption, TriggerStyle};
 use recur_ui::{IconName, Theme, icon};
+use recur_view_core::AppState;
 use recur_view_core::models::{
-    CatalogModel, FlagMap, flags_for_model, model_options_for, normalize_flags,
+    CatalogModel, FlagMap, flags_for_model, last_model_flags, model_options_for, normalize_flags,
+    remember_model_flags,
 };
 
 use crate::style::hsla;
 
 const SEP: char = '\u{1f}';
 
-/// `isBoolDim`: two options, `true` and `false`.
+/// `isBoolDim`: two options, one of them `false` (the other is `true`, or a value such as Codex's
+/// `priority` tier).
 pub fn is_bool_dim(d: &FlagDimension) -> bool {
-    d.options.len() == 2
-        && d.options.iter().any(|o| o.value == "true")
-        && d.options.iter().any(|o| o.value == "false")
+    d.options.len() == 2 && d.options.iter().any(|o| o.value == "false")
 }
 
 /// `summaryToken`: a bool dimension shows its name when on and nothing when off; others show
@@ -36,7 +37,7 @@ pub fn summary_token(d: &FlagDimension, v: Option<&str>) -> String {
         return String::new();
     };
     if is_bool_dim(d) {
-        return if v == "true" {
+        return if v != "false" {
             d.label.clone()
         } else {
             String::new()
@@ -65,7 +66,7 @@ pub fn flags_summary(dims: &[FlagDimension], selected: &FlagMap) -> String {
 /// What a picker reports.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PickerEvent {
-    /// `onModelChange(ref, flags)`: flags reset to the new model's defaults.
+    /// `onModelChange(ref, flags)`: flags restored to the ones last picked for the new model, else its defaults.
     Model(String, FlagMap),
     /// `onFlagsChange(flags)`.
     Flags(FlagMap),
@@ -235,10 +236,16 @@ impl ModelPickers {
         let subs = vec![
             cx.guarded_subscribe(&model_select, |this: &mut Self, _, ev: &SelectEvent, cx| {
                 let SelectEvent::Change(r) = ev else { return };
-                let next = normalize_flags(&flags_for_model(&this.models, r), None);
+                let last = AppState::try_global(cx)
+                    .and_then(|s| last_model_flags(s.read(cx).storage(), r));
+                let next = normalize_flags(&flags_for_model(&this.models, r), last.as_ref());
                 cx.emit(PickerEvent::Model(r.to_string(), next));
             }),
-            cx.guarded_subscribe(&flags_select, |_, _, f: &FlagMap, cx| {
+            cx.guarded_subscribe(&flags_select, |this: &mut Self, _, f: &FlagMap, cx| {
+                if let Some(s) = AppState::try_global(cx) {
+                    let model = this.model.clone();
+                    s.update(cx, |s, _| remember_model_flags(s.storage_mut(), &model, f));
+                }
                 cx.emit(PickerEvent::Flags(f.clone()))
             }),
         ];
@@ -695,5 +702,14 @@ mod tests {
         sel.insert("fast".into(), "true".into());
         assert_eq!(flags_summary(&[fast.clone(), effort], &sel), "Fast · High");
         assert_eq!(flags_summary(&[fast], &FlagMap::new()), "-");
+        let tier = dim(
+            "fast",
+            "Fast",
+            &[("priority", "On", false), ("false", "Off", true)],
+        );
+        sel.insert("fast".into(), "priority".into());
+        assert_eq!(flags_summary(std::slice::from_ref(&tier), &sel), "Fast");
+        sel.insert("fast".into(), "false".into());
+        assert_eq!(flags_summary(&[tier], &sel), "-");
     }
 }

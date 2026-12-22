@@ -134,7 +134,7 @@ fn views_depend_on_no_other_view() {
         .map(|(n, _)| n.as_str())
         .collect();
     assert!(views.contains(VIEW_CORE) && views.contains(WIDGETS) && !panes.is_empty());
-    let above = ["recur-app", "recur-desktop", "recur-cli"];
+    let above = ["recur-app", "recur-desktop", "recur-cli", "recur-host"];
     let mut bad = Vec::new();
     for (name, c) in &all {
         let is_view = views.contains(name.as_str());
@@ -170,9 +170,9 @@ fn views_depend_on_no_other_view() {
 }
 
 #[test]
-fn nothing_from_services_down_depends_on_gpui() {
+fn nothing_the_headless_host_links_depends_on_gpui() {
     let all = crates();
-    let bad: Vec<String> = closure(&all, "recur-services")
+    let bad: Vec<String> = closure(&all, "recur-host")
         .into_iter()
         .filter_map(|n| {
             let c = &all[&n];
@@ -185,6 +185,34 @@ fn nothing_from_services_down_depends_on_gpui() {
         })
         .collect();
     assert!(bad.is_empty(), "GPUI below the UI:\n{}", bad.join("\n"));
+}
+
+#[test]
+fn the_cli_does_not_link_the_backend() {
+    let all = crates();
+    let cli = closure(&all, "recur-cli");
+    let bad: Vec<&str> = [
+        "recur-engine",
+        "recur-services",
+        "recur-remote",
+        "recur-host",
+    ]
+    .into_iter()
+    .filter(|c| cli.contains(*c))
+    .collect();
+    assert!(bad.is_empty(), "the CLI reaches {bad:?}");
+}
+
+#[test]
+fn runners_are_below_remote() {
+    let all = crates();
+    let runners = closure(&all, "recur-runners");
+    let above = ["recur-engine", "recur-services", "recur-remote"];
+    let bad: Vec<&String> = runners
+        .iter()
+        .filter(|n| above.contains(&n.as_str()) || GPUI.iter().any(|g| all[*n].deps.contains(*g)))
+        .collect();
+    assert!(bad.is_empty(), "the runners reach {bad:?}");
 }
 
 #[test]

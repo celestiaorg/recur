@@ -350,6 +350,54 @@ pub(crate) fn open_in_with(sys: &dyn OpenSys, abs_path: &str, target_id: &str) -
     open_with_app(sys, abs_path, app)
 }
 
+/// The targets that open a folder on another machine over ssh.
+pub const SSH_TARGETS: &[&str] = &["cursor", "vscode", "zed"];
+
+/// Opens a folder of the machine `ssh` names (`[user@]host[:port]`) in an editor that connects
+/// to it over ssh.
+pub fn open_in_ssh(ssh: &str, path: &str, target_id: &str) -> Result<()> {
+    open_in_ssh_with(&RealSys, ssh, path, target_id)
+}
+
+pub(crate) fn open_in_ssh_with(
+    sys: &dyn OpenSys,
+    ssh: &str,
+    path: &str,
+    target_id: &str,
+) -> Result<()> {
+    let app = (CATALOG.iter().find(|a| a.id == target_id))
+        .filter(|a| SSH_TARGETS.contains(&a.id))
+        .ok_or_else(|| Error::msg(format!("{target_id} does not open folders over ssh")))?;
+    // Neither may read as an option or leave its place in a URL.
+    if ssh.is_empty()
+        || ssh.starts_with('-')
+        || ssh.contains(|c: char| c.is_whitespace() || c == '/')
+    {
+        return Err(Error::msg(format!("{ssh:?} is not an ssh name")));
+    }
+    if !path.starts_with('/') {
+        return Err(Error::msg(format!("{path}: not an absolute path")));
+    }
+    let args = match app.id {
+        "zed" => vec![format!("ssh://{ssh}{path}")],
+        _ => vec!["--remote".into(), format!("ssh-remote+{ssh}"), path.into()],
+    };
+    // The command inside the app, for an install that put none on PATH.
+    let bundle = mac_app_path(app.darwin);
+    let inside = match app.id {
+        "zed" => "Contents/MacOS/cli".to_owned(),
+        _ => format!("Contents/Resources/app/bin/{}", app.bins[0]),
+    };
+    let bin = app
+        .bins
+        .iter()
+        .find_map(|b| sys.look_path(b))
+        .or_else(|| (!bundle.is_empty()).then(|| format!("{bundle}/{inside}")))
+        .ok_or_else(|| Error::msg(format!("{} is not installed", app.name)))?;
+    sys.start_detached(&bin, &args)
+        .map_err(|e| Error::msg(format!("open in {}: {e}", app.name)))
+}
+
 fn open_with_app(sys: &dyn OpenSys, path: &str, app: &OpenInApp) -> Result<()> {
     if IS_DARWIN {
         for bundle in app.darwin {

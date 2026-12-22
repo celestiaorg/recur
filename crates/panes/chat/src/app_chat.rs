@@ -12,12 +12,14 @@ use gpui_kit::{
     WeakEntity, Window, div, px,
 };
 use recur_agent::context_usage::{self, ContextUsage};
-use recur_domain::WorkspaceChatTab;
+use recur_domain::{ChatAttachment, WorkspaceChatTab};
 use recur_engine::view::chat::{
-    AgentMsg, StreamKind, StreamOpts, add_tool_mut, append_stream_mut, apply_compact,
-    apply_fallback, apply_notice, apply_stream_mut, attach_tool_result_mut, drop_live_after_footer,
-    end_turn, map_chat_items, merge_persisted_with_live, note_thinking_tokens, patch_tool_input,
+    AgentMsg, ChatAttachmentDraft, ChatAttachmentView, StreamKind, StreamOpts, add_tool_mut,
+    append_stream_mut, apply_compact, apply_fallback, apply_notice, apply_stream_mut,
+    attach_tool_result_mut, drop_live_after_footer, end_turn, map_chat_items,
+    merge_persisted_with_live, note_thinking_tokens, patch_tool_input, to_send_attachments,
 };
+use recur_engine::view::mentions::{compose_marked_text, strip_attachment_markers};
 use recur_services::Services;
 use recur_ui::fonts::Family;
 use recur_ui::text::{LineHeight, TextStyled, text};
@@ -58,6 +60,7 @@ pub fn tab_label(tab: &WorkspaceChatTab) -> &str {
 
 /// The backend's first-message title stamp, mirrored so the chip labels at once.
 pub fn stamp_title(tabs: &mut [WorkspaceChatTab], code: &str, sent: &str) {
+    let sent = recur_engine::view::composer::expand_quotes(sent);
     for t in tabs.iter_mut().filter(|t| t.code == code) {
         if (t.title.is_empty() || t.title == "New chat")
             && let Some(line) = sent.lines().map(str::trim).find(|l| !l.is_empty())
@@ -115,7 +118,7 @@ impl AppChat {
             .filter(|s| !s.is_empty())
             .unwrap_or(APP)
             .to_string();
-        let catalog = state.read(cx).peek_model_catalog().to_vec();
+        let catalog = state.read(cx).peek_model_catalog_on(&active).to_vec();
         let chat =
             cx.new(|cx| AgentChat::new(vcx, Self::chat_props_for(&active, visible), window, cx));
         chat.update(cx, |c, cx| {
@@ -140,8 +143,9 @@ impl AppChat {
                 |this, chat, ev: &ChatEvent, _, cx| match ev {
                     ChatEvent::Send { .. } => {
                         let input = chat.read(cx).input().to_string();
+                        let drafts = chat.read(cx).attachments().to_vec();
                         chat.update(cx, |c, cx| c.set_draft(String::new(), Vec::new(), cx));
-                        this.send_text(&input, cx);
+                        this.send(&input, drafts, cx);
                     }
                     ChatEvent::Stop => this.stop(cx),
                     _ => {}
@@ -345,7 +349,9 @@ impl AppChat {
             return;
         }
         self.catalog_rev = Some(rev);
-        let load = self.state.update(cx, |s, cx| s.load_model_catalog(cx));
+        let load = self
+            .state
+            .update(cx, |s, cx| s.load_model_catalog_on(&self.active, cx));
         cx.spawn(async move |this, cx| {
             let models = load.await;
             let _ = this.update(cx, |a, cx| {
@@ -362,7 +368,11 @@ impl AppChat {
         if code == self.active {
             return;
         }
+        if recur_domain::machine_of(&code) != recur_domain::machine_of(&self.active) {
+            self.catalog_rev = None;
+        }
         self.active = code;
+        self.sync_catalog(cx);
         self.state.update(cx, |s, _| {
             s.storage_mut().set(ACTIVE_KEY, self.active.clone())
         });
@@ -404,7 +414,7 @@ impl AppChat {
                 }
                 let d = resolved_default_for_mode(
                     "ask",
-                    a.state.read(cx).settings.as_ref(),
+                    a.state.read(cx).settings_on(&code),
                     &a.catalog,
                 );
                 a.model = if sel.model.is_empty() {
@@ -634,9 +644,15 @@ impl AppChat {
         cx.notify();
     }
 
-    /// `send()`: the optimistic bubble, the title stamp, then `SendAppMessage`.
     pub fn send_text(&mut self, input: &str, cx: &mut Context<Self>) {
-        let text = input.trim().to_string();
+        self.send(input, Vec::new(), cx);
+    }
+
+    /// `send()`: the optimistic bubble, the title stamp, then `SendAppMessage`.
+    fn send(&mut self, input: &str, drafts: Vec<ChatAttachmentDraft>, cx: &mut Context<Self>) {
+        let text = compose_marked_text(input, drafts.iter().map(|d| d.id.as_str()))
+            .trim()
+            .to_string();
         if text.is_empty() || self.sending(cx) {
             return;
         }
@@ -646,21 +662,40 @@ impl AppChat {
         self.messages.push(AgentMsg {
             me: true,
             body: text.clone(),
+            attachments: drafts
+                .iter()
+                .map(|d| ChatAttachmentView {
+                    id: d.id.clone(),
+                    name: d.name.clone(),
+                    mime: d.mime.clone(),
+                    data_url: d.data_url.clone(),
+                    ..Default::default()
+                })
+                .collect(),
             optimistic: true,
             ts: Some(now_ms()),
             ..Default::default()
         });
-        stamp_title(&mut self.tabs, &code, &text);
+        stamp_title(&mut self.tabs, &code, &strip_attachment_markers(&text));
         self.props_dirty = true;
         cx.notify();
         let services = self.services.clone();
         let model = self.model.clone();
         let flags: BTreeMap<String, String> = self.flags.clone().into_iter().collect();
         let viewing = self.viewing.clone().map(|(id, _)| id).unwrap_or_default();
+        let attachments: Vec<ChatAttachment> = to_send_attachments(&drafts)
+            .into_iter()
+            .map(|a| ChatAttachment {
+                id: a.id,
+                name: a.name,
+                mime: a.mime,
+                data: a.data,
+            })
+            .collect();
         cx.spawn(async move |this, cx| {
             let _ = services
                 .briefing
-                .send_app_message(&code, &text, &model, &flags, &viewing)
+                .send_app_message(&code, &text, &model, &flags, &viewing, &attachments)
                 .await;
             let _ = this.update(cx, |a, cx| {
                 a.sending_by.insert(code, false);
@@ -838,6 +873,11 @@ impl AppChat {
                 }
             })
             .child(head)
+            .children(recur_view_widgets::offline::offline_strip(
+                &self.state,
+                &self.active,
+                cx,
+            ))
             .child(
                 div()
                     .flex_1()

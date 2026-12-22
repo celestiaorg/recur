@@ -349,8 +349,8 @@ fn sections(l: &Loaded, period: Period, start: NaiveDate, t: &Tokens) -> Vec<Any
                     span("How this is counted. ").color(t.muted).weight(500.),
                     span(
                         "Agent hours count each agent separately, so five agents busy for an \
-                         hour is 5h. Command time runs from a call to its result. Read from this \
-                         machine's Recur data; nothing is sent anywhere.",
+                         hour is 5h. Command time runs from a call to its result. Read from \
+                         Recur's data on your machines; nothing is sent anywhere else.",
                     ),
                 ])
                 .size(12.)

@@ -10,6 +10,8 @@ mod command;
 mod diff;
 mod error;
 mod ignore;
+mod join_key;
+mod save;
 mod scm;
 mod status;
 #[cfg(test)]
@@ -25,7 +27,9 @@ pub use command::{CANCEL_GRACE, Command, command};
 pub use diff::*;
 pub use error::{Error, ErrorKind, Result};
 pub use ignore::*;
+pub use join_key::*;
 pub use recur_project::home::expand_home;
+pub use save::*;
 pub use scm::*;
 pub use status::{StatusLetters, parse_status_porcelain, status_map};
 pub use version::*;

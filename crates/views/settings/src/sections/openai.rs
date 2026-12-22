@@ -95,10 +95,9 @@ impl SettingsView {
             disabled = toggle_disabled_name(&disabled, &slug, on);
         }
         let save = self.patch(true, move |s| s.disabled_providers = disabled, cx);
-        let state = self.vcx.state.clone();
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             save.await;
-            cx.update(|cx| state.update(cx, |s, cx| s.refresh_provider_usage(cx).detach()));
+            let _ = this.update(cx, |this, cx| this.load_usage(true, cx).detach());
         })
         .detach();
     }
@@ -179,11 +178,8 @@ impl SettingsView {
             if this.chatgpt.attempt != current {
                 return;
             }
-            this.vcx.state.update(cx, |s, cx| {
-                s.set_settings(saved, cx);
-                s.invalidate_model_catalog(cx);
-                s.refresh_provider_usage(cx).detach();
-            });
+            this.saved(saved, true, cx);
+            this.load_usage(true, cx).detach();
             this.chatgpt_set_status(next);
         });
         Ok(())
@@ -439,8 +435,9 @@ impl SettingsView {
                     }),
             )
         };
-        let mut list = vec![
-            Row::new()
+        let mut list = Vec::new();
+        if self.scope.is_none() {
+            list.push(Row::new()
                 .child(copy(
                     "chatgpt-method",
                     "Sign-in method",
@@ -449,9 +446,9 @@ impl SettingsView {
                     )]),
                     cx,
                 ))
-                .child(ctrl().child(self.chatgpt_method.clone())),
-            Row::new().child(account_copy).child(buttons),
-        ];
+                .child(ctrl().child(self.chatgpt_method.clone())));
+        }
+        list.push(Row::new().child(account_copy).child(buttons));
         let (login_id, auth_url, user_code) =
             (c.login_id.clone(), c.auth_url.clone(), c.user_code.clone());
         let have_accounts = !status.status.accounts.is_empty();
@@ -557,7 +554,6 @@ impl SettingsView {
         l.error.clear();
         cx.notify();
         let services = self.vcx.services.clone();
-        let state = self.vcx.state.clone();
         cx.spawn(async move |this, cx| {
             let mut id = String::new();
             let res: Result<(), recur_services::Error> = async {
@@ -596,11 +592,8 @@ impl SettingsView {
                     this.codex_key_dirty = false;
                     this.codex_key_test = None;
                     this.field_rewrite("codex-key", String::new());
-                    state.update(cx, |s, cx| {
-                        s.set_settings(next, cx);
-                        s.invalidate_model_catalog(cx);
-                        s.refresh_provider_usage(cx).detach();
-                    });
+                    this.saved(next, true, cx);
+                    this.load_usage(true, cx).detach();
                     toast(ToastKind::Success, "Signed in to Codex", cx);
                 });
                 Ok(())

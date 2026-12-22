@@ -8,6 +8,7 @@
 //! its overlay slot. The shell already routes ⌘, and the Settings… menu item to the route.
 
 pub mod compatible;
+pub mod copy;
 pub mod field;
 pub mod mono_fonts;
 pub mod nav;

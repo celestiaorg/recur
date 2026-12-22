@@ -136,7 +136,7 @@ impl Walk {
                     .filter(|i| *i > 0)
                     .unwrap_or(1);
                 let door = kind == ESC_KIND_ENSURE_PR;
-                let open = self.eng.store.open_findings_count(&self.id) as i64;
+                let open = self.open_findings().len() as i64;
                 let (next, more) = self
                     .escalate_at_cap_apply_msg(cancel, iter, open, "", door)
                     .await;
@@ -178,7 +178,7 @@ impl Walk {
                         );
                     }
                     self.eng.mark_group(&self.id, Group::Ready);
-                    self.set_state(WorkspaceState::PrOpen, "PR open: ready for your review");
+                    self.set_state(WorkspaceState::PrOpen, self.ready_phase());
                     if door && self.continue_ensure_pr_graph() {
                         self.mark_cap_answer_applied();
                         return false;
@@ -356,6 +356,7 @@ impl Engine {
 
     /// Persists and publishes `escalation.raised` with the full question.
     pub fn publish_escalation_raised(&self, workspace_id: &str, esc: Escalation) {
+        self.mark_save(workspace_id, "waiting");
         let ev = EngineEvent::EscalationRaised(EscalationRaised {
             escalation: esc,
             workspace_id: workspace_id.to_owned(),
@@ -408,6 +409,10 @@ impl Engine {
         agent_code: &str,
         mut ans: EscalationAnswer,
     ) -> Option<Escalation> {
+        // A hold keeps a parked walk as the save has it.
+        if self.refusal(workspace_id).is_some() {
+            return None;
+        }
         let mut resolved = ans.free_text.trim().to_owned();
         if resolved.is_empty() {
             resolved = ans.choice.trim().to_owned();

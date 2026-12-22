@@ -13,6 +13,7 @@ pub mod context_usage;
 pub mod display;
 pub mod error;
 pub mod event;
+pub mod login;
 pub mod mcp;
 pub mod permission;
 pub mod provider;
@@ -29,9 +30,10 @@ pub use event::{
     AgentEvent, ContextUsageTracker, McpServerStatus, TokenUsage, ToolResultEvent, ToolStep,
     TurnResult,
 };
+pub use login::{Credential, ModelLogin, Route, StandIn, Via};
 pub use provider::{
     Availability, CredentialDraft, Flags, HistoryMode, McpTransports, PermissionRoute, Provider,
-    ProviderCaps, ProviderStatus, SteerSupport, ToolTransport,
+    ProviderCaps, ProviderStatus, SHORT_CALL_HOLD, SteerSupport, ToolTransport,
 };
 pub use quota::{ProviderQuota, Snapshot, UsageProbe};
 pub use turn::{

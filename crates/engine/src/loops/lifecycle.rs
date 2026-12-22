@@ -31,7 +31,7 @@ pub const ERR_LOOP_OWNER_GONE: &str = "loop owner closed";
 
 /// A dispatch failure that leaves the loop alone (release the slot only).
 pub fn benign_dispatch_err(e: &EngineError) -> bool {
-    e.0 == ERR_ALREADY_DISPATCHED || e.0 == ERR_LOOP_OWNER_GONE
+    recur_domain::Refusal::is(&e.0) || (e.0 == ERR_ALREADY_DISPATCHED || e.0 == ERR_LOOP_OWNER_GONE)
 }
 
 /// Whether a not-running loop can be (re)started by Resume: queued, paused
@@ -390,9 +390,8 @@ impl Engine {
     }
 
     /// Stamps a run on an existing workspace (reusing its worktree) and
-    /// dispatches it, or queues it. Refused on the main working copy, a PR
-    /// chat host, a workspace that already has a loop, or one that never
-    /// finished creating.
+    /// dispatches it, or queues it. Refused on a PR chat host, a workspace
+    /// that already has a loop, or one that never finished creating.
     pub async fn start_run_on_workspace_with(
         &self,
         workspace_id: &str,
@@ -400,6 +399,7 @@ impl Engine {
         loop_id: &str,
         policy_id: &str,
     ) -> Result<bool> {
+        self.check_owner(workspace_id)?;
         let goal = goal.trim();
         if goal.is_empty() {
             return Err("the workflow needs a goal: describe the task".into());
@@ -410,11 +410,6 @@ impl Engine {
                 workspace_id
             )));
         };
-        if rec.is_main {
-            return Err(
-                "the main working copy can't run the autopilot: create a workspace instead".into(),
-            );
-        }
         if rec.is_pr_chat_host() {
             return Err("create a workspace from this pull request to run the autopilot".into());
         }
@@ -444,7 +439,9 @@ impl Engine {
             }
             l.run_started = true;
             l.group = Group::Active;
-            if is_unnamed_workspace(l) {
+            if l.is_main {
+                l.replace_goal(&crate::view::composer::expand_quotes(goal), "");
+            } else if is_unnamed_workspace(l) {
                 let t = provisional_workspace_title(goal);
                 let t = if t.is_empty() { goal.to_owned() } else { t };
                 l.short = truncate(&t, 48);
@@ -504,6 +501,7 @@ impl Engine {
     /// launches the walk. Backs every start path (StartWorkspace, the queued
     /// drain, Resume), so "running" always means a real walk.
     pub(crate) async fn dispatch(&self, mut rec: Workspace) -> Result<()> {
+        self.check_owner(&rec.id)?;
         let Some(proj) = self.store.project(&rec.project_id) else {
             return Err(EngineError(format!(
                 "project {:?} not found",
@@ -550,7 +548,11 @@ impl Engine {
                     return Err(ERR_LOOP_OWNER_GONE.into());
                 }
             } else {
-                self.ensure_maestro_agent_with_status(&rec.id, rec.goal_label(), "idle");
+                self.ensure_maestro_agent_with_status(
+                    &rec.id,
+                    &crate::chat_shared::display_goal(&rec.goal, &rec.goal_display),
+                    "idle",
+                );
             }
             life = Some(g);
         }
@@ -565,6 +567,11 @@ impl Engine {
             return Err(ERR_ALREADY_DISPATCHED.into());
         }
         drop(life);
+        // A move that began meanwhile did not see the walk.
+        if let Err(e) = self.check_owner(&rec.id) {
+            self.remove_loop(&walk.h);
+            return Err(e);
+        }
 
         // From here a registry entry exists; any failure removes it (the
         // caller releases the slot) so a later Resume can retry.
@@ -602,7 +609,33 @@ impl Engine {
         if base.is_empty() {
             base = "main".into();
         }
-        let added = if rec.archived || !rec.worktree_path.is_empty() || walk.resume.is_some() {
+        let recorded = std::path::Path::new(&rec.worktree_path);
+        let here = !rec.worktree_path.is_empty()
+            && recorded.join(".git").exists()
+            && recur_git::is_repo(&rec.worktree_path).await;
+        let added = if rec.is_main {
+            Ok(Ok((
+                recur_git::Worktree {
+                    path: rec.worktree_path.clone(),
+                    branch: rec.branch.clone(),
+                    ..Default::default()
+                },
+                false,
+            )))
+        } else if here {
+            // Where it is, which the id does not say of one that was adopted, renamed or moved in.
+            let branch = recur_git::current_branch(&rec.worktree_path)
+                .await
+                .ok()
+                .filter(|b| !b.is_empty())
+                .unwrap_or_else(|| rec.branch.clone());
+            let wt = recur_git::Worktree {
+                path: rec.worktree_path.clone(),
+                branch,
+                ..Default::default()
+            };
+            Ok(Ok((wt, false)))
+        } else if rec.archived || !rec.worktree_path.is_empty() || walk.resume.is_some() {
             tokio::time::timeout(
                 WORKTREE_ADD_TIMEOUT,
                 mgr.restore(&rec.id, &rec.branch, &base),
@@ -631,7 +664,9 @@ impl Engine {
         };
         rec.worktree_path = wt.path.clone();
         rec.branch = wt.branch.clone();
-        rec.base_branch = base.clone();
+        if !rec.is_main {
+            rec.base_branch = base.clone();
+        }
         if created && rec.port <= 0 {
             match recur_project::runconfig::free_port() {
                 Ok(p) => rec.port = i64::from(p),
@@ -722,6 +757,7 @@ impl Engine {
     /// shares the worktree but neither resets the sibling's state nor
     /// resumes its checkpoint.
     pub async fn dispatch_additional_chat_run(&self, mut rec: Workspace) -> Result<()> {
+        self.check_owner(&rec.id)?;
         let code = rec.loop_chat_code.trim().to_owned();
         if code.is_empty() {
             return Err("additional chat run needs a loop chat code".into());
@@ -765,6 +801,10 @@ impl Engine {
             cancel: cancel.clone(),
         }) {
             return Err(ERR_ALREADY_DISPATCHED.into());
+        }
+        if let Err(e) = self.check_owner(&rec.id) {
+            self.remove_loop(&walk.h);
+            return Err(e);
         }
         self.spawn_walk(walk, cancel);
         Ok(())
@@ -829,7 +869,7 @@ impl Engine {
         let Some(mut rec) = self.store.workspace(id) else {
             return;
         };
-        if !resumable(&rec) {
+        if !resumable(&rec) || self.refusal(id).is_some() {
             return;
         }
         let want = want_owner.trim();
@@ -928,6 +968,7 @@ impl Engine {
                 l.state == WorkspaceState::Queued
                     && !self.loop_key_running(&l.id)
                     && !seen.contains(&l.id)
+                    && self.refusal(&l.id).is_none()
             }) else {
                 return;
             };
@@ -967,6 +1008,11 @@ impl Engine {
 
     /// Starts a run stamped while the worktree was still allocating.
     pub(crate) async fn maybe_dispatch_after_allocate(&self, id: &str) {
+        if matches!(self.store.opening(id), Ok(Some(_))) {
+            let (e, id) = (self.arc(), id.to_owned());
+            tokio::spawn(async move { e.send_opening(&id).await });
+            return;
+        }
         let Some(rec) = self.store.workspace(id) else {
             return;
         };

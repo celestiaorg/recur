@@ -134,8 +134,21 @@ async fn resolve_guard_defaults_and_refusals() {
     assert_eq!(g.loop_def.id, DEFAULT_LOOP_ID);
     assert_eq!(g.policy.id, DEFAULT_POLICY_ID);
     assert!(!g.from_bundle);
-    let g = e.resolve_guard("", "", &AutonomyLevel::Cautious).unwrap();
-    assert_eq!(g.policy.id, "recur.policies.cautious");
+    let mut set = t.store.settings();
+    set.loop_policies = [(DEFAULT_LOOP_ID.into(), "recur.policies.aggressive".into())].into();
+    t.store.set_settings(set);
+    let policy = |l: &str| {
+        e.resolve_guard(l, "", &AutonomyLevel::Aggressive)
+            .unwrap()
+            .policy
+            .id
+    };
+    assert_eq!(policy(""), "recur.policies.aggressive");
+    assert_eq!(
+        policy(STEP_LOOP_ID),
+        DEFAULT_POLICY_ID,
+        "another workflow's policy never leaks through the autonomy"
+    );
 
     assert_eq!(
         e.resolve_guard("test.loops.does-not-exist", "", &AutonomyLevel::Balanced)
@@ -192,6 +205,26 @@ async fn resolve_guard_defaults_and_refusals() {
     assert_eq!(
         (g.loop_def.id.as_str(), g.policy.id.as_str()),
         ("test.loops.converge", "test.policies.fail")
+    );
+    let mut set = t.store.settings();
+    set.loop_policies = [("test.loops.docs".into(), "recur.policies.cautious".into())].into();
+    t.store.set_settings(set);
+    let policy = |l: &str, p: &str| {
+        e.resolve_guard(l, p, &AutonomyLevel::Balanced)
+            .unwrap()
+            .policy
+            .id
+    };
+    assert_eq!(policy("test.loops.docs", ""), "recur.policies.cautious");
+    assert_eq!(
+        policy("", ""),
+        "test.policies.fail",
+        "others use the default"
+    );
+    assert_eq!(
+        policy("test.loops.docs", "test.policies.fail"),
+        "test.policies.fail",
+        "a run's own pick wins"
     );
 
     t.install_test_pack(
@@ -284,7 +317,7 @@ async fn findings_bar_on_stored_findings() {
             ..Finding::default()
         });
     }
-    let counts = t.engine.open_findings_counts("w");
+    let counts = t.engine.open_findings_counts("w", "");
     assert_eq!(
         counts.get("medium"),
         Some(&2),
@@ -295,13 +328,13 @@ async fn findings_bar_on_stored_findings() {
     let balanced = synthetic_policy("", &AutonomyLevel::Balanced);
     assert_eq!(
         t.engine
-            .findings_bar_blocks("w", &balanced.findings_threshold),
+            .findings_bar_blocks("w", "", &balanced.findings_threshold),
         Some("2 countable findings".to_owned())
     );
     let aggressive = synthetic_policy("recur.policies.aggressive", &AutonomyLevel::Aggressive);
     assert_eq!(
         t.engine
-            .findings_bar_blocks("w", &aggressive.findings_threshold),
+            .findings_bar_blocks("w", "", &aggressive.findings_threshold),
         None
     );
 }

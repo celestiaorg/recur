@@ -37,6 +37,7 @@ mod symbol;
 mod testcase;
 mod testrun;
 mod tomlx;
+mod user_policies;
 
 pub use compile::*;
 pub use env::*;
@@ -56,6 +57,7 @@ pub use snippet::*;
 pub use symbol::*;
 pub use testcase::*;
 pub use testrun::*;
+pub use user_policies::*;
 
 /// A bundles error. The text is the exact user-facing message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

@@ -133,7 +133,9 @@ fn merge_path(path: &str, extra: &[PathBuf]) -> String {
     for d in extra {
         let d = d.to_string_lossy();
         let d = d.trim();
-        if d.is_empty() || seen.contains(d) || !Path::new(d).is_dir() {
+        // Installers (Claude Code's among them) create ~/.local/bin, often after Recur started.
+        let kept = d.ends_with("/.local/bin");
+        if d.is_empty() || seen.contains(d) || !(kept || Path::new(d).is_dir()) {
             continue;
         }
         prepend.push(d.to_string());
@@ -290,14 +292,18 @@ mod tests {
     }
 
     #[test]
-    fn skips_missing_local_bin() {
+    fn keeps_missing_local_bin() {
         let (home, local) = fake_home();
         let got = compute_path(
             "/usr/bin:/bin",
             "",
             &extra_path_dirs(Some(home.path()), Path::new("/")),
         );
-        assert!(!got.split(':').any(|p| p == s(&local)), "{got}");
+        assert!(got.split(':').any(|p| p == s(&local)), "{got}");
+        assert!(
+            !got.split(':').any(|p| p == s(&home.path().join("bin"))),
+            "{got}"
+        );
     }
 
     #[test]

@@ -584,6 +584,9 @@ pub struct WorkspaceChatTab {
     /// /open-pr reuse one tab instead of the user's working chat.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub prompt_group: String,
+    /// An Ask Recur tab's turn is live (set by `list_app_chats` only).
+    #[serde(skip_serializing_if = "is_false")]
+    pub running: bool,
 }
 
 /// The rollup for unseen chat tabs + inbox unread: sidebar badges and the

@@ -18,7 +18,7 @@ use crate::view::{MODEL_SLOTS, SettingsView};
 const FALLBACK: &str = "claude-code/claude-sonnet-5-5";
 
 /// The title a slot's row shows (`settingsTitle ?? label`).
-fn slot_title(slot: &str) -> &'static str {
+pub(crate) fn slot_title(slot: &str) -> &'static str {
     if slot == "title" {
         return "Workspace title";
     }
@@ -125,7 +125,11 @@ impl SettingsView {
     /// The Models effect: the catalog, re-fetched when provider readiness or the catalog
     /// revision changes.
     pub(crate) fn load_models(&mut self, g: u64, cx: &mut Context<Self>) {
-        let load = self.vcx.state.update(cx, |s, cx| s.load_model_catalog(cx));
+        let place = self.scope.as_ref().map(|m| format!("{}~", m.key));
+        let load = self.vcx.state.update(cx, |s, cx| match &place {
+            Some(p) => s.load_model_catalog_on(p, cx),
+            None => s.load_model_catalog(cx),
+        });
         cx.spawn(async move |this, cx| {
             let models = load.await;
             let _ = this.update(cx, |this, cx| {
@@ -202,7 +206,11 @@ impl SettingsView {
         } else {
             s.child_workspace_model.clone()
         };
-        let opts = [("parent", "Calling chat"), ("mode", "Mode default")];
+        let opts = [
+            ("parent", "Calling chat"),
+            ("mode", "Mode default"),
+            ("agent", "Agent picks"),
+        ];
         let w = radios_width(&opts.map(|o| o.1), window);
         let mut radios = div().flex().flex_col().gap(px(2.)).w_full().mt(px(-6.));
         for (val, label) in opts {
@@ -235,7 +243,7 @@ impl SettingsView {
                         "child-model",
                         "Child workspace model",
                         Some(vec![span(
-                            "When Agent opens a child workspace. Mode default uses the model for that child's mode above.",
+                            "When Agent opens a child workspace. Mode default uses the model for that child's mode above. Agent picks lets the agent choose a model per child, else the calling chat's. A model you name in chat always wins.",
                         )]),
                         cx,
                     )

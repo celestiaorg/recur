@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::bus::EngineEvent;
+use crate::clients::ClientId;
 use crate::loop_handle::{LoopHandle, LoopState};
 use crate::loop_registry::RunningLoop;
 use crate::testing::{TestEngine, TestOptions};
@@ -236,7 +237,7 @@ async fn shutdown_cancels_and_joins() {
         sc.stop = Some(stop.clone());
         sc.ticker = Some(ticker);
     }
-    t.engine.watch_workspace("w");
+    t.engine.watch_workspace(ClientId::IN_PROCESS, "w");
     let started = std::time::Instant::now();
     t.engine.shutdown().await;
     assert!(
@@ -245,7 +246,7 @@ async fn shutdown_cancels_and_joins() {
     );
     assert!(cancel.is_cancelled() && turn_cancel.is_cancelled() && stop.is_cancelled());
     assert!(turn.ended().is_cancelled());
-    assert_eq!(t.engine.watched_workspace(), "");
+    assert_eq!(t.engine.watched_workspace(ClientId::IN_PROCESS), "");
     assert!(t.engine.is_shutting_down());
 }
 
@@ -516,4 +517,26 @@ async fn agent_permit_releases_once() {
     );
     p.release();
     assert_eq!(t.engine.governor().agents_running(), 0);
+}
+
+#[tokio::test]
+async fn recover_drops_prompts_nobody_can_answer() {
+    let t = TestEngine::new(None);
+    for id in ["perm-1-1", "ib-ask-ask-1-1", "ib-other"] {
+        t.store.add_inbox_item(recur_domain::InboxItem {
+            id: id.into(),
+            ..Default::default()
+        });
+    }
+    t.engine.recover();
+    let left: Vec<String> = t
+        .store
+        .inbox()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|i| i.id)
+        .filter(|id| id.starts_with("perm-") || id.starts_with("ib-"))
+        .collect();
+    assert_eq!(left, ["ib-other"]);
+    t.close().await;
 }

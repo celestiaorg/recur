@@ -11,6 +11,7 @@ mod dialog;
 pub mod new_project;
 pub mod new_task;
 pub mod new_workspace;
+mod runs_on;
 pub mod schedule_editor;
 #[cfg(test)]
 mod spec;

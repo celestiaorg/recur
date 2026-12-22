@@ -1,0 +1,54 @@
+[package]
+name = "recur-runners"
+description = "Makes runners: recur-host installed over ssh, and sandboxes from a driver."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The fake servers of the Vercel, Sprites and E2B APIs, for other crates' tests.
+testing = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:parking_lot"]
+
+[dependencies]
+recur-base.workspace = true
+recur-http.workspace = true
+recur-platform.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+futures.workspace = true
+getrandom.workspace = true
+http-body-util = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true }
+parking_lot = { workspace = true, optional = true }
+reqwest = { workspace = true, features = ["json"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+parking_lot.workspace = true
+recur-domain.workspace = true
+recur-exec.workspace = true
+recur-remote.workspace = true
+recur-services = { workspace = true, features = ["fake"] }
+recur-store.workspace = true
+recur-term.workspace = true
+flate2.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

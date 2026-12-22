@@ -9,9 +9,10 @@ use std::sync::Arc;
 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, RenderImage, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, point, px,
+    AppContext, BorderStyle, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, RenderImage,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas,
+    div, outline, point, px, size,
 };
 use recur_ui::{TextStyled, Theme};
 
@@ -91,6 +92,7 @@ pub struct FilePreview {
     matches: PreviewFindMatch,
     index: usize,
     focus: FocusHandle,
+    selection: Option<Entity<recur_ui::selection::State>>,
     _subs: Vec<Subscription>,
 }
 
@@ -145,10 +147,39 @@ impl FilePreview {
             },
             index: 0,
             focus: cx.focus_handle(),
+            selection: None,
             _subs: vec![sub],
         };
         fp.set_content(content, window, cx);
         fp
+    }
+
+    /// Where the rendered markdown's selection sits in the source.
+    pub fn selected_source(
+        &self,
+        cx: &gpui_kit::App,
+    ) -> Option<crate::render::source::SourceSelection> {
+        let (Surface::Markdown(v), Some(sel)) = (&self.surface, &self.selection) else {
+            return None;
+        };
+        v.read(cx).selected_source(sel.read(cx))
+    }
+
+    /// Bounds of `needle` in the rendered markdown.
+    pub fn test_text_bounds(
+        &self,
+        needle: &str,
+        window: &Window,
+        cx: &gpui_kit::App,
+    ) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        let Surface::Markdown(v) = &self.surface else {
+            return None;
+        };
+        let v = v.read(cx);
+        v.text_blocks().into_iter().find_map(|(id, text)| {
+            let start = text.find(needle)?;
+            v.range_bounds(id, start..start + needle.len(), window)
+        })
     }
 
     fn findable(&self) -> bool {
@@ -176,9 +207,11 @@ impl FilePreview {
             }
             (PreviewKind::Markdown, _) => {
                 let handle = self.handle.clone();
+                let workspace = self.workspace.clone();
                 let v = cx.new(|cx| {
                     let mut v = MarkdownView::new(content, MarkdownClass::MdDoc, false, cx);
                     v.set_scroller(handle);
+                    v.set_workspace(workspace);
                     v
                 });
                 // `MutationObserver`: re-collect matches when the rendered tree changes.
@@ -254,6 +287,10 @@ impl FilePreview {
         self.path = path.to_string().into();
         self.loaded = loaded.to_string().into();
         self.workspace = workspace.to_string().into();
+        if let Surface::Markdown(v) = &self.surface {
+            let workspace = self.workspace.clone();
+            v.update(cx, |v, _| v.set_workspace(workspace));
+        }
         cx.notify();
     }
 
@@ -600,8 +637,9 @@ impl FilePreview {
         }
     }
 
-    /// Restore on attach, retry while content grows, save the user's scrolling.
-    fn track_scroll(&mut self) {
+    /// Restore on attach, retry while content grows, save the user's scrolling. True when a
+    /// restore moved the offset, which this frame has already laid out at the old one.
+    fn track_scroll(&mut self) -> bool {
         let el = HandleScroller(&self.handle);
         let now = (el.top(), el.left());
         match &mut self.attachment {
@@ -627,6 +665,7 @@ impl FilePreview {
                 self.last_offset = (el.top(), el.left());
             }
         }
+        self.last_offset != now
     }
 }
 
@@ -645,8 +684,10 @@ impl FilePreview {
         let t = Theme::of(cx).tokens;
         let this = cx.entity().downgrade();
         let track = canvas(
-            move |_, _, cx| {
-                let _ = this.update(cx, |p, _| p.track_scroll());
+            move |_, window, cx| {
+                if this.update(cx, |p, _| p.track_scroll()).unwrap_or(false) {
+                    window.request_animation_frame();
+                }
             },
             |_, _, _, _| {},
         )
@@ -686,6 +727,7 @@ impl FilePreview {
                             .child(v.clone()),
                     );
                 let sel = recur_ui::selection::state("file-preview-selection", window, cx);
+                self.selection = Some(sel.clone());
                 div()
                     .flex_1()
                     .min_h_0()
@@ -773,22 +815,19 @@ fn svg_img(img: SvgImage, line: recur_ui::Color) -> gpui_kit::AnyElement {
         .h(px(height))
         .max_w_full()
         .max_h_full()
-        // `box-shadow: 0 0 0 1px` paints outside the box only, so transparent pixels show
-        // the pane rather than the ring color.
-        .child(
-            div()
-                .absolute()
-                .top(px(-1.))
-                .left(px(-1.))
-                .right(px(-1.))
-                .bottom(px(-1.))
-                .border_1()
-                .border_color(line),
-        )
         .child(
             canvas(
                 |_, _, _| {},
                 move |b: Bounds<Pixels>, _, window, _| {
+                    // The max-width/max-height clamps act per axis; fit inside them keeping
+                    // the aspect ratio, as `<img>` does.
+                    let fit =
+                        (f32::from(b.size.width) / width).min(f32::from(b.size.height) / height);
+                    let b =
+                        Bounds::centered_at(b.center(), size(px(width * fit), px(height * fit)));
+                    // `box-shadow: 0 0 0 1px` paints outside the box only, so transparent
+                    // pixels show the pane rather than the ring color.
+                    window.paint_quad(outline(b.dilate(px(1.)), line, BorderStyle::Solid));
                     let s = window.scale_factor();
                     let (dw, dh) = (
                         (f32::from(b.size.width) * s).round() as u32,

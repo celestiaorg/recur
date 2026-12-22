@@ -52,6 +52,31 @@ impl Render for FieldView {
     }
 }
 
+/// A loader turning once every 1.5s in a view of its own, so each turn redraws it alone.
+/// Reduced motion holds it still.
+pub fn spinner(size: f32, color: crate::Color, cx: &mut App) -> AnyElement {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let epoch = *EPOCH.get_or_init(|| crate::motion::now(cx));
+    let view = FieldView::new(
+        move |window, cx| {
+            let deg = match crate::motion::reduced(cx) {
+                true => 0.,
+                false => {
+                    crate::motion::loop_frame(window, cx);
+                    (crate::motion::elapsed(epoch, cx).as_secs_f32() / 1.5).fract() * 360.
+                }
+            };
+            crate::icon(crate::IconName::Loader)
+                .size(px(size))
+                .color(color)
+                .rotate(deg)
+                .into_any_element()
+        },
+        cx,
+    );
+    FieldView::element(&view, div().size(px(size)).style().clone())
+}
+
 /// How many rows a growing textarea takes for its current text (gpui-base's auto-grow: its
 /// wrapped rows within `min..=max`). The wrap count follows each edit before layout.
 pub fn textarea_rows<M: InputModeKind>(

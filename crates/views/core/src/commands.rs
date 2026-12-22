@@ -98,6 +98,8 @@ pub struct EditorContext {
     pub clipboard: String,
     /// Shebang / macro wall-clock limit (ms); 0 is the backend/runner default.
     pub timeout_ms: i64,
+    /// Whose machine shebang commands run on: the directories are its.
+    pub workspace_id: String,
 }
 
 /// The input a TypeScript macro sees (`MacroContext`).
@@ -675,11 +677,26 @@ impl AppState {
                 },
                 timeout_ms: ctx.timeout_ms,
             };
-            let res = services
-                .bundle
-                .run_command(&id, &rc)
-                .await
-                .map_err(|e| e.message.clone())?;
+            let host = services
+                .on(&ctx.workspace_id)
+                .map_err(|e| e.message)?
+                .bundle;
+            let res = match host.run_command(&id, &rc).await {
+                Ok(res) => res,
+                Err(e) => {
+                    let missing = services.machines.place(&ctx.workspace_id).is_some()
+                        && (host.list_commands("", "").await)
+                            .is_ok_and(|l| l.iter().all(|c| c.id != id));
+                    return Err(if missing {
+                        format!(
+                            "{} is not installed on this workspace's machine. Install its bundle there.",
+                            cmd.label
+                        )
+                    } else {
+                        e.message
+                    });
+                }
+            };
             let output = non_empty(&res.output, &cmd.output);
             let bad = validate_output_routing(&output);
             if let Some(bad) = bad.clone().filter(|_| res.exit_code == 0) {

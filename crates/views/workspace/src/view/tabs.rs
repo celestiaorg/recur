@@ -172,6 +172,10 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Task<Option<String>> {
         let (svc, id) = (self.services.clone(), self.ws_id.clone());
+        // A sandbox's catalog read while it booted may lack an agent that answers now.
+        self.state
+            .update(cx, |s, cx| s.load_model_catalog_on(&id, cx))
+            .detach();
         cx.spawn(async move |this, cx| {
             let tab = svc.workspaces.create_workspace_chat(&id).await.ok()?;
             if tab.code.is_empty() {

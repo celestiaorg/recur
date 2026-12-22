@@ -3,8 +3,9 @@
 use gpui::TestAppContext;
 use recur_domain::ChatItem;
 use recur_services::AppEvent;
-use recur_services::events::AgentUpdated;
+use recur_services::events::{AgentUpdated, MachinesChanged};
 use recur_services::fake::Overrides;
+use recur_services::machines::MachineState;
 use recur_view_briefing::briefing::BriefingView;
 use recur_view_core::{LocalStorage, ViewName};
 use serde_json::json;
@@ -156,6 +157,392 @@ fn notifications_with_no_card_land_in_elsewhere(cx: &mut TestAppContext) {
     let mut s = plain(cx);
     assert!(s.has("briefing-elsewhere"));
     assert!(s.has("ibrow:<b>#471</b> merged to main:read"));
+}
+
+#[gpui::test]
+fn a_reply_from_a_workspace_newer_than_the_list_lands_in_needs_you(cx: &mut TestAppContext) {
+    use recur_domain::{BriefingSnapshot, InboxItem, WorkspaceBrief};
+    use recur_services::fake::{Answer, hold};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    const FRESH: &str = "Fresh workspace";
+    let finished = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(Mutex::new(None));
+    let (done, held) = (finished.clone(), release.clone());
+    let overrides = Overrides::default().get_briefing(move |_, _| {
+        if !done.load(Ordering::SeqCst) {
+            return Answer::Now(Ok(BriefingSnapshot::default()));
+        }
+        let (answer, tx) = hold();
+        *held.lock().unwrap() = Some(tx);
+        answer
+    });
+    let mut s = with(cx, |_| {}, overrides);
+    finished.store(true, Ordering::SeqCst);
+    s.fake.with_seed(|seed| {
+        seed.inbox.insert(
+            0,
+            InboxItem {
+                id: "ib-chat-ws-fresh-PA".into(),
+                kind: "chat".into(),
+                title: FRESH.into(),
+                unread: true,
+                workspace_id: "ws-fresh".into(),
+                ..Default::default()
+            },
+        )
+    });
+    s.dispatch(AppEvent::InboxUpdated(Default::default()));
+    s.wait(200);
+    let tx = release.lock().unwrap().take().expect("the list refetches");
+    tx.send(Ok(BriefingSnapshot {
+        workspaces: Some(vec![WorkspaceBrief {
+            workspace_id: "ws-fresh".into(),
+            title: FRESH.into(),
+            bucket: "needs".into(),
+            reasons: Some(vec!["unseen_chat".into()]),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    }));
+    s.settle();
+    assert!(s.has("briefing-needs"));
+    assert!(s.has(&row(FRESH)));
+    assert!(!s.has(&format!("ibrow:{FRESH}:unread")));
+}
+
+#[gpui::test]
+fn a_read_row_leaving_its_bucket_does_not_read_the_next_one(cx: &mut TestAppContext) {
+    use recur_domain::{BriefingSnapshot, WorkspaceBrief};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let read = Arc::new(AtomicBool::new(false));
+    let seen = read.clone();
+    let brief = |id: &str, bucket: &str| WorkspaceBrief {
+        workspace_id: id.into(),
+        title: id.into(),
+        bucket: bucket.into(),
+        changed_since_viewed: bucket == "needs",
+        ..Default::default()
+    };
+    let overrides = Overrides::default().get_briefing(move |_, _| {
+        let a = if seen.load(Ordering::SeqCst) {
+            brief("ws-a", "pickup")
+        } else {
+            brief("ws-a", "needs")
+        };
+        Ok(BriefingSnapshot {
+            workspaces: Some(vec![a, brief("ws-b", "needs")]),
+            ..Default::default()
+        })
+    });
+    let mut s = with(cx, |_| {}, overrides);
+    full_list(&mut s);
+    s.click(&seg("Needs you", false));
+    assert!(s.has("ov-title:ws-a"));
+    read.store(true, Ordering::SeqCst);
+    s.dispatch(AppEvent::InboxUpdated(Default::default()));
+    s.wait(200);
+    assert!(s.has("ov-title:ws-a"), "the open overview stays");
+    assert!(!s.has("ov-title:ws-b"));
+    s.click(&seg("Pick up", false));
+    s.click(&seg("Needs you", false));
+    assert!(s.has("ov-title:ws-b"), "choosing a filter picks from it");
+}
+
+#[gpui::test]
+fn a_read_card_leaving_the_inbox_keeps_its_overview(cx: &mut TestAppContext) {
+    use recur_domain::{BriefAction, BriefingSnapshot, Workspace, WorkspaceBrief};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let read = Arc::new(AtomicBool::new(false));
+    let seen = read.clone();
+    let brief = |id: &str| WorkspaceBrief {
+        workspace_id: id.into(),
+        title: id.into(),
+        bucket: "needs".into(),
+        changed_since_viewed: true,
+        primary: BriefAction {
+            target: "question:answered".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let overrides = Overrides::default().get_briefing(move |_, _| {
+        let mut workspaces = vec![brief("ws-b")];
+        if !seen.load(Ordering::SeqCst) {
+            workspaces.insert(0, brief("ws-a"));
+        }
+        Ok(BriefingSnapshot {
+            workspaces: Some(workspaces),
+            ..Default::default()
+        })
+    });
+    let seed = |sd: &mut recur_services::fake::Seed| {
+        sd.workspaces.push(Workspace {
+            id: "ws-a".into(),
+            ..Default::default()
+        })
+    };
+    let mut s = with(cx, seed, overrides);
+    assert!(s.has("ov-title:ws-a"));
+    assert!(s.has("ov-state:Needs you") && s.has("ov-read:read"));
+    read.store(true, Ordering::SeqCst);
+    s.dispatch(AppEvent::InboxUpdated(Default::default()));
+    s.wait(200);
+    assert!(s.has("ov-title:ws-a"), "the open overview stays");
+    assert!(s.has(&row("ws-b")) && !s.has(&row("ws-a")));
+    assert!(s.has("ov-state:Idle"), "its old group is gone");
+    assert!(
+        !s.has("ov-read:read") && !s.has("ov-read:unread"),
+        "marking it unread would not bring it back"
+    );
+    let unread = s.state.read_with(s.cx, |st, _| {
+        st.briefing
+            .workspaces
+            .iter()
+            .flatten()
+            .all(|b| b.changed_since_viewed)
+    });
+    assert!(unread, "the next card stays unread");
+    s.click("ov-open");
+    assert_eq!(
+        s.view(),
+        ViewName::Detail,
+        "Open workspace skips the answered question"
+    );
+    s.go(ViewName::Briefing);
+    assert!(s.has("ov-title:ws-b"), "arriving again picks from the list");
+}
+
+/// Inbox over the given cards (workspace id, bucket): the list before `refresh`, then after.
+fn refreshing<'a>(
+    cx: &'a mut TestAppContext,
+    before: &'static [(&'static str, &'static str)],
+    after: &'static [(&'static str, &'static str)],
+) -> (S<'a>, impl Fn(&mut S) + use<>) {
+    use recur_domain::{BriefingSnapshot, WorkspaceBrief};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let refreshed = Arc::new(AtomicBool::new(false));
+    let seen = refreshed.clone();
+    let overrides = Overrides::default().get_briefing(move |_, _| {
+        let cards = if seen.load(Ordering::SeqCst) {
+            after
+        } else {
+            before
+        };
+        Ok(BriefingSnapshot {
+            generated_at: 1,
+            workspaces: Some(
+                cards
+                    .iter()
+                    .map(|(id, bucket)| WorkspaceBrief {
+                        workspace_id: (*id).into(),
+                        title: (*id).into(),
+                        bucket: (*bucket).into(),
+                        changed_since_viewed: true,
+                        ..Default::default()
+                    })
+                    .collect(),
+            ),
+            ..Default::default()
+        })
+    });
+    let mut s = with(cx, |_| {}, overrides);
+    full_list(&mut s);
+    (s, move |s: &mut S| {
+        refreshed.store(true, Ordering::SeqCst);
+        s.dispatch(AppEvent::InboxUpdated(Default::default()));
+        s.wait(200);
+    })
+}
+
+#[gpui::test]
+fn arriving_picks_again_when_the_selected_card_left_meanwhile(cx: &mut TestAppContext) {
+    let (mut s, refresh) = refreshing(
+        cx,
+        &[("ws-a", "needs"), ("ws-b", "needs")],
+        &[("ws-b", "needs")],
+    );
+    assert!(s.has("ov-title:ws-a"));
+    s.go(ViewName::Settings);
+    refresh(&mut s);
+    s.go(ViewName::Briefing);
+    assert!(s.has("ov-title:ws-b"));
+}
+
+#[gpui::test]
+fn archiving_the_opened_workspace_returns_to_the_next_card(cx: &mut TestAppContext) {
+    let (mut s, refresh) = refreshing(
+        cx,
+        &[("ws-a", "needs"), ("ws-b", "needs")],
+        &[("ws-b", "needs")],
+    );
+    for id in ["ws-a", "ws-b"] {
+        let w = recur_domain::Workspace {
+            id: id.into(),
+            ..Default::default()
+        };
+        s.fake.with_seed(|seed| seed.workspaces.push(w.clone()));
+        s.state.update(s.cx, |st, _| st.workspaces.push(w));
+    }
+    assert!(s.has("ov-title:ws-a"));
+    s.click("ov-open");
+    assert_eq!(s.view(), ViewName::Detail);
+    s.state
+        .update(s.cx, |st, cx| st.remove_workspace("ws-a", cx))
+        .detach();
+    s.settle();
+    assert_eq!(s.view(), ViewName::Briefing);
+    assert!(s.has("ov-title:ws-b") && !s.has(&row("ws-a")));
+    refresh(&mut s);
+    assert!(s.has("ov-title:ws-b"));
+}
+
+#[gpui::test]
+fn deleting_the_selected_workspaces_project_picks_the_next_card(cx: &mut TestAppContext) {
+    use recur_domain::{BriefingSnapshot, Workspace, WorkspaceBrief};
+    use recur_services::fake::{Answer, hold};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let list = |ids: &[&str]| BriefingSnapshot {
+        generated_at: 1,
+        workspaces: Some(
+            ids.iter()
+                .map(|id| WorkspaceBrief {
+                    workspace_id: (*id).into(),
+                    title: (*id).into(),
+                    bucket: "needs".into(),
+                    ..Default::default()
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    };
+    let deleted = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(Mutex::new(None));
+    let (gone, held) = (deleted.clone(), release.clone());
+    let overrides = Overrides::default().get_briefing(move |_, _| {
+        if !gone.load(Ordering::SeqCst) {
+            return Answer::Now(Ok(list(&["ws-a", "ws-b"])));
+        }
+        let (answer, tx) = hold();
+        *held.lock().unwrap() = Some(tx);
+        answer
+    });
+    let seed = |sd: &mut recur_services::fake::Seed| {
+        for id in ["ws-a", "ws-b"] {
+            sd.workspaces.push(Workspace {
+                id: id.into(),
+                ..Default::default()
+            });
+        }
+    };
+    let mut s = with(cx, seed, overrides);
+    assert!(s.has("ov-title:ws-a"));
+    s.go(ViewName::Settings);
+    deleted.store(true, Ordering::SeqCst);
+    s.fake
+        .with_seed(|seed| seed.workspaces.retain(|w| w.id != "ws-a"));
+    s.state.update(s.cx, |st, cx| st.load_initial(cx)).detach();
+    s.settle();
+    s.go(ViewName::Briefing);
+    assert!(s.has("ov-title:ws-b") && !s.has(&row("ws-a")));
+    let tx = release.lock().unwrap().take().expect("the list refetches");
+    tx.send(Ok(list(&["ws-b"])));
+    s.settle();
+    assert!(s.has("ov-title:ws-b"));
+}
+
+#[gpui::test]
+fn leaving_and_returning_picks_after_the_selected_card_left(cx: &mut TestAppContext) {
+    let (mut s, refresh) = refreshing(
+        cx,
+        &[("ws-a", "needs"), ("ws-b", "needs")],
+        &[("ws-b", "needs")],
+    );
+    refresh(&mut s);
+    assert!(!s.has("briefing-overview"));
+    s.go(ViewName::Settings);
+    s.go(ViewName::Briefing);
+    assert!(s.has("ov-title:ws-b"));
+}
+
+#[gpui::test]
+fn clearing_the_filters_picks_from_the_list(cx: &mut TestAppContext) {
+    let (mut s, refresh) = refreshing(
+        cx,
+        &[("ws-a", "needs"), ("ws-c", "pickup")],
+        &[("ws-c", "pickup")],
+    );
+    s.click(&seg("Needs you", false));
+    refresh(&mut s);
+    assert!(!s.has("briefing-overview"));
+    s.click("briefing-clear");
+    assert!(s.has("ov-title:ws-c"));
+}
+
+#[gpui::test]
+fn a_focus_jump_picks_from_the_list(cx: &mut TestAppContext) {
+    let (mut s, refresh) = refreshing(
+        cx,
+        &[("ws-a", "needs"), ("ws-b", "needs")],
+        &[("ws-b", "needs")],
+    );
+    refresh(&mut s);
+    assert!(!s.has("briefing-overview"));
+    s.state
+        .update(s.cx, |st, cx| st.go(ViewName::Briefing, Some("needs"), cx));
+    s.settle();
+    assert!(s.has("ov-title:ws-b"));
+}
+
+#[gpui::test]
+fn a_refresh_does_not_read_the_first_card_of_an_empty_filter(cx: &mut TestAppContext) {
+    let (mut s, refresh) = refreshing(
+        cx,
+        &[("ws-c", "pickup")],
+        &[("ws-d", "needs"), ("ws-c", "pickup")],
+    );
+    assert!(s.has("ov-title:ws-c"));
+    s.click(&seg("Needs you", false));
+    refresh(&mut s);
+    assert!(s.has(&row("ws-d")) && !s.has("briefing-overview"));
+    let unread = s.state.read_with(s.cx, |st, _| {
+        let mut briefs = st.briefing.workspaces.iter().flatten();
+        briefs.any(|b| b.workspace_id == "ws-d" && b.changed_since_viewed)
+    });
+    assert!(unread);
+}
+
+#[gpui::test]
+fn arriving_at_an_empty_filter_does_not_read_its_first_card(cx: &mut TestAppContext) {
+    let (mut s, refresh) = refreshing(
+        cx,
+        &[("ws-c", "pickup")],
+        &[("ws-d", "needs"), ("ws-c", "pickup")],
+    );
+    s.click(&seg("Needs you", false));
+    s.go(ViewName::Settings);
+    s.go(ViewName::Briefing);
+    refresh(&mut s);
+    assert!(s.has(&row("ws-d")) && !s.has("briefing-overview"));
+}
+
+#[gpui::test]
+fn booting_into_an_empty_list_does_not_read_its_first_card(cx: &mut TestAppContext) {
+    let (mut s, refresh) = refreshing(cx, &[], &[("ws-d", "needs")]);
+    refresh(&mut s);
+    assert!(s.has(&row("ws-d")) && !s.has("briefing-overview"));
+    s.go(ViewName::Settings);
+    s.go(ViewName::Briefing);
+    assert!(s.has("ov-title:ws-d"));
 }
 
 #[gpui::test]
@@ -369,6 +756,47 @@ fn a_brief_row_click_shows_its_overview_and_open_lands_on_the_workspace(cx: &mut
     s.click(&row(RATE));
     s.keys("enter");
     assert_eq!(s.view(), ViewName::Detail);
+}
+
+#[gpui::test]
+fn a_question_shows_as_its_card_without_its_notice(cx: &mut TestAppContext) {
+    let mut s = plain(cx);
+    s.click(&row(SIGN_IN));
+    let wid = briefing(&mut s)
+        .read_with(s.cx, |v, cx| v.chat().read(cx).viewing().map(str::to_owned))
+        .expect("viewing");
+    s.click(&row(RATE));
+    let note = |id: &str, target: &str| recur_domain::InboxItem {
+        id: id.into(),
+        group: "needs".into(),
+        unread: true,
+        kind: "pause".into(),
+        title: id.into(),
+        target: target.into(),
+        workspace_id: wid.clone(),
+        ..Default::default()
+    };
+    let items = [
+        note("ib-ask-q1", "question:q1"),
+        note("ib-esc-x", &format!("chat:{wid}:MA")),
+    ];
+    let q: recur_domain::UserQuestion = serde_json::from_value(json!({
+        "id": "q1", "workspaceId": wid, "agentCode": "PA", "question": "Ship it?", "createdAt": 1,
+    }))
+    .unwrap();
+    s.state.update(s.cx, |st, cx| {
+        st.inbox.extend(items);
+        st.user_questions.push(q);
+        cx.notify();
+    });
+    s.click(&row(SIGN_IN));
+    assert!(s.has("ov-note:ib-esc-x"), "other paused notices stay");
+    assert!(!s.has("ov-note:ib-ask-q1"), "the card below says it");
+    s.state.update(s.cx, |st, cx| {
+        st.user_questions.clear();
+        cx.notify();
+    });
+    assert!(!s.has("ov-note:ib-ask-q1"), "an answered question is stale");
 }
 
 #[gpui::test]
@@ -655,4 +1083,285 @@ fn a_narrow_window_opens_the_overview_only_on_a_click(cx: &mut TestAppContext) {
     assert!(s.has("briefing-overview"));
     s.keys("escape");
     assert!(!s.has("briefing-overview"));
+}
+
+#[gpui::test]
+fn rows_of_another_machine_name_it(cx: &mut TestAppContext) {
+    let mut s = plain(cx);
+    let titles: Vec<String> = s.state.read_with(s.cx, |st, _| {
+        let briefs = st.briefing.workspaces.iter().flatten();
+        briefs.map(|b| b.title.clone()).collect()
+    });
+    assert!(!s.has(&format!("wbrief-machine:{}=Mini", titles[0])));
+    let key = s.fake.add_machine(
+        "Mini",
+        MachineState::Connected,
+        recur_services::fake::Seed::e2e(),
+    );
+    s.fake.dispatch(AppEvent::MachinesChanged(MachinesChanged {
+        machine: key.clone(),
+        rows: true,
+        ..Default::default()
+    }));
+    s.settle();
+    s.state.read_with(s.cx, |st, _| {
+        let briefs: Vec<_> = st.briefing.workspaces.iter().flatten().collect();
+        assert_eq!(briefs.len(), 2 * titles.len());
+        assert!(st.inbox.iter().any(|i| i.id.starts_with(&key)));
+    });
+    assert!(
+        titles
+            .iter()
+            .all(|t| s.has(&format!("wbrief-machine:{t}=Mini")))
+    );
+
+    // Out of reach, what its rows last said is not "Working" or "Needs you".
+    s.fake
+        .set_machine_state(&key, MachineState::Offline("gone".into()));
+    s.settle();
+    assert!(s.has("briefing-offline"));
+    assert!(
+        titles
+            .iter()
+            .all(|t| !s.has(&format!("wbrief-machine:{t}=Mini"))),
+        "collapsed"
+    );
+    s.click(&format!("briefing-more=Show {}", titles.len()));
+    assert!(
+        titles
+            .iter()
+            .all(|t| s.has(&format!("wbrief-machine:{t}=Mini")))
+    );
+    s.fake.set_machine_state(&key, MachineState::Connected);
+    s.settle();
+    assert!(!s.has("briefing-offline"));
+
+    // Its notification opens its own workspace.
+    s.state.update(s.cx, |st, cx| {
+        st.open_notification(&format!("workspace:{key}~LOOP-2231"), cx)
+    });
+    s.settle();
+    s.state.read_with(s.cx, |st, _| {
+        assert_eq!(st.selected_workspace_id, format!("{key}~LOOP-2231"));
+        assert_eq!(st.view, ViewName::Detail);
+    });
+}
+
+#[gpui::test]
+fn the_overview_state_is_never_covered_by_its_actions(cx: &mut TestAppContext) {
+    let mut s = with(
+        cx,
+        |seed| {
+            let id = seed
+                .workspaces
+                .iter_mut()
+                .find(|w| w.short == RATE || w.goal == RATE)
+                .map(|w| {
+                    w.group = "ready".into();
+                    w.id.clone()
+                })
+                .expect("workspace");
+            let pr = &mut seed.prs[0];
+            pr.workspace_id = id;
+            pr.number = 1234;
+            pr.draft = true;
+        },
+        Overrides::default(),
+    );
+    s.state.update(s.cx, |st, cx| {
+        st.set_panel(recur_view_core::prefs::PanelKey::Rail, 280., cx)
+    });
+    let resize = |s: &mut S, width: f32| {
+        s.cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(800.)));
+        s.settle();
+    };
+    resize(&mut s, 2400.);
+    s.click(&row(RATE));
+    let full = s.bounds("ov-state").expect("state").size;
+    for width in [1440., 1280., 1100., 1000., 560.] {
+        resize(&mut s, width);
+        if width == 1000. {
+            s.click("ask-hide");
+        }
+        if !s.has("briefing-overview") {
+            s.click(&row(RATE));
+        }
+        let pane = s.bounds("briefing-overview").expect("overview");
+        let state = s.bounds("ov-state").expect("state");
+        assert_eq!(state.size, full, "{width}: the state shows whole");
+        assert!(
+            state.left() >= pane.left() && state.right() <= pane.right(),
+            "{width}: {state:?} in {pane:?}"
+        );
+        let actions: Vec<_> = ["ov-read:read", "ov-pr", "ov-open"]
+            .into_iter()
+            .map(|a| (a, s.bounds(a).unwrap_or_else(|| panic!("no {a}"))))
+            .collect();
+        for (i, (a, b)) in actions.iter().enumerate() {
+            assert!(!b.intersects(&state), "{width}: {a} covers the state");
+            assert!(
+                b.left() >= pane.left() && b.right() <= pane.right(),
+                "{width}: {a} {b:?} in {pane:?}"
+            );
+            for (o, c) in &actions[i + 1..] {
+                assert!(!b.intersects(c), "{width}: {a} covers {o}");
+            }
+        }
+    }
+}
+
+/// Boots with a child of [`SIGN_IN`] that has no card of its own.
+fn with_child(cx: &mut TestAppContext, opts: Overrides) -> (S<'_>, String) {
+    let mut parent = String::new();
+    let s = with(
+        cx,
+        |seed| {
+            let mut child = seed
+                .workspaces
+                .iter()
+                .find(|w| w.short == SIGN_IN || w.goal == SIGN_IN)
+                .cloned()
+                .expect("parent");
+            parent = std::mem::replace(&mut child.id, "child".into());
+            child.parent_id = parent.clone();
+            child.short = "Sandboxes".into();
+            child.group = "".into();
+            seed.workspaces.push(child);
+        },
+        opts,
+    );
+    (s, parent)
+}
+
+#[gpui::test]
+fn a_childs_notification_is_read_on_its_parents_row(cx: &mut TestAppContext) {
+    let (mut s, _) = with_child(cx, Overrides::default());
+    s.click(&row(SIGN_IN));
+    s.click(&row(RATE));
+    s.state.update(s.cx, |st, cx| {
+        st.inbox.push(recur_domain::InboxItem {
+            id: "ib-esc-child".into(),
+            group: "needs".into(),
+            unread: true,
+            kind: "pause".into(),
+            title: "Sandboxes paused".into(),
+            workspace_id: "child".into(),
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    s.settle();
+    assert!(
+        s.has(&format!("wbrief-unread:{SIGN_IN}=1:1 unread notification"))
+            || s.has(&format!("wbrief-unread:{SIGN_IN}=1:Sandboxes paused"))
+    );
+    assert!(!s.has("ibrow:Sandboxes paused:unread"), "not in Elsewhere");
+    s.click(&row(SIGN_IN));
+    assert!(s.has("ov-note:ib-esc-child"));
+    assert!(s.has("ov-read:read"));
+    assert!(s.state.read_with(s.cx, |st, _| {
+        st.inbox.iter().any(|i| i.id == "ib-esc-child" && !i.unread)
+    }));
+}
+
+#[gpui::test]
+fn a_childs_asks_show_on_its_parents_overview(cx: &mut TestAppContext) {
+    let opts = Overrides::default().workspace_overview(|_, _| {
+        let mut o = recur_domain::WorkspaceOverview {
+            running: true,
+            ..Default::default()
+        };
+        o.context.open_asks.push(recur_domain::OpenAsk {
+            kind: "escalation".into(),
+            id: "esc".into(),
+            summary: "Sandboxes: Which region?".into(),
+            workspace_id: "child".into(),
+            ..Default::default()
+        });
+        Ok(o)
+    });
+    let (mut s, parent) = with_child(cx, opts);
+    let q: recur_domain::UserQuestion = serde_json::from_value(json!({
+        "id": "q1", "workspaceId": "child", "agentCode": "PA", "question": "Ship it?",
+    }))
+    .unwrap();
+    let p: recur_domain::PermissionRequest = serde_json::from_value(json!({
+        "id": "p1", "workspaceId": "child", "agentCode": "PA", "tool": "Bash", "summary": "ls",
+    }))
+    .unwrap();
+    s.state.update(s.cx, |st, cx| {
+        st.user_questions.push(q);
+        st.permission_requests.push(p);
+        let b = st
+            .briefing
+            .workspaces
+            .iter_mut()
+            .flatten()
+            .find(|b| b.workspace_id == parent)
+            .expect("parent brief");
+        b.bucket = "needs".into();
+        b.now = "Sandboxes: A chat is waiting for an answer".into();
+        cx.notify();
+    });
+    s.click(&row(SIGN_IN));
+    assert!(s.has("ov-now:Sandboxes: A chat is waiting for an answer"));
+    assert!(s.has("ov-pill:Needs you"), "asking beats running");
+    assert!(s.has("ov-perm:p1") && s.has("ov-question:q1"));
+    assert!(s.has("ov-asker:Sandboxes"), "a child's ask names the child");
+    s.click("ov-escalation-0");
+    assert_eq!(s.view(), ViewName::Detail);
+    assert_eq!(
+        s.state
+            .read_with(s.cx, |s, _| s.selected_workspace_id.clone()),
+        "child"
+    );
+}
+
+#[gpui::test]
+fn a_childs_event_refreshes_its_parents_overview(cx: &mut TestAppContext) {
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = calls.clone();
+    let opts = Overrides::default().workspace_overview(move |_, id| {
+        log.lock().unwrap().push(id);
+        Ok(recur_domain::WorkspaceOverview::default())
+    });
+    let (mut s, parent) = with_child(cx, opts);
+    s.click(&row(SIGN_IN));
+    s.wait(1000);
+    calls.lock().unwrap().clear();
+    s.dispatch(AppEvent::AgentUpdated(AgentUpdated {
+        workspace_id: "child".into(),
+        agent_id: "child-PA".into(),
+        status: "working".into(),
+        ..Default::default()
+    }));
+    s.wait(1000);
+    assert!(calls.lock().unwrap().contains(&parent));
+}
+
+#[gpui::test]
+fn a_refused_plan_approval_toasts_the_refusal(cx: &mut TestAppContext) {
+    use recur_domain::{BriefingSnapshot, WorkspaceBrief};
+    use recur_ui::widgets::ToastKind;
+
+    const REFUSED: &str = "Refused: this workspace has no structured plan to approve.";
+    let overrides = Overrides::default()
+        .get_briefing(|_, _| {
+            Ok(BriefingSnapshot {
+                workspaces: Some(vec![WorkspaceBrief {
+                    workspace_id: "ws-a".into(),
+                    title: "ws-a".into(),
+                    bucket: "needs".into(),
+                    reasons: Some(vec!["plan_approval".into()]),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            })
+        })
+        .approve_plan(|_, _| Ok(REFUSED.into()));
+    let mut s = with(cx, |_| {}, overrides);
+    s.click(&row("ws-a"));
+    s.click("ov-approve-plan");
+    assert!(s.toasted(ToastKind::Error, REFUSED));
+    assert!(!s.toasted(ToastKind::Info, "Plan approved"));
 }

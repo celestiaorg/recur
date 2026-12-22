@@ -7,8 +7,8 @@ use std::sync::Arc;
 use parking_lot::{Mutex, RwLock};
 use recur_agent::{
     Availability, CredentialDraft, ErrorKind, Flags, HistoryMode, McpTransports, ModelChoice,
-    PermissionRoute, Provider, ProviderCaps, ProviderError, ProviderStatus, SteerSupport,
-    ToolDisplay, ToolTransport, TurnContext, TurnRequest, TurnResult,
+    ModelLogin, PermissionRoute, Provider, ProviderCaps, ProviderError, ProviderStatus,
+    SteerSupport, ToolDisplay, ToolTransport, TurnContext, TurnRequest, TurnResult,
 };
 use recur_domain::{PROVIDER_CURSOR, Settings, provider_label};
 use tokio_util::sync::CancellationToken;
@@ -23,6 +23,7 @@ use crate::locate::{locate, sdk_version};
 use crate::pool::{Pool, PoolError};
 use crate::projectdirs::remove_cursor_project_dirs_in;
 use crate::runner::RunFailure;
+use crate::sandbox::{CursorLogin, Exchanges};
 use crate::status::{
     CursorStatus, apply_cursor_pin, apply_cursor_probe, has_recur_cursor_auth_file, probe_cursor,
 };
@@ -45,6 +46,7 @@ const CAPS: ProviderCaps = ProviderCaps {
         http: true,
         stdio: true,
     },
+    mcp_call_hold: Some(recur_agent::SHORT_CALL_HOLD),
 };
 
 /// How the provider is wired.
@@ -67,6 +69,8 @@ pub struct CursorProvider {
     pool: Arc<Pool>,
     /// The last good ListModels result (offline catalog).
     catalog: Mutex<Option<Vec<Model>>>,
+    /// The bearer a sandbox's requests are signed with.
+    exchanged: Exchanges,
 }
 
 impl CursorProvider {
@@ -88,6 +92,7 @@ impl CursorProvider {
             home: cfg.home,
             settings: RwLock::new(cfg.settings),
             catalog: Mutex::new(None),
+            exchanged: Exchanges::default(),
         }
     }
 
@@ -194,6 +199,12 @@ impl CursorProvider {
         cx: &mut TurnContext,
         set: &Settings,
     ) -> Result<Result<TurnResult, RunFailure>, PoolError> {
+        // A sandbox's image has no bridge: it installs the pinned one on first use.
+        if std::env::var_os("RECUR_SANDBOX").is_some() && locate(&self.data_dir).is_err() {
+            install(&self.data_dir, &cx.cancel, &|_| {})
+                .await
+                .map_err(PoolError)?;
+        }
         let res = self
             .pool
             .ensure_runner(&cx.cancel, set, &req.worktree)
@@ -367,6 +378,15 @@ impl Provider for CursorProvider {
             Ok(Ok(r)) => Ok(r),
             Ok(Err(f)) => Err(failure(&cx.cancel, f)),
         }
+    }
+
+    /// This machine's Cursor key, which signs a sandbox's model requests.
+    fn login(&self) -> Option<Arc<dyn ModelLogin>> {
+        let key = self.settings.read().cursor_api_key.clone();
+        Some(Arc::new(CursorLogin::new(
+            &key,
+            Arc::clone(&self.exchanged),
+        )))
     }
 
     /// Cursor agent ids are `agent-…`; anything else belongs to another

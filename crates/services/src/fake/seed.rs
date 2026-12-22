@@ -41,6 +41,11 @@ pub struct Seed {
     pub editor_sessions: BTreeMap<String, EditorSession>,
     pub shell_state: Option<ShellState>,
     pub expanded_schedules: Vec<String>,
+    pub runs_on: BTreeMap<String, String>,
+    pub forwarded: Vec<String>,
+    pub host_jobs: Vec<crate::api::HostJob>,
+    /// Each workspace's ports.
+    pub ports: BTreeMap<String, Vec<crate::api::WorkspacePort>>,
 }
 
 #[derive(Deserialize)]

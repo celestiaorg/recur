@@ -1544,6 +1544,20 @@ impl Issues {
                 }
             })
             .child(filters)
+            .when(!self.vcx.state.read(cx).machines.is_empty(), |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "issues-here".into())
+                        .flex_none()
+                        .px(px(12.))
+                        .pb(px(6.))
+                        .child(
+                            text("From this machine's accounts and projects.")
+                                .size(11.5)
+                                .color(t.faint),
+                        ),
+                )
+            })
             .child(body)
             .children(self.render_menu(cx))
     }

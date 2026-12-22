@@ -31,6 +31,11 @@ impl Shell {
                 && s.selected_workspace().is_some()
                 && !ws_main_blocked(s.selected_workspace())
         };
+        let move_on = detail_on && {
+            let s = self.state.read(cx);
+            let id = &s.selected_workspace_id;
+            s.can_move(id) || s.can_recover(id)
+        };
         macro_rules! emit {
             ($root:expr, $($t:ty),*) => {
                 $root$(.on_action(cx.guarded_listener(|this, a: &$t, window, cx| {
@@ -88,6 +93,7 @@ impl Shell {
             Save => menu.save,
             OpenIn => Some(detail_on),
             CopyPath => Some(detail_on),
+            MoveTo => Some(move_on),
             CloseTab => menu.close_tab,
             Find => menu.find,
             FindNext => menu.find,
@@ -201,6 +207,10 @@ impl Shell {
                 if !ws_main_blocked(s.selected_workspace()) {
                     s.toggle_open_in(cx);
                 }
+            }),
+            "move-to" => state.update(cx, |s, cx| {
+                let id = s.detail_workspace_id().to_owned();
+                s.open_move(&id, cx);
             }),
             "copy-path" if !ws_main_blocked(state.read(cx).selected_workspace()) => {
                 crate::titlebar::copy_selected_workspace_path(&state, cx);

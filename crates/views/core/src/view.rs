@@ -61,6 +61,7 @@ pub enum OverlaySlot {
     OpenInPalette,
     RunPalette,
     StopPalette,
+    MovePalette,
     SyntaxPalette,
     KeybindingMenu,
     ShortcutsHelp,

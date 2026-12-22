@@ -26,9 +26,11 @@ pub mod menu;
 pub mod mini;
 pub mod models;
 pub mod modes;
+pub mod moves;
 pub mod nav;
 mod navigate;
 pub mod open_in_pref;
+pub mod ports;
 pub mod pr;
 pub mod pr_commits;
 pub mod pr_dock;
@@ -37,6 +39,7 @@ pub mod pr_view;
 pub mod prefs;
 pub mod provider_usage;
 pub mod run;
+pub mod sandboxes;
 pub mod shell_state;
 pub mod snippets;
 pub mod state;
@@ -49,9 +52,9 @@ pub use data::{AppliedEvent, GITHUB_PR_SYNC_MIN, app_chat_agent_id, is_agent_run
 pub use local_storage::{LOCAL_STORAGE_FILE, LocalStorage};
 pub use nav::{Crumb, CrumbSeg, CrumbStyle, ViewName};
 pub use state::{
-    AppState, Attention, ChatRef, NewTaskDraft, ObsJump, Overlays, PrReviewKind,
-    PromptActionRequest, ScanKind, ScheduleEditorRequest, ShellEvent, WorkspaceScanEvent,
-    WorkspaceSeed, call, toast,
+    AppState, Attention, ChatRef, NewTaskDraft, ObsJump, Overlays, PlaceMark, PrReviewKind,
+    PromptActionRequest, RunPlace, ScanKind, ScheduleEditorRequest, ShellEvent, WorkspaceScanEvent,
+    WorkspaceSeed, call, call_read, place_id, toast,
 };
 pub use topics::{ObserveState, StateChanged, Topics, observe_state_app};
 pub use view::{OverlaySlot, TitlebarParts, ViewContext, ViewRegistry};

@@ -1,8 +1,11 @@
 //! `ShellService`: the last top-level view (`shell.json`, write coalesced and
 //! flushed on quit), the schedules dashboard accordion (`schedule-view.json`)
 //! the Issues page layout (`issues-view.json`), the Insights range granularity
-//! (`insights-view.json`) and the whole-UI zoom (`ui-view.json`), all under the data root so they survive restarts.
+//! (`insights-view.json`), the whole-UI zoom (`ui-view.json`), where new workspaces run
+//! (`runs-on.json`) and the projects whose ports are forwarded (`forward-ports.json`), all under
+//! the data root so they survive restarts.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -20,6 +23,8 @@ pub(crate) const SHELL_STATE_FILE: &str = "shell.json";
 pub(crate) const SCHEDULE_VIEW_FILE: &str = "schedule-view.json";
 pub(crate) const ISSUES_VIEW_FILE: &str = "issues-view.json";
 pub(crate) const UI_VIEW_FILE: &str = "ui-view.json";
+pub(crate) const RUNS_ON_FILE: &str = "runs-on.json";
+pub(crate) const FORWARDED_FILE: &str = "forward-ports.json";
 pub(crate) const INSIGHTS_VIEW_FILE: &str = "insights-view.json";
 const MIN_UI_ZOOM: f32 = 0.5;
 const MAX_UI_ZOOM: f32 = 2.;
@@ -302,6 +307,37 @@ impl AppServices {
         write_data_json(&self.shell_path(INSIGHTS_VIEW_FILE), &v).map_err(err)
     }
 
+    pub(crate) fn runs_on(&self) -> BTreeMap<String, String> {
+        std::fs::read(self.shell_path(RUNS_ON_FILE))
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_runs_on_sync(&self, project_id: &str, machine: &str) -> Result<()> {
+        let _st = self.shell.0.lock();
+        let mut all = self.runs_on();
+        all.insert(project_id.to_owned(), machine.to_owned());
+        write_data_json(&self.shell_path(RUNS_ON_FILE), &all).map_err(err)
+    }
+
+    pub(crate) fn forwarded_projects(&self) -> Vec<String> {
+        std::fs::read(self.shell_path(FORWARDED_FILE))
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_forwarded_project_sync(&self, project_id: &str, on: bool) -> Result<()> {
+        let _st = self.shell.0.lock();
+        let mut all = self.forwarded_projects();
+        all.retain(|p| p != project_id);
+        if on {
+            all.push(project_id.to_owned());
+        }
+        write_data_json(&self.shell_path(FORWARDED_FILE), &all).map_err(err)
+    }
+
     pub(crate) fn ui_zoom(&self) -> f32 {
         std::fs::read(self.shell_path(UI_VIEW_FILE))
             .ok()
@@ -344,6 +380,18 @@ impl ShellService for AppServices {
         rt!(self, => |s| Ok(s.issues_view()))
     }
 
+    async fn get_forwarded_projects(&self) -> Result<Vec<String>> {
+        rt!(self, => |s| Ok(s.forwarded_projects()))
+    }
+
+    async fn set_forwarded_project(&self, project_id: &str, on: bool) -> Result<()> {
+        rt!(self, project_id, on => |s| s.set_forwarded_project_sync(&project_id, on))
+    }
+
+    async fn get_runs_on(&self) -> Result<BTreeMap<String, String>> {
+        rt!(self, => |s| Ok(s.runs_on()))
+    }
+
     async fn get_shell_state(&self) -> Result<ShellState> {
         rt!(self, => |s| Ok(s.shell_state()))
     }
@@ -362,6 +410,10 @@ impl ShellService for AppServices {
 
     async fn set_issues_view(&self, v: &IssuesView) -> Result<()> {
         rt!(self, v => |s| s.set_issues_view_sync(&v))
+    }
+
+    async fn set_runs_on(&self, project_id: &str, machine: &str) -> Result<()> {
+        rt!(self, project_id, machine => |s| s.set_runs_on_sync(&project_id, &machine))
     }
 
     async fn set_shell_state(&self, st: &ShellState) -> Result<()> {

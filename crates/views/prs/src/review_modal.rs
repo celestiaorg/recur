@@ -163,6 +163,10 @@ impl PrReviewModal {
     }
 
     fn can_submit(&self, cx: &App) -> bool {
+        let s = self.state.read(cx);
+        if s.offline(s.shown_pr_id()) {
+            return false;
+        }
         self.kind(cx) == Some(PrReviewKind::Approve)
             || !self.ui.read(cx).review_draft.trim().is_empty()
             || !self.pending(cx).is_empty()

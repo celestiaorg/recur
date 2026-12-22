@@ -156,7 +156,8 @@ pub struct CreateProjectRequest {
 }
 
 /// The create_workspace tool input. Empty `project_id` means the caller's
-/// project, empty `base_branch` the project default, empty `mode` agent.
+/// project, empty `base_branch` the project default, empty `mode` agent,
+/// empty `model` Settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CreateWorkspaceRequest {
     pub project_id: String,
@@ -166,9 +167,13 @@ pub struct CreateWorkspaceRequest {
     pub mode: String,
     pub loop_id: String,
     pub policy_id: String,
+    /// A `provider/id` from the model picker.
+    pub model: String,
     /// `None` = default: a child of the caller unless the caller is a
     /// scheduled run, mode is loop, or `base_branch` is set.
     pub standalone: Option<bool>,
+    /// Ids of images attached in the calling chat, sent with the first message.
+    pub attachments: Vec<String>,
 }
 
 /// An escalate payload: a scoped question, reasoned options, one-read context.
@@ -299,6 +304,12 @@ pub trait Host: Send + Sync {
     /// The verbatim tools/call arguments for transcript backfill (empty when
     /// the call carried none). Must not block.
     fn note_tool_args(&self, _ws: &str, _agent: &str, _tool: &str, _args: &str) {}
+
+    /// Text appended to a tool's description at list time (live settings and
+    /// models). Empty = the static description. Must not block.
+    fn tool_description_note(&self, _ws: &str, _tool: &str) -> String {
+        String::new()
+    }
 
     // ---- Chat
 
@@ -631,7 +642,14 @@ pub trait Host: Send + Sync {
         String::new()
     }
 
-    async fn message_workspace(&self, _agent: &str, _id: &str, _message: &str) -> String {
+    async fn message_workspace(
+        &self,
+        _agent: &str,
+        _id: &str,
+        _message: &str,
+        _mode: &str,
+        _attachments: &[String],
+    ) -> String {
         String::new()
     }
 

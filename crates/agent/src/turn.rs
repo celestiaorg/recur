@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use recur_domain::{AgentRole, Message, PermissionDecision, PermissionRequest};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -17,7 +18,8 @@ use crate::provider::Flags;
 
 /// Everything the engine decides for a turn. Empty string fields
 /// mean unset.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TurnRequest {
     /// The owning workspace; empty for app-scoped (Ask Recur) turns.
     pub workspace_id: String,
@@ -99,11 +101,16 @@ pub struct TurnRequest {
     /// Drop transcript messages through this id (inclusive) when rebuilding
     /// input; set from a fresh_session cutoff.
     pub history_after_id: String,
+    /// The workspace the turn's tools run in, described for the model
+    /// (platform, worktree, repo instructions), for Recur's own loop, whose
+    /// tools run in process (`docs/places.md`, "Native agents").
+    pub workspace_context: String,
 }
 
 /// Keys a turn in the session store and on `session.*` bus events. An empty
 /// `workspace_id` with a `kind` is an app-scoped session.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SessionRoute {
     pub workspace_id: String,
     pub kind: String,
@@ -112,7 +119,8 @@ pub struct SessionRoute {
 }
 
 /// One extra MCP server for a turn (`name` is the mcp config key).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct McpAttach {
     pub name: String,
     pub url: String,
@@ -328,8 +336,8 @@ pub fn follow_up_text(steers: &[Steer]) -> String {
 /// the turn is cancelled.
 #[async_trait::async_trait]
 pub trait PermissionAsker: Send + Sync {
-    /// Blocks until the human answers, the turn ends, or the broker's timeout
-    /// denies. `Err` means the request was abandoned (the turn went away).
+    /// Blocks until the human answers, the turn ends, or Settings' permission
+    /// timeout, when there is one, denies. `Err` means the request was abandoned (the turn went away).
     async fn ask(&self, req: PermissionRequest) -> Result<PermissionDecision, PermissionAbandoned>;
 }
 
@@ -360,7 +368,7 @@ pub trait ToolHost: Send + Sync {
 }
 
 /// One advertised tool.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolSpec {
     pub name: String,
     pub description: String,
@@ -375,7 +383,7 @@ pub struct ToolCallMeta {
     pub cancel: CancellationToken,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolOutcome {
     pub text: String,
     pub is_error: bool,

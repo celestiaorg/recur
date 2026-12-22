@@ -21,15 +21,13 @@ use recur_ui::tooltip::titled;
 use recur_ui::widgets::{PicBox, decode_text, project_pic};
 use recur_ui::{Color, IconName, Theme, icon, rgba};
 use recur_view_core::format::format_compact_count;
-use recur_view_core::modes::{
-    parked_needs_you_by_workspace, workspace_can_remove, workspace_is_running,
-};
+use recur_view_core::modes::{workspace_can_remove, workspace_is_running};
 use recur_view_core::pr::{
     PrLifecycle, RollupKind, checks_look, checks_title, pr_for_workspace, pr_head, pr_icon_name,
     pr_lifecycle, pr_live_checks,
 };
 use recur_view_core::workspace_nav::project_id_from_main_scan;
-use recur_view_core::{ScanKind, ScheduleEditorRequest, ViewName};
+use recur_view_core::{PlaceMark, ScanKind, ScheduleEditorRequest, ViewName};
 
 use crate::tree::{
     FADE, GROUP_H, GROUP_PB, GUTTER, GroupNode, PROJ_H, ProjectNode, ROW_H, Row, SCHED_H, SCHED_MT,
@@ -45,6 +43,15 @@ const PIC: PicBox = PicBox {
 const FLIP: Duration = Duration::from_millis(180);
 const SB_OUT: Duration = Duration::from_millis(450);
 const CARET: Duration = Duration::from_millis(120);
+
+/// Hidden projects, and the last known rows of a machine that is not connected.
+const DIM: f32 = 0.55;
+
+/// A top-level block of the tree.
+enum Section<'a> {
+    Group(&'a GroupNode),
+    Project(&'a ProjectNode),
+}
 
 /// Overscan above and below the tree's viewport, in px, before rows become spacers.
 const ROW_BAND_PAD_PX: f32 = 150.;
@@ -64,9 +71,38 @@ pub(crate) struct RowCtx {
     selected: String,
     scan_highlight: Option<String>,
     dragging: bool,
+    /// Workspaces and projects of other machines.
+    places: HashMap<String, PlaceMark>,
 }
 
 impl RowCtx {
+    fn offline(&self, id: &str) -> bool {
+        self.places.get(id).is_some_and(|p| p.offline)
+    }
+
+    /// Where a row is, when that is not this machine.
+    fn place_icon(&self, key: &str, id: &str, cx: &mut App) -> Option<AnyElement> {
+        let place = self.places.get(id)?;
+        let sel = format!("place:{id}:{}", if place.offline { "offline" } else { "" });
+        let faint = Theme::of(cx).tokens.faint;
+        let mark = match place.icon() {
+            IconName::Loader => recur_ui::isolated::spinner(11., faint, cx),
+            name => icon(name).size(px(11.)).color(faint).into_any_element(),
+        };
+        Some(
+            titled(
+                SharedString::from(format!("{key}-place-tip")),
+                place.title.clone(),
+                div()
+                    .id(SharedString::from(format!("{key}-place")))
+                    .debug_selector(move || sel)
+                    .flex_none()
+                    .child(mark),
+            )
+            .into_any_element(),
+        )
+    }
+
     fn live_view(&self) -> bool {
         matches!(self.view, ViewName::Detail | ViewName::Escalation)
     }
@@ -196,15 +232,18 @@ impl Sidebar {
             },
             running: s.workspaces_running.clone(),
             attention: s.attention.by_workspace.clone(),
-            parked: parked_needs_you_by_workspace(
-                &s.workspaces,
-                &s.user_questions,
-                &s.permission_requests,
-            ),
+            parked: s.parked_needs_you(),
             view: s.view,
             selected: s.selected_workspace_id.clone(),
             scan_highlight,
             dragging: self.drag.as_ref().is_some_and(|d| d.active),
+            places: s
+                .workspaces
+                .iter()
+                .map(|w| (&w.id, s.workspace_mark(w)))
+                .chain(s.projects.iter().map(|p| (&p.id, s.place_mark(&p.id))))
+                .filter_map(|(id, mark)| Some((id.clone(), mark?)))
+                .collect(),
         }
     }
 
@@ -295,7 +334,8 @@ impl Sidebar {
         let merged_ws = l.state.as_str() == "merged";
         let life = pr_lifecycle(pr.as_ref()).or(merged_ws.then_some(PrLifecycle::Merged));
         let merged = merged_ws || life == Some(PrLifecycle::Merged);
-        let can_rm = workspace_can_remove(Some(l), rc.running.contains(&id));
+        let offline = rc.offline(&id);
+        let can_rm = !offline && workspace_can_remove(Some(l), rc.running.contains(&id));
         let armed = live && self.armed() == Some(id.as_str());
         let on = rc.task_on(&id);
         let hovered = live && self.hover_key(&key);
@@ -303,7 +343,7 @@ impl Sidebar {
             && [format!("hit:{id}"), format!("pr:{id}"), format!("rm:{id}")]
                 .iter()
                 .any(|k| self.focused(k, window));
-        let acts = live && !rc.dragging && (hovered || focus_within || armed);
+        let acts = live && !offline && !rc.dragging && (hovered || focus_within || armed);
 
         let br = match life {
             _ if let Some((pic, color, name)) = rc.pics.get(&l.project_id) => titled(
@@ -328,7 +368,9 @@ impl Sidebar {
                 .color(t.faint)
                 .into_any_element(),
         };
-        let slot = self.icon_slot(workspace_is_running(l, &rc.running), &key, br, cx);
+        // Whether an agent still runs on a machine out of reach is not known.
+        let running = !offline && workspace_is_running(l, &rc.running);
+        let slot = self.icon_slot(running, &key, br, cx);
         let wide = rc.pics.contains_key(&l.project_id);
         let slot = if wide { Self::wide_slot(slot) } else { slot };
         let name_color = if on { t.text } else { t.muted };
@@ -377,6 +419,7 @@ impl Sidebar {
             .flex_none()
             .min_w_0();
         if !acts {
+            tail = tail.children(rc.place_icon(&key, &id, cx));
             if let Some(&r) = rc.checks.get(&id) {
                 let (color, name) = checks_look(r, &t);
                 tail = tail.child(titled(
@@ -422,7 +465,7 @@ impl Sidebar {
         };
         let hit: AnyElement = if live {
             let state = self.state().clone();
-            let open_id = id.clone();
+            let (open_id, menu_id) = (id.clone(), id.clone());
             let f = self.fh(format!("hit:{id}"), cx);
             let ring = is_focus_visible(&f, window);
             hit_inner(div())
@@ -435,6 +478,13 @@ impl Sidebar {
                 .on_click(move |_, _, cx| {
                     state.update(cx, |s, cx| s.open_workspace(&open_id, false, cx))
                 })
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.guarded_listener(move |this, e: &gpui_kit::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_workspace_menu(&menu_id, e.position, cx);
+                    }),
+                )
                 .into_any_element()
         } else {
             hit_inner(div()).into_any_element()
@@ -448,6 +498,7 @@ impl Sidebar {
             .w_full()
             .pr(px(8.))
             .when(row.nested, |d| d.pl(px(14.)))
+            .when(offline, |d| d.opacity(DIM))
             .rounded(px(6.))
             .when(on, |d| d.bg(t.pane_2))
             .when(!on && hovered, |d| d.bg(t.pane))
@@ -580,7 +631,8 @@ impl Sidebar {
         let key = format!("main:{pid}");
         let on = rc.main_on(&pid, main);
         let hovered = live && self.hover_key(&key);
-        let running = main.is_some_and(|m| workspace_is_running(m, &rc.running));
+        let running =
+            !rc.offline(&pid) && main.is_some_and(|m| workspace_is_running(m, &rc.running));
         let wide = rc.pics.contains_key(&pid);
         let (house, label): (AnyElement, SharedString) = if wide {
             let pic = project_pic(
@@ -598,8 +650,13 @@ impl Sidebar {
         let slot = if wide { Self::wide_slot(slot) } else { slot };
         let branch = main.map(|m| m.branch.clone()).unwrap_or_default();
         let (add, del) = main.map_or((0, 0), |m| (m.diff.add, m.diff.del));
-        let has_df = add != 0 || del != 0;
         let (unseen, parked) = main.map_or((0, 0), |m| (rc.unseen(&m.id), rc.parked(&m.id)));
+        let mut tail = Vec::new();
+        tail.extend(rc.place_icon(&key, main.map_or(&pid, |m| &m.id), cx));
+        if add != 0 || del != 0 {
+            tail.push(diff_stat(&key, add, del, cx).into_any_element());
+        }
+        tail.extend(self.unread_chip(&key, unseen, parked, cx));
         let el = div()
             .relative()
             .flex()
@@ -653,11 +710,16 @@ impl Sidebar {
                         ),
                 )
             })
-            .when(has_df, |d| {
-                d.child(div().ml_auto().child(diff_stat(&key, add, del, cx)))
-            })
-            .when_some(self.unread_chip(&key, unseen, parked, cx), |d, ct| {
-                d.child(div().when(!has_df, |d| d.ml_auto()).child(ct))
+            .when(!tail.is_empty(), |d| {
+                d.child(
+                    div()
+                        .ml_auto()
+                        .flex()
+                        .items_center()
+                        .gap(px(if wide { 7. } else { 9. }))
+                        .flex_none()
+                        .children(tail),
+                )
             });
         if !live {
             return el.into_any_element();
@@ -978,7 +1040,8 @@ impl Sidebar {
                     .child(style::button_label(pr.name.clone(), 12.5, weight::MEDIUM).truncate()),
             )
             .when_some(chip, |d, ct| d.child(div().ml_auto().child(ct)));
-        if live && (hovered || focus_within || on) {
+        let offline = self.state().read(cx).offline(&pr.id);
+        if live && !offline && (hovered || focus_within || on) {
             let (name, id) = (pr.name.clone(), pr.id.clone());
             let mut acts = div()
                 .flex()
@@ -1098,7 +1161,7 @@ impl Sidebar {
                 ));
             }
             el = el.child(acts);
-        } else if !live && on {
+        } else if !live && on && !offline {
             // The float keeps `.on`'s settings icon showing (`.tproj-h.on .pset`).
             let mut acts = div()
                 .flex()
@@ -1592,7 +1655,33 @@ impl Sidebar {
                 .border_dashed()
                 .border_color(Hsla::from(t.line))
         };
-        for g in &tree.groups {
+        let order = tree
+            .groups
+            .iter()
+            .map(Section::Group)
+            .chain(tree.ungrouped.iter().map(Section::Project));
+        for section in order {
+            let g = match section {
+                Section::Group(g) => g,
+                Section::Project(p) => {
+                    if float_project.as_deref() == Some(p.project.id.as_str()) {
+                        content = content.child(placeholder(6., ph_off));
+                        continue;
+                    }
+                    let off = self.flip_offset(&format!("p:{}", p.project.id), cx);
+                    let loops =
+                        (!p.collapsed).then(|| self.project_loops(p, &rc, true, band, window, cx));
+                    content = content.child(
+                        div()
+                            .relative()
+                            .top(px(off))
+                            .px(px(GUTTER))
+                            .child(div().h(px(PROJ_H)))
+                            .children(loops),
+                    );
+                    continue;
+                }
+            };
             if float_group.as_deref() == Some(g.group.id.as_str()) {
                 content = content.child(placeholder(8., ph_off));
                 continue;
@@ -1644,23 +1733,6 @@ impl Sidebar {
             }
             content = content.child(block);
         }
-        for p in &tree.ungrouped {
-            if float_project.as_deref() == Some(p.project.id.as_str()) {
-                content = content.child(placeholder(6., ph_off));
-                continue;
-            }
-            let off = self.flip_offset(&format!("p:{}", p.project.id), cx);
-            let loops = (!p.collapsed).then(|| self.project_loops(p, &rc, true, band, window, cx));
-            content = content.child(
-                div()
-                    .relative()
-                    .top(px(off))
-                    .px(px(GUTTER))
-                    .child(div().h(px(PROJ_H)))
-                    .children(loops),
-            );
-        }
-
         for st in &tree.statuses {
             let mut block = div()
                 .relative()
@@ -1716,7 +1788,11 @@ impl Sidebar {
             let inset = if gi.is_some() { GUTTER + 6. } else { GUTTER };
             let header = self.project_header(p, true, window, cx);
             let boxed = self.header_box(false, &p.project.id, header, window, cx);
-            let opacity = if p.project.hidden { 0.55 } else { 1. };
+            let opacity = if p.project.hidden || rc.offline(&p.project.id) {
+                DIM
+            } else {
+                1.
+            };
             layer.push(
                 Self::header_band(h.top, PROJ_H, inset, !in_drop, bg, opacity, boxed, width)
                     .into_any_element(),

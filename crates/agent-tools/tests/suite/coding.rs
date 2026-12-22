@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use recur_agent_tools::coding::bash::BashTool;
 use recur_agent_tools::{
-    Call, HostError, PermissionVerdict, Permitter, Registry, Tool, advertised_name,
+    Block, Call, HostError, PermissionVerdict, Permitter, Registry, Tool, advertised_name,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -19,6 +19,170 @@ fn call(wt: &str, args: &str) -> Call {
         args: args.into(),
         ..Default::default()
     }
+}
+
+/// As Claude's own: an existing file changes only after this session read it,
+/// and only as it read it.
+#[tokio::test]
+async fn edit_and_write_need_a_fresh_read() {
+    let wt = tempfile::tempdir().unwrap();
+    let w = wt.path().to_str().unwrap();
+    std::fs::write(wt.path().join("a.txt"), "one\n").unwrap();
+    let reg = registry();
+    let (read, edit, write) = (
+        reg.get("Read").unwrap(),
+        reg.get("Edit").unwrap(),
+        reg.get("Write").unwrap(),
+    );
+    let at = |args: &str| Call {
+        session_id: "s-fresh".into(),
+        ..call(w, args)
+    };
+    let change = r#"{"file_path":"a.txt","old_string":"one","new_string":"two"}"#;
+    let err = edit.execute(at(change)).await.unwrap_err();
+    assert!(err.0.contains("has not been read"), "{err}");
+    let put = r#"{"file_path":"a.txt","content":"x\n"}"#;
+    assert!(write.execute(at(put)).await.is_err());
+    read.execute(at(r#"{"file_path":"a.txt"}"#)).await.unwrap();
+    edit.execute(at(change)).await.unwrap();
+    let again = r#"{"file_path":"a.txt","old_string":"two","new_string":"three"}"#;
+    edit.execute(at(again)).await.unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(wt.path().join("a.txt"), "theirs\n").unwrap();
+    let err = write.execute(at(put)).await.unwrap_err();
+    assert!(err.0.contains("modified since read"), "{err}");
+    let new = r#"{"file_path":"new.txt","content":"n\n"}"#;
+    write.execute(at(new)).await.unwrap();
+    assert!(
+        edit.execute(call(w, change)).await.is_err(),
+        "no session: no guard, the old text is gone"
+    );
+}
+
+#[tokio::test]
+async fn read_shows_an_image() {
+    let wt = tempfile::tempdir().unwrap();
+    let w = wt.path().to_str().unwrap();
+    std::fs::write(wt.path().join("dot.png"), b"\x89PNG\r\n\x1a\n\0").unwrap();
+    let read = registry().get("Read").unwrap();
+    let got = read
+        .execute_blocks(call(w, r#"{"file_path":"dot.png"}"#))
+        .await
+        .unwrap();
+    assert_eq!(
+        got,
+        [Block::Image {
+            mime: "image/png".into(),
+            base64: "iVBORw0KGgoA".into()
+        }]
+    );
+    std::fs::write(wt.path().join("t.txt"), "hi\n").unwrap();
+    let text = read
+        .execute_blocks(call(w, r#"{"file_path":"t.txt"}"#))
+        .await
+        .unwrap();
+    assert_eq!(text, [Block::Text("1\thi\n".into())]);
+}
+
+/// A PDF of `pages` letter pages, each drawing `content`.
+fn pdf(pages: usize, content: &str) -> Vec<u8> {
+    let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", 4 + i)).collect();
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {pages} >>",
+            kids.join(" ")
+        ),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+    ];
+    objs.extend((0..pages).map(|_| {
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 3 0 R \
+         /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>"
+            .to_string()
+    }));
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+    }
+    let xref = out.len();
+    let size = objs.len() + 1;
+    out.extend(format!("xref\n0 {size}\n0000000000 65535 f \n").bytes());
+    for off in offsets {
+        out.extend(format!("{off:010} 00000 n \n").bytes());
+    }
+    out.extend(
+        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes(),
+    );
+    out
+}
+
+#[tokio::test]
+async fn read_shows_pdf_pages() {
+    use base64::Engine as _;
+    let wt = tempfile::tempdir().unwrap();
+    let w = wt.path().to_str().unwrap();
+    let hello = "BT /F1 24 Tf 72 720 Td (Hello world) Tj 0 -30 Td (Line two) Tj ET";
+    std::fs::write(wt.path().join("one.bin"), pdf(1, hello)).unwrap();
+    std::fs::write(wt.path().join("scan.pdf"), pdf(1, "")).unwrap();
+    std::fs::write(wt.path().join("long.pdf"), pdf(12, hello)).unwrap();
+    std::fs::write(wt.path().join("bad.pdf"), b"%PDF-1.4\nnot a pdf").unwrap();
+    let read = registry().get("Read").unwrap();
+    let run = |args: &'static str| read.execute_blocks(call(w, args));
+
+    let got = run(r#"{"file_path":"one.bin"}"#).await.unwrap();
+    assert_eq!(got[0], Block::Text("Page 1 of 1.".into()));
+    assert_eq!(got[1], Block::Text("Page 1:\nHello world\nLine two".into()));
+    let [_, _, Block::Image { mime, base64 }] = &got[..] else {
+        panic!("{got:?}")
+    };
+    assert_eq!(mime, "image/png");
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(base64)
+        .unwrap();
+    let dim = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+    let (pw, ph) = (dim(16), dim(20));
+    assert!(ph <= 1568 && pw * ph <= 1_200_000 && pw > 600, "{pw}x{ph}");
+
+    let got = run(r#"{"file_path":"scan.pdf"}"#).await.unwrap();
+    assert!(
+        matches!(&got[..], [Block::Text(_), Block::Image { .. }]),
+        "{got:?}"
+    );
+
+    let err = run(r#"{"file_path":"long.pdf"}"#).await.unwrap_err();
+    assert!(
+        err.0.contains("12 pages") && err.0.contains("pages"),
+        "{err}"
+    );
+    let got = run(r#"{"file_path":"long.pdf","pages":"11-14"}"#)
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 5);
+    assert_eq!(got[0], Block::Text("Pages 11-12 of 12.".into()));
+    assert!(matches!(&got[3], Block::Text(t) if t.starts_with("Page 12:\n")));
+    let got = run(r#"{"file_path":"long.pdf","pages":"3"}"#)
+        .await
+        .unwrap();
+    assert_eq!(got[0], Block::Text("Page 3 of 12.".into()));
+    let err = run(r#"{"file_path":"long.pdf","pages":"1-21"}"#)
+        .await
+        .unwrap_err();
+    assert!(err.0.contains("at most 20"), "{err}");
+    let err = run(r#"{"file_path":"long.pdf","pages":"13"}"#)
+        .await
+        .unwrap_err();
+    assert!(err.0.contains("past the end"), "{err}");
+    assert!(
+        run(r#"{"file_path":"long.pdf","pages":"2-1"}"#)
+            .await
+            .is_err()
+    );
+    assert!(run(r#"{"file_path":"bad.pdf"}"#).await.is_err());
 }
 
 #[tokio::test]

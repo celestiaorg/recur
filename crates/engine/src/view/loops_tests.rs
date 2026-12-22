@@ -17,6 +17,7 @@ fn enable_and_default_rules() {
         disabled_bundle_policies: vec!["recur.policies.cautious".into()],
         default_loop: "  ".into(),
         default_policy: " recur.policies.aggressive ".into(),
+        loop_policies: [(DOCS_LOOP_ID.into(), "recur.policies.cautious".into())].into(),
         ..Settings::default()
     };
     let loops = vec![
@@ -42,8 +43,16 @@ fn enable_and_default_rules() {
         "blank falls back"
     );
     assert_eq!(default_loop_id(None), DEFAULT_LOOP_ID);
-    assert_eq!(default_policy_id(Some(&set)), "recur.policies.aggressive");
-    assert_eq!(default_policy_id(None), DEFAULT_POLICY_ID);
+    assert_eq!(
+        default_policy_id(Some(&set), DEFAULT_LOOP_ID),
+        "recur.policies.aggressive"
+    );
+    assert_eq!(
+        default_policy_id(Some(&set), DOCS_LOOP_ID),
+        "recur.policies.cautious",
+        "a workflow's own policy wins"
+    );
+    assert_eq!(default_policy_id(None, DOCS_LOOP_ID), DEFAULT_POLICY_ID);
 
     let ws = Workspace {
         loop_id: CONVERGE_LOOP_ID.into(),
@@ -55,6 +64,14 @@ fn enable_and_default_rules() {
         "recur.policies.aggressive"
     );
     assert_eq!(workspace_loop_id(None, None), DEFAULT_LOOP_ID);
+    let docs = Workspace {
+        loop_id: DOCS_LOOP_ID.into(),
+        ..Workspace::default()
+    };
+    assert_eq!(
+        workspace_policy_id(Some(&docs), Some(&set)),
+        "recur.policies.cautious"
+    );
 }
 
 #[test]

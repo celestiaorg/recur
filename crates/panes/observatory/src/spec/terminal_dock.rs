@@ -1,5 +1,5 @@
 //! The terminal dock's contract with the terminal service (adopt, restore,
-//! stream and ack, park on hide, close), its tabs and keys, maximize / beside / hide editor,
+//! stream and ack, park on hide, close), its tabs and keys, maximize / beside / hidden center,
 //! per-workspace chrome, keep-alive across workspace switches, and the run controls. The
 //! ⌃` / ⌃⇧` bindings and the ⌘R / ⌘⇧R palettes belong to the shell and the palettes; their
 //! effects on the dock (the dock chrome flags, run requests) are driven here through the
@@ -12,8 +12,9 @@ use base64::Engine as _;
 use gpui::TestAppContext;
 use parking_lot::Mutex;
 use recur_domain::RunCommand;
-use recur_services::api::{TermInfo, TerminalDockChrome};
+use recur_services::api::{TermInfo, TerminalDockChrome, WorkspacePort};
 use recur_services::fake::{Overrides, Seed};
+use recur_services::machines::MachineState;
 use recur_services::{AppEvent, Error};
 
 use super::harness::*;
@@ -99,7 +100,12 @@ impl Term {
             t4.log("SetTerminalDockChrome", &[&ws]);
             t4.chrome_sets.lock().push(c.clone());
             let mut chrome = t4.chrome.lock();
-            if !c.open && !c.beside && c.beside_pct <= 0 && c.placement.is_empty() {
+            if !c.open
+                && !c.editor_hidden
+                && !c.beside
+                && c.beside_pct <= 0
+                && c.placement.is_empty()
+            {
                 chrome.remove(&ws);
             } else {
                 chrome.insert(
@@ -255,6 +261,8 @@ fn term_lit(h: &mut H) -> bool {
 fn term_out(h: &mut H, id: &str, text: &str) {
     h.event(AppEvent::Term(recur_term::Event::Data {
         id: id.into(),
+        viewer: 0,
+        answer: true,
         data: text.as_bytes().to_vec(),
     }));
 }
@@ -475,6 +483,66 @@ async fn dragging_a_terminal_tab_reorders_the_strip_and_survives_remount(cx: &mu
     open_dock(&mut h);
     let ids: Vec<String> = dock_tabs(&mut h).into_iter().map(|t| t.0).collect();
     assert_eq!(ids, vec!["sess-2", "sess-1"]);
+}
+
+#[gpui::test]
+async fn a_click_that_drifts_a_little_still_selects_the_terminal_tab(cx: &mut TestAppContext) {
+    let t = Term::default();
+    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
+    open_dock(&mut h);
+    h.click("term-act:new");
+    h.wait(100);
+    assert_eq!(active_term(&mut h), "sess-2");
+    let first = h.bounds("tab-chip:term-tab-sess-1").expect("first");
+    h.drag_points(
+        first.center(),
+        first.center() + gpui::point(gpui::px(3.), gpui::px(0.)),
+    );
+    assert_eq!(active_term(&mut h), "sess-1");
+    assert!(t.calls("ReorderTerminals").is_empty());
+}
+
+/// A tab on its way to the chat crosses its neighbors without moving them.
+#[gpui::test]
+async fn dragging_a_terminal_tab_off_the_strip_keeps_the_order(cx: &mut TestAppContext) {
+    let t = Term::default();
+    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
+    open_dock(&mut h);
+    h.click("term-act:new");
+    h.wait(100);
+    let first = h.bounds("tab-chip:term-tab-sess-1").expect("first");
+    let second = h.bounds("tab-chip:term-tab-sess-2:on").expect("second");
+    h.drag_points(
+        second.center(),
+        gpui::point(first.left(), first.top() - gpui::px(120.)),
+    );
+    h.wait(300);
+    let ids: Vec<String> = dock_tabs(&mut h).into_iter().map(|t| t.0).collect();
+    assert_eq!(ids, vec!["sess-1", "sess-2"]);
+    assert!(t.calls("ReorderTerminals").is_empty());
+}
+
+#[gpui::test]
+async fn cmd_l_in_the_terminal_adds_its_tab_not_the_open_file(cx: &mut TestAppContext) {
+    use crate::obs::ObservatoryEvent;
+    let t = Term::default();
+    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
+    h.open("src/main.go");
+    open_dock(&mut h);
+    h.click("term-pane:sess-1");
+    h.keys(&dock_chord("l"));
+    h.wait(100);
+    let events = h.events.borrow();
+    assert!(events.contains(&ObservatoryEvent::AddTerminalMention {
+        id: "sess-1".into(),
+        title: "zsh".into(),
+        selection: String::new(),
+    }));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, ObservatoryEvent::AddEditorMention { .. }))
+    );
 }
 
 /// The selected workspace stays active behind the Terminals page: its dock leaves the page's
@@ -717,6 +785,171 @@ async fn hidden_background_processes_reopen_or_stop_from_the_dock(cx: &mut TestA
     assert_eq!(dock_tabs(&mut h).len(), 2);
 }
 
+/// Has `mini` have the workspace, with these ports.
+fn on_mini(h: &mut H, ports: Vec<WorkspacePort>) -> String {
+    let key = h
+        .fake
+        .add_machine("mini", MachineState::Connected, Seed::default());
+    h.fake.machines().put(&key, WS);
+    h.fake.with_seed(|s| s.ports.insert(WS.into(), ports));
+    h.fake.set_machine_state(&key, MachineState::Connected);
+    h.wait(100);
+    key
+}
+
+fn port(port: u16, own: bool, process: &str) -> WorkspacePort {
+    WorkspacePort {
+        port,
+        own,
+        listening: !process.is_empty(),
+        process: process.into(),
+        url: if own {
+            "http://127.0.0.1:4300/app?x=1".into()
+        } else {
+            String::new()
+        },
+    }
+}
+
+#[gpui::test]
+async fn ports_of_a_workspace_elsewhere_open_here_and_stop(cx: &mut TestAppContext) {
+    let t = Term::default();
+    t.roster.lock().push(session("sess-1", WS));
+    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
+    open_dock(&mut h);
+    assert!(!h.has("term-act:ports"), "nothing new here");
+    on_mini(
+        &mut h,
+        vec![port(4300, true, ""), port(5173, false, "node")],
+    );
+    h.click("term-act:ports");
+    h.wait(100);
+    assert!(h.has("term-port:4300:nothing listens there yet"));
+    assert!(h.has("term-port:5173:not forwarded"));
+    let forwards = |h: &H| h.fake.machines().forwards.lock().clone();
+    assert!(forwards(&h).is_empty(), "nobody asked yet");
+
+    h.click("term-port-open:5173");
+    h.wait(100);
+    assert_eq!(h.cx.opened_url().as_deref(), Some("http://localhost:5173/"));
+    assert!(h.has("term-port:5173:localhost:5173 here"));
+    // Its own port may move with it, and its app's address is this computer's whatever it says.
+    *h.fake.machines().forward_as.lock() = Some(Ok(50123));
+    h.click("term-port-open:4300");
+    h.wait(100);
+    assert_eq!(
+        h.cx.opened_url().as_deref(),
+        Some("http://localhost:50123/app?x=1")
+    );
+    assert!(h.has("term-port:4300:localhost:50123 here, where 4300 is taken"));
+    assert_eq!(
+        forwards(&h).iter().map(|f| f.port).collect::<Vec<_>>(),
+        [5173, 0]
+    );
+
+    h.click("term-port-stop:5173");
+    h.wait(100);
+    assert_eq!(forwards(&h).len(), 1);
+    assert!(h.has("term-port:5173:not forwarded"));
+    // Gone there, still here until it is stopped.
+    h.fake.with_seed(|s| s.ports.clear());
+    h.wait(3000);
+    assert!(!h.has("term-port:5173:not forwarded"));
+    assert!(h.has("term-port-stop:50123"));
+}
+
+#[gpui::test]
+async fn a_projects_ports_are_forwarded_by_themselves_when_it_says_so(cx: &mut TestAppContext) {
+    let t = Term::default();
+    t.roster.lock().push(session("sess-1", WS));
+    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
+    open_dock(&mut h);
+    on_mini(&mut h, vec![port(4300, true, "")]);
+    h.click("term-act:ports");
+    h.wait(100);
+    h.click("term-ports-auto:false");
+    h.wait(3000);
+    let project = h
+        .state
+        .read_with(h.cx, |s, _| s.workspace(WS).unwrap().project_id.clone());
+    assert_eq!(h.fake.with_seed(|s| s.forwarded.clone()), [project]);
+    let ports = |h: &H| {
+        let all = h.fake.machines().forwards.lock().clone();
+        all.iter().map(|f| f.port).collect::<Vec<_>>()
+    };
+    assert!(ports(&h).is_empty(), "nothing listens yet");
+    h.fake.with_seed(|s| {
+        s.ports.insert(
+            WS.into(),
+            vec![port(4300, true, "node"), port(9229, false, "node")],
+        )
+    });
+    h.wait(3000);
+    assert_eq!(ports(&h), [0, 9229]);
+    // One that is not at its own number says why.
+    {
+        let machines = h.fake.machines();
+        let mut all = machines.forwards.lock();
+        (all[1].local, all[1].reserved) = (50_300, true);
+    }
+    h.click("term-act:ports");
+    h.click("term-act:ports");
+    assert!(h.has("term-port:9229:localhost:50300 here, as 9229 is left to this computer's own"));
+    // What the person stopped stays stopped.
+    h.click("term-port-stop:9229");
+    h.wait(6000);
+    assert_eq!(ports(&h), [0]);
+    h.click("term-ports-auto:true");
+    assert!(h.fake.with_seed(|s| s.forwarded.is_empty()));
+}
+
+fn toasted(h: &mut H, said: &str) -> bool {
+    h.cx.update(|_, cx| {
+        let store = recur_ui::widgets::ToastStore::global(cx).read(cx);
+        store.toasts().iter().any(|t| t.text.contains(said))
+    })
+}
+
+#[gpui::test]
+async fn links_to_localhost_are_the_workspaces_machines(cx: &mut TestAppContext) {
+    let t = Term::default();
+    t.roster.lock().push(session("sess-1", WS));
+    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
+    open_dock(&mut h);
+    let open = |h: &mut H, href: &str| {
+        h.state.update(h.cx, |s, cx| s.open_link(href, WS, cx));
+        h.wait(100);
+        h.cx.opened_url()
+    };
+    // Here it is this computer's.
+    let here = open(&mut h, "http://localhost:5173/x");
+    assert_eq!(here.as_deref(), Some("http://localhost:5173/x"));
+    assert!(h.fake.machines().forwards.lock().is_empty());
+
+    let key = on_mini(&mut h, vec![port(5173, false, "node")]);
+    let web = open(&mut h, "https://example.com/");
+    assert_eq!(web.as_deref(), Some("https://example.com/"));
+    *h.fake.machines().forward_as.lock() = Some(Ok(50200));
+    let there = open(&mut h, "http://0.0.0.0:5173/x?y#z");
+    assert_eq!(there.as_deref(), Some("http://localhost:50200/x?y#z"));
+    assert!(toasted(
+        &mut h,
+        "mini's localhost:5173 is localhost:50200 here"
+    ));
+
+    let said = "No terminal of this workspace on mini listens on port 9999.";
+    *h.fake.machines().forward_as.lock() = Some(Err(said.into()));
+    let refused = open(&mut h, "http://localhost:9999/");
+    assert_eq!(refused, there, "nothing opens");
+    assert!(toasted(&mut h, "localhost:9999 is on mini, not here."));
+
+    h.fake
+        .set_machine_state(&key, MachineState::Offline("asleep".into()));
+    h.wait(100);
+    assert_eq!(open(&mut h, "http://localhost:5173/"), there);
+    assert!(toasted(&mut h, "mini is offline"));
+}
+
 fn obs_dock_boxes(h: &mut H) -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {
     (
         h.bounds("obs").expect("obs"),
@@ -811,66 +1044,120 @@ async fn maximize_and_restore_while_the_dock_is_beside_the_editor(cx: &mut TestA
 }
 
 #[gpui::test]
-async fn hide_editor_expands_the_terminal_in_the_middle_panel(cx: &mut TestAppContext) {
+async fn a_hidden_center_leaves_the_terminal_a_row_under_the_chat(cx: &mut TestAppContext) {
     let t = Term::default();
     let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
-    open_dock(&mut h);
-    let with_editor = h.bounds("term-dock").expect("dock").size.height;
-    h.click("obs-editor-toggle");
-    assert!(
-        !h.read(|o, cx| o.editor_tucked(cx)),
-        "the editor button does not hide what it shows"
-    );
-    h.keys("secondary-alt-e");
-    assert!(h.read(|o, cx| o.editor_tucked(cx)));
-    assert!(!h.has("obs-editors"));
-    assert!(h.has("obs-toolbar") && h.has("obs-side") && h.has("obs-editor-toggle"));
-    assert!(!h.read(|o, _| o.term_overlaying()));
-    let filled = h.bounds("term-dock").expect("dock").size.height;
-    assert!(filled > with_editor);
-    h.click("obs-editor-toggle");
-    assert!(!h.read(|o, cx| o.editor_tucked(cx)));
-    assert!(h.has("obs-editors"));
-    let back = h.bounds("term-dock").expect("dock").size.height;
-    assert!(f32::from((back - with_editor).abs()) < 3.);
+    for option in [
+        "Below the editor",
+        "Below the chat and editor",
+        "Beside the editor",
+    ] {
+        pick_placement(&mut h, option);
+        h.click("obs-center-toggle");
+        assert!(h.read(|o, cx| o.center_hidden(cx)), "{option}");
+        assert!(dock_open(&mut h) && !h.has("obs-main"));
+        let [dock, chat, side, obs] =
+            ["term-dock", "obs-left", "obs-side", "obs"].map(|s| h.bounds(s).expect(s));
+        assert_eq!((dock.left(), dock.right()), (chat.left(), chat.right()));
+        assert_eq!((dock.top(), dock.bottom()), (chat.bottom(), obs.bottom()));
+        assert_eq!(dock.size.height, gpui::px(dock_height(&mut h)), "{option}");
+        assert_eq!(
+            (side.left(), side.bottom()),
+            (chat.right(), obs.bottom()),
+            "the right panel keeps the whole height"
+        );
+        let saved = dock_height(&mut h);
+        drag_top_edge(&mut h, dock);
+        assert_eq!(dock_height(&mut h), saved + 100., "{option}");
+        h.state_update(|s, cx| s.set_panel(PanelKey::TerminalDock, saved, cx));
+
+        h.state_update(|s, cx| s.set_terminal_dock_maximized(WS, true, cx));
+        h.wait(400);
+        let (obs, max) = obs_dock_boxes(&mut h);
+        assert!(near(obs, max) < 8., "{option}");
+        h.state_update(|s, cx| s.set_terminal_dock_maximized(WS, false, cx));
+        h.wait(400);
+        assert!(near(h.bounds("term-dock").expect("dock"), dock) < 8.);
+
+        h.click("obs-term-toggle");
+        assert!(!dock_open(&mut h));
+        assert!(
+            h.read(|o, cx| o.center_hidden(cx)),
+            "closing it leaves the center hidden"
+        );
+        h.click("obs-term-toggle");
+        h.wait(100);
+        assert!(dock_open(&mut h) && h.read(|o, cx| o.center_hidden(cx)));
+        h.click("obs-center-toggle");
+        assert!(h.has("obs-main") && h.has("obs-editors"));
+    }
 }
 
 #[gpui::test]
-async fn hiding_the_editor_opens_the_terminal_when_it_was_closed(cx: &mut TestAppContext) {
+async fn in_place_of_the_editor_the_terminal_hides_and_shows_with_the_center(
+    cx: &mut TestAppContext,
+) {
     let t = Term::default();
     let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
-    assert!(!dock_open(&mut h));
-    h.keys("secondary-alt-e");
-    h.wait(100);
-    assert!(dock_open(&mut h));
-    assert!(h.read(|o, cx| o.editor_tucked(cx)));
-}
-
-#[gpui::test]
-// Linux: the second ⌥⌃E reaches the focused terminal, which keeps Ctrl chords (as xterm.js does).
-#[cfg_attr(not(target_os = "macos"), ignore)]
-async fn opt_cmd_e_toggles_editor_visibility(cx: &mut TestAppContext) {
-    let t = Term::default();
-    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
-    h.keys("secondary-alt-e");
-    h.wait(100);
-    assert!(h.read(|o, cx| o.editor_tucked(cx)));
-    assert!(dock_open(&mut h));
-    h.keys("secondary-alt-e");
-    assert!(!h.read(|o, cx| o.editor_tucked(cx)));
-}
-
-#[gpui::test]
-async fn hiding_the_terminal_clears_editor_hidden(cx: &mut TestAppContext) {
-    let t = Term::default();
-    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
-    h.keys("secondary-alt-e");
-    h.wait(100);
-    assert!(h.read(|o, cx| o.editor_tucked(cx)));
+    pick_placement(&mut h, "In place of the editor");
+    for show in ["toggle", "button", "ctrl-backtick", "cmd-3"] {
+        h.click("obs-center-toggle");
+        h.wait(100);
+        assert!(h.read(|o, cx| o.center_hidden(cx)), "{show}");
+        assert!(!dock_open(&mut h));
+        match show {
+            "toggle" => h.click("obs-center-toggle"),
+            "button" => h.click("obs-term-toggle"),
+            "ctrl-backtick" => h.state_update(|s, cx| s.toggle_terminal_dock(WS, cx)),
+            _ => h.keys("secondary-3"),
+        }
+        h.wait(100);
+        assert!(!h.read(|o, cx| o.center_hidden(cx)), "{show}");
+        assert!(h.read(|o, cx| o.term_is_center(cx)) && dock_open(&mut h));
+    }
+    // Nor does deleting the selected file while it is hidden give the terminal's place away.
+    for path in ["src/main.go", "README.md"] {
+        h.open(path);
+    }
     h.click("obs-term-toggle");
-    assert!(!dock_open(&mut h));
-    assert!(!h.read(|o, cx| o.editor_tucked(cx)));
-    assert!(h.has("obs-editors"));
+    h.click("obs-center-toggle");
+    h.update(|o, window, cx| o.drop_open_path("README.md", window, cx));
+    h.wait(100);
+    h.click("obs-center-toggle");
+    h.wait(100);
+    assert!(h.read(|o, cx| o.term_is_center(cx)) && dock_open(&mut h));
+    // A view button reopens the center on its view, not under the terminal.
+    h.click("obs-center-toggle");
+    h.click("obs-review-toggle");
+    assert!(h.has("obs-review-host") && !dock_open(&mut h));
+}
+
+#[gpui::test]
+async fn opt_cmd_e_leaves_the_terminal_as_it_is(cx: &mut TestAppContext) {
+    let t = Term::default();
+    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
+    h.keys("secondary-alt-e");
+    h.wait(100);
+    assert!(h.read(|o, cx| o.center_hidden(cx)) && !dock_open(&mut h));
+    h.keys("secondary-alt-e");
+    assert!(!h.read(|o, cx| o.center_hidden(cx)));
+}
+
+#[gpui::test]
+async fn a_hidden_center_survives_a_reload_with_the_terminal_closed(
+    cx: &mut TestAppContext,
+    restarted: &mut TestAppContext,
+) {
+    let t = Term::default();
+    let mut h = mount(cx, t.opts(Overrides::default()), |_| {}, |_| {});
+    h.click("obs-center-toggle");
+    let saved = t.chrome_sets.lock().last().cloned().expect("saved");
+    assert!(saved.editor_hidden && !saved.open);
+    h.quit();
+    let mut h = restart_mount(restarted, &t);
+    h.wait(100);
+    assert!(h.read(|o, cx| o.center_hidden(cx)));
+    assert!(!dock_open(&mut h) && !h.has("obs-main"));
 }
 
 #[gpui::test]

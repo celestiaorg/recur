@@ -150,6 +150,10 @@ fn order(b: &Bounds<Pixels>) -> (i64, i64) {
 }
 
 impl State {
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.handle.as_ref().is_some_and(|f| f.is_focused(window))
+    }
+
     /// Live items in document order.
     fn ordered(&self) -> Vec<(u64, &Item)> {
         let mut v: Vec<(u64, &Item)> = self.items.iter().map(|(k, it)| (*k, it)).collect();
@@ -171,7 +175,13 @@ impl State {
         Some(if a <= f { (a, f) } else { (f, a) })
     }
 
-    fn range_of(&self, key: u64) -> Option<Range<usize>> {
+    /// The text of the item `key`.
+    pub fn item_text(&self, key: u64) -> Option<String> {
+        self.items.get(&key).map(|it| it.geom.text())
+    }
+
+    /// The selected byte range of the item `key`.
+    pub fn range_of(&self, key: u64) -> Option<Range<usize>> {
         self.anchor?;
         let mut cache = self.ranges.borrow_mut();
         let ranges = cache.get_or_insert_with(|| self.all_ranges());
@@ -192,6 +202,30 @@ impl State {
             }
         }
         out
+    }
+
+    /// Bounds of the highlighted text visible inside `viewport`, in window coordinates.
+    pub fn visible_bounds(&self, viewport: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+        if !self.has_selection() || viewport.is_empty() {
+            return None;
+        }
+        let mut cache = self.ranges.borrow_mut();
+        let ranges = cache.get_or_insert_with(|| self.all_ranges());
+        ranges
+            .iter()
+            .filter_map(|(key, range)| {
+                let item = &self.items[key];
+                let clip = viewport.intersect(&item.hitbox.content_mask.bounds);
+                clip.intersects(&item.bounds).then_some((item, range, clip))
+            })
+            .flat_map(|(item, range, clip)| {
+                item.geom
+                    .rects(range.clone())
+                    .into_iter()
+                    .map(move |rect| rect.intersect(&clip))
+            })
+            .filter(|rect| !rect.is_empty())
+            .reduce(|bounds, rect| bounds.union(&rect))
     }
 
     /// The nearest item to `p`: the one containing it, else the closest line above or below.
@@ -673,7 +707,13 @@ pub fn selected_text(state: &Entity<State>, cx: &App) -> String {
 }
 
 impl State {
-    /// Test hook: whether anything is selected.
+    /// Whether a press in the scope placed a caret or a selection that no press outside has
+    /// cleared: select all and shift-click start from a caret.
+    pub fn held(&self) -> bool {
+        self.anchor.is_some()
+    }
+
+    /// Whether anything is selected.
     pub fn has_selection(&self) -> bool {
         matches!((self.anchor, self.focus), (Some(a), Some(f)) if a != f)
     }

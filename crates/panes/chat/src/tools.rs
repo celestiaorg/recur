@@ -11,6 +11,7 @@ use recur_agent::display::tasks::{
 };
 use recur_agent::display::todos::{Todo, parse_board_todos, parse_todos, todo_counts};
 use recur_agent::display::web::{web_fetch_prompt, web_fetch_url, web_search_query};
+use recur_agent_tools::bare_name;
 use recur_agent_tools::display::briefing_tools::{
     HydrateProject, HydrateWorkspace, ListedWorkspaceBriefs, PresentWorkspaceView,
     WorkspaceContextView, briefing_counts_meta, get_workspace_context_label, hydrate_present_brief,
@@ -47,12 +48,15 @@ use serde_json::Value;
 use recur_engine::view::subagent::{
     ListAgentsView, SubagentArgs, is_send_message_tool, is_subagent_launch_ack, is_subagent_tool,
     parse_list_agents, parse_send_message_args, parse_subagent_args, send_message_label,
-    send_message_meta,
+    send_message_meta, subagent_pending_label,
 };
+use recur_services::machines::IdKind;
 use recur_view_widgets::findings_ui::{
     ListedFinding, ListedFindings, finding_loc_suffix, finding_matches_ref, listed_from_store,
     parse_listed_finding, resolve_list_findings,
 };
+
+use crate::chat::HostIds;
 
 /// What the per-tool presentation reads beyond the row itself.
 #[derive(Clone, Copy, Default)]
@@ -65,6 +69,8 @@ pub struct ToolCx<'a> {
     pub findings: &'a [Finding],
     pub prs: &'a [Pr],
     pub workspace_id: &'a str,
+    /// The machine that wrote the ids in the calls and results, when it is not this one.
+    pub host: Option<&'a HostIds>,
     /// The overview briefs and the workspace / project lists `present_workspace` hydrates from.
     pub briefs: &'a [WorkspaceBrief],
     pub workspaces: &'a [HydrateWorkspace],
@@ -834,6 +840,91 @@ impl<'a> ToolView<'a> {
         format!("{verb} workspace")
     }
 
+    /// The Ask Recur tools with a one-line row: (doing, done, base, noun).
+    fn coordinator_words(
+        &self,
+    ) -> Option<(&'static str, &'static str, &'static str, &'static str)> {
+        match bare_name(self.tool()) {
+            "message_workspace" => Some(("Messaging", "Messaged", "Message", "workspace")),
+            "read_workspace" => Some(("Reading", "Read", "Read", "workspace")),
+            "answer_question" => Some(("Answering", "Answered", "Answer", "question")),
+            "create_project" => Some(("Creating", "Created", "Create", "project")),
+            _ => None,
+        }
+    }
+
+    pub fn is_coordinator_tool(&self) -> bool {
+        self.coordinator_words().is_some()
+    }
+
+    /// Engine refusals come back as "message_workspace: …" text, not tool errors.
+    pub fn coordinator_failed(&self) -> bool {
+        self.m.result_error || !self.coordinator_refusal().is_empty()
+    }
+
+    fn coordinator_refusal(&self) -> &str {
+        self.m
+            .result
+            .strip_prefix(bare_name(self.tool()))
+            .and_then(|r| r.strip_prefix(':'))
+            .map_or("", str::trim)
+    }
+
+    /// The engine is idempotent: "Project … already exists at …; not creating another."
+    fn coordinator_project_exists(&self) -> bool {
+        bare_name(self.tool()) == "create_project"
+            && self.m.result.ends_with("; not creating another.")
+    }
+
+    pub fn coordinator_label(&self) -> String {
+        let Some((doing, done, base, noun)) = self.coordinator_words() else {
+            return String::new();
+        };
+        if self.coordinator_failed() {
+            format!("{base} {noun} refused")
+        } else if self.coordinator_project_exists() {
+            "Project exists".into()
+        } else if self.m.result_pending {
+            format!("{doing} {noun}")
+        } else {
+            format!("{done} {noun}")
+        }
+    }
+
+    /// What the call acts on, by title when the briefs know the workspace.
+    pub fn coordinator_target(&self) -> String {
+        let id = self.child_tool_id();
+        if id.is_empty() {
+            return str_field(self.arg("name"));
+        }
+        self.cx
+            .briefs
+            .iter()
+            .find(|b| b.workspace_id == id && !b.title.is_empty())
+            .map_or(id, |b| b.title.clone())
+    }
+
+    /// The pill: why it was refused, else the answer relayed.
+    pub fn coordinator_note(&self) -> String {
+        if self.coordinator_failed() {
+            let first = match self.coordinator_refusal() {
+                "" => &self.m.result,
+                r => r,
+            };
+            return first.split('\n').next().unwrap_or_default().to_string();
+        }
+        collapse_ws(&str_field(self.arg("answer")))
+    }
+
+    /// The full answer relayed, which the pill truncates, else the result.
+    pub fn coordinator_tip(&self) -> String {
+        let answer = str_field(self.arg("answer"));
+        if answer.is_empty() || self.coordinator_failed() {
+            return self.m.result.clone();
+        }
+        answer
+    }
+
     // ---- files ----
 
     /// `fileOf`: Read/Edit/Write use `file_path`; report_finding uses `file`; update_finding
@@ -1348,7 +1439,42 @@ impl<'a> ToolView<'a> {
     }
 
     pub fn child_tool_id(&self) -> String {
-        self.arg_str("workspace_id").unwrap_or("").to_string()
+        let id = self.arg_str("workspace_id").unwrap_or("");
+        self.host_id(IdKind::Workspace, id)
+    }
+
+    fn host_id(&self, kind: IdKind, id: &str) -> String {
+        match self.cx.host {
+            Some(h) if !id.is_empty() => h.machines.shown(&h.key, kind, id),
+            _ => id.to_string(),
+        }
+    }
+
+    fn host_target(&self, target: &str) -> String {
+        let Some((kind, rest)) = target.split_once(':').filter(|(k, _)| *k != "view") else {
+            return target.to_string();
+        };
+        let (id, after) = rest.split_at(rest.find(':').unwrap_or(rest.len()));
+        let of = match kind {
+            "workspace" | "loop" | "chat" => IdKind::Workspace,
+            "pr" => IdKind::Pr,
+            _ => IdKind::Other,
+        };
+        format!("{kind}:{}{after}", self.host_id(of, id))
+    }
+
+    fn host_brief(&self, mut b: WorkspaceBrief) -> WorkspaceBrief {
+        for (kind, id) in [
+            (IdKind::Workspace, &mut b.workspace_id),
+            (IdKind::Project, &mut b.project_id),
+            (IdKind::Pr, &mut b.pr_id),
+        ] {
+            *id = self.host_id(kind, id);
+        }
+        for a in std::iter::once(&mut b.primary).chain(&mut b.secondary) {
+            a.target = self.host_target(&a.target);
+        }
+        b
     }
 
     /// Engine refusals come back as "merge_child: …" text, not tool errors.
@@ -1498,7 +1624,17 @@ impl<'a> ToolView<'a> {
         {
             return ranked.id.clone();
         }
-        hits.first().map(|p| p.id.clone()).unwrap_or_default()
+        if let Some(p) = hits.first() {
+            return p.id.clone();
+        }
+        // A Local PR's id is its number, kept when it is promoted to a GitHub number.
+        let local_id = card.number.to_string();
+        self.cx
+            .prs
+            .iter()
+            .find(|p| p.id == local_id && (ws.is_empty() || p.workspace_id == ws))
+            .map(|p| p.id.clone())
+            .unwrap_or_default()
     }
 
     pub fn reenter_phase_id(&self) -> String {
@@ -1511,14 +1647,22 @@ impl<'a> ToolView<'a> {
         if self.m.result_error {
             return None;
         }
-        parse_list_workspace_briefs(&self.m.result)
+        let mut list = parse_list_workspace_briefs(&self.m.result)?;
+        list.workspaces = list
+            .workspaces
+            .into_iter()
+            .map(|b| self.host_brief(b))
+            .collect();
+        Some(list)
     }
 
     pub fn workspace_context_result(&self) -> Option<WorkspaceContextView> {
         if self.m.result_error {
             return None;
         }
-        parse_workspace_context(&self.m.result)
+        let mut context = parse_workspace_context(&self.m.result)?;
+        context.brief = self.host_brief(context.brief);
+        Some(context)
     }
 
     pub fn present_workspace_input_id(&self) -> String {
@@ -1532,7 +1676,9 @@ impl<'a> ToolView<'a> {
     /// `presentWorkspaceResult`.
     pub fn present_workspace_result(&self) -> Option<PresentWorkspaceView> {
         let target = parse_present_workspace_target(&self.null_input());
-        let hydrate = |card: PresentWorkspaceView| {
+        let hydrate = |mut card: PresentWorkspaceView| {
+            card.target = self.host_target(&card.target);
+            card.brief = card.brief.map(|b| self.host_brief(b));
             hydrate_present_brief(&card, self.cx.briefs, self.cx.workspaces, self.cx.projects)
         };
         if self.m.result_pending {
@@ -1665,7 +1811,7 @@ impl<'a> ToolView<'a> {
         if self.is_list_artifacts() || self.is_create_artifact() || self.is_present_artifact() {
             return StepIcon::Artifact;
         }
-        if self.is_briefing() || self.is_create_workspace() {
+        if self.is_briefing() || self.is_create_workspace() || self.is_coordinator_tool() {
             return StepIcon::Workspace;
         }
         if self.is_linear() {
@@ -1747,18 +1893,7 @@ impl<'a> ToolView<'a> {
             "ListAgents" => return "Listing agents…".into(),
             "Task" | "task" | "Agent" => {
                 let bg = self.task_background();
-                return match self.subagent().subagent_type.to_lowercase().as_str() {
-                    "explore" if bg => "Exploring in the background…",
-                    "explore" => "Exploring…",
-                    "shell" if bg => "Running shell agent in the background…",
-                    "shell" => "Running shell agent…",
-                    "browser-use" if bg => "Browsing in the background…",
-                    "browser-use" => "Browsing…",
-                    "best-of-n-runner" => "Running parallel attempt…",
-                    _ if bg => "Running a subagent in the background…",
-                    _ => "Running subagent…",
-                }
-                .into();
+                return subagent_pending_label(&self.subagent().subagent_type, bg).into();
             }
             "CreatePlan" | "createPlan" => return "Writing plan…".into(),
             "readLints" | "ReadLints" => return "Reading lints…".into(),
@@ -1818,6 +1953,12 @@ impl<'a> ToolView<'a> {
         }
         if self.is_create_workspace() {
             return format!("{}…", self.create_workspace_label());
+        }
+        if self.is_coordinator_tool() {
+            return format!("{} {}", self.coordinator_label(), self.coordinator_target())
+                .trim()
+                .to_string()
+                + "…";
         }
         if self.is_reenter_phase() {
             let p = self.reenter_phase_id();
@@ -2064,6 +2205,9 @@ impl<'a> ToolView<'a> {
         if self.is_create_workspace() {
             return self.create_workspace_label();
         }
+        if self.is_coordinator_tool() {
+            return self.coordinator_label();
+        }
         if self.is_open_pr() {
             return open_pr_label(&self.open_pr_card());
         }
@@ -2287,6 +2431,7 @@ impl<'a> ToolView<'a> {
             || self.is_schedule_tool()
             || self.is_child_tool()
             || self.is_create_workspace()
+            || self.is_coordinator_tool()
             || self.is_open_pr()
             || self.is_reenter_phase()
             || self.is_create_artifact()
@@ -2795,6 +2940,30 @@ mod tests {
     }
 
     #[test]
+    fn a_local_pr_card_still_finds_its_pr_after_promotion() {
+        let prs = [Pr {
+            id: "293".into(),
+            number: 1,
+            source: recur_domain::PrSource::GitHub,
+            workspace_id: "ws".into(),
+            ..Default::default()
+        }];
+        let m = tool("mcp__recur__open_pr", |m| {
+            m.input = json!({"title": "T", "draft": true}).to_string();
+            m.result = "Opened Local PR #293.".into();
+        });
+        let v = ToolView::new(
+            &m,
+            ToolCx {
+                prs: &prs,
+                workspace_id: "ws",
+                ..Default::default()
+            },
+        );
+        assert_eq!(v.open_pr_id(), "293");
+    }
+
+    #[test]
     fn subagent_and_task_labels() {
         let m = tool("Task", |m| {
             m.input = json!({"description": "", "subagent_type": "Explore", "run_in_background": true, "prompt": "p"}).to_string();
@@ -2917,5 +3086,74 @@ mod tests {
         });
         assert_eq!(view(&m).label(), "Workspace exists");
         assert_eq!(view(&m).create_workspace_id(), "ws-3");
+    }
+
+    #[test]
+    fn ask_recur_tools_name_their_target() {
+        let briefs = [WorkspaceBrief {
+            workspace_id: "ws-3".into(),
+            title: "Stream replies".into(),
+            ..Default::default()
+        }];
+        let target = |m: &AgentMsg| {
+            let mut v = view(m);
+            v.cx.briefs = &briefs;
+            (v.label(), v.coordinator_target(), v.coordinator_note())
+        };
+        let t = |name: &str, input: Value, result: &str| {
+            tool(&format!("mcp__recur__{name}"), |m| {
+                m.input = input.to_string();
+                m.result = result.into();
+            })
+        };
+        let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        let args = json!({"workspace_id": "ws-3", "message": "Add a test"});
+        let m = t("message_workspace", args.clone(), "Steered it.");
+        assert_eq!(target(&m), s("Messaged workspace", "Stream replies", ""));
+        assert_eq!(view(&m).icon(), StepIcon::Workspace);
+        assert_eq!(view(&m).meta(), "");
+        assert_eq!(view(&m).coordinator_target(), "ws-3");
+        let m = t("message_workspace", args, "message_workspace: ws-3 is busy");
+        assert_eq!(
+            target(&m),
+            s(
+                "Message workspace refused",
+                "Stream replies",
+                "ws-3 is busy"
+            )
+        );
+        let m = t(
+            "read_workspace",
+            json!({"workspace_id": "ws-3"}),
+            "Workspace ws-3 has finished.",
+        );
+        assert_eq!(target(&m), s("Read workspace", "Stream replies", ""));
+        assert_eq!(view(&m).coordinator_tip(), "Workspace ws-3 has finished.");
+        let m = t(
+            "answer_question",
+            json!({"question_id": "q1", "answer": "Use 429"}),
+            "Answered.",
+        );
+        assert_eq!(target(&m), s("Answered question", "", "Use 429"));
+        assert_eq!(view(&m).coordinator_tip(), "Use 429");
+        let m = tool("mcp__recur__create_project", |m| {
+            m.input = json!({"name": "docs"}).to_string();
+            m.result_pending = true;
+        });
+        assert_eq!(view(&m).coordinator_label(), "Creating project");
+        assert_eq!(view(&m).pending_label(), "Creating project docs…");
+        let m = t(
+            "create_project",
+            json!({"name": "docs"}),
+            "Project docs (p1) already exists at /src/docs; not creating another.",
+        );
+        assert_eq!(target(&m), s("Project exists", "docs", ""));
+        for name in [
+            "mcp__linear__create_project",
+            "mcp__supabase__create_project",
+        ] {
+            let m = tool(name, |m| m.input = json!({"name": "docs"}).to_string());
+            assert!(!view(&m).is_coordinator_tool());
+        }
     }
 }

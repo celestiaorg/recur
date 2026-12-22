@@ -9,6 +9,7 @@ pub mod hooks;
 pub mod ids;
 pub mod main_copy;
 pub mod remote;
+pub mod start;
 pub mod teardown;
 
 #[cfg(test)]

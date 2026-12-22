@@ -269,8 +269,12 @@ App coordinator only."
     }
 }
 
-static MESSAGE_WORKSPACE_IN: Shape =
-    Shape::anon(&[field("workspace_id", Ty::Str), field("message", Ty::Str)]);
+static MESSAGE_WORKSPACE_IN: Shape = Shape::anon(&[
+    field("workspace_id", Ty::Str),
+    field("message", Ty::Str),
+    field("mode", Ty::OptStr),
+    field("attachments", Ty::List(&Ty::Str)),
+]);
 
 pub struct MessageWorkspaceTool;
 
@@ -282,9 +286,17 @@ impl Tool for MessageWorkspaceTool {
 
     fn description(&self) -> &'static str {
         "Direct any workspace's agent. A running agent is steered mid-turn and continues; \
-an idle workspace starts a new Agent chat turn with the message. A top-level workspace then \
-reports back here in a new turn when it finishes. Refused while it waits on a question (use \
-answer_question) or is archived. App coordinator only."
+an idle workspace starts a new Agent chat turn with the message. To run a prompt action or \
+workflow as the human would from the workspace's composer, send its slash command as the \
+whole message (args after it when it takes them), e.g. /review-and-fix, /review-to-pr, \
+/security-review, /to-a-pr, /write-docs (workflows) or /review, /fix-findings, /commit, \
+/open-pr, /fix-checks; an unknown one lists what is installed. It opens in the chat the \
+dock would pick (a new Autopilot chat for a workflow). mode (ask, plan, agent, review, loop) \
+starts a plain message in a chat of that mode the same way; loop engages the workspace's \
+default workflow with the message as its goal. Actions and modes need an idle workspace. A \
+top-level workspace then reports back here in a new turn when it finishes. Refused while it \
+waits on a question (use answer_question) or is archived. Pass the human's attached images \
+on with attachments. App coordinator only."
     }
 
     fn schema(&self) -> String {
@@ -292,7 +304,9 @@ answer_question) or is archived. App coordinator only."
   "type": "object",
   "properties": {
     "workspace_id": {"type": "string", "description": "Workspace id from list_workspace_briefs"},
-    "message": {"type": "string", "description": "Instruction for the workspace's agent, with the context it needs"}
+    "message": {"type": "string", "description": "Instruction for the workspace's agent, with the context it needs, or a /slash prompt action or workflow"},
+    "mode": {"type": "string", "enum": ["ask", "plan", "agent", "review", "loop"], "description": "Start the message in a chat of this mode (a new one when none is idle) instead of steering or continuing the Agent chat"},
+    "attachments": {"type": "array", "items": {"type": "string"}, "description": "Optional ids of images the human attached in this chat (⟦attachment:id⟧) to send along"}
   },
   "required": ["workspace_id", "message"]
 }"#
@@ -307,7 +321,12 @@ answer_question) or is archived. App coordinator only."
         if id.is_empty() || message.is_empty() {
             return Err("message_workspace: workspace_id and message are required".into());
         }
-        Ok(h.message_workspace(&c.agent_code, id, message).await)
+        let mode = a.opt_str("mode").unwrap_or_default().trim().to_owned();
+        let attachments = a.strs("attachments");
+        Ok(
+            h.message_workspace(&c.agent_code, id, message, &mode, &attachments)
+                .await,
+        )
     }
 }
 

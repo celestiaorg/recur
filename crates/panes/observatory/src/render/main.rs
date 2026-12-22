@@ -679,6 +679,7 @@ impl Observatory {
         if !self.show_video_pane() {
             // Leaving the video stops it, as the unmounted `<video>` does.
             self.video = None;
+            self.remote_video = Default::default();
         }
         if self.show_video_pane() && self.file.is_some() {
             let zoom = titled(
@@ -700,7 +701,14 @@ impl Observatory {
                 .justify_center()
                 .gap(px(12.))
                 .p(px(24.))
-                .child(div().flex_1().min_h_0().w_full().children(player))
+                .child(match player {
+                    Some(player) => div().flex_1().min_h_0().w_full().child(player),
+                    None => div().child(
+                        text(self.video_note().to_string())
+                            .size(12.5)
+                            .color(Theme::of(cx).tokens.muted),
+                    ),
+                })
                 .child(self.image_meta(Some(zoom), cx));
             return pane.child(video).into_any_element();
         }
@@ -1301,12 +1309,12 @@ impl Observatory {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = Theme::of(cx).tokens;
-        let hidden = self.center_hidden(cx);
+        let hidden = self.term_is_center(cx);
         let beside = self.term_beside_layout(cx);
         let term_open = self.term_open(cx);
         let overlaying = self.term_overlaying();
         self.ensure_dock(window, cx);
-        // The full-width dock is under the whole body (`render_view`), not in this column.
+        // The full-width dock is under the body, not in this column.
         let no_dock = !term_open || self.term_full_layout(cx);
         let rail_collapsed = self.state.read(cx).rail_collapsed;
         let no_left = !self.has_left(cx) || !self.left_gutter_open();
@@ -1447,7 +1455,7 @@ impl Observatory {
                         .child(crate::geometry::probe(&self.bounds.dock))
                         .child(d),
                 );
-            } else if overlaying && !self.overlay_keep_editor_hidden {
+            } else if overlaying && !self.overlay_keep_center {
                 main = main.child(
                     div()
                         .flex_1()
@@ -1499,11 +1507,11 @@ impl Observatory {
         main.into_any_element()
     }
 
-    /// The dock as a row at its saved height (or filling, with the editor hidden), or the slot
+    /// The dock as a row at its saved height (or filling, in place of the editor), or the slot
     /// it left while it is maximized.
     pub(crate) fn render_dock_row(&self, grow: bool, cx: &App) -> Option<AnyElement> {
         if self.term_overlaying() {
-            return (!self.overlay_keep_editor_hidden).then(|| {
+            return (!self.overlay_keep_center).then(|| {
                 div()
                     .flex_none()
                     .h(px(self.term_slot_h))

@@ -51,6 +51,7 @@ pub fn first_user_chat_title(text: &str) -> String {
         return String::new();
     }
     let text = recur_agent::attach::strip_markers(text);
+    let text = crate::view::composer::expand_quotes(&text);
     let line = text
         .split('\n')
         .map(str::trim)
@@ -111,7 +112,7 @@ impl Engine {
             return false;
         }
         // A parked ask_user already has a Needs-you row for this tab.
-        if self.ask_user_pending_for(workspace_id, code) {
+        if self.idle_on_question(workspace_id, code) {
             return false;
         }
         if self.pending_mode_continue_for(workspace_id, code) {

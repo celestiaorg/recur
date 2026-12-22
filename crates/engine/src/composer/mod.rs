@@ -21,6 +21,7 @@ use crate::briefing::workspace_title;
 use crate::terminals::TerminalSource;
 use crate::text::truncate;
 use crate::view::mentions::{RefKind, ref_at_hits};
+use crate::view::prompts::{params_from_args, parse_committed_prompt_line, prompt_takes_args};
 use crate::{Engine, EngineError};
 
 /// `@workspace` / `@project` snapshots one message attaches.
@@ -138,14 +139,15 @@ impl Engine {
         let raw = text.to_owned();
         let mut text = text.to_owned();
         let mut res = ExpandResult::default();
-        if let Some(slash) = leading_prompt_slash(&text)
+        if let Some((slash, args)) = parse_committed_prompt_line(&text)
             && let Some(p) =
                 self.lookup_prompt_action(&slash, opts.ignore_disabled, opts.catalog.as_ref())
+            && (args.is_empty() || prompt_takes_args(Some(&p)))
         {
             res.ran_action = true;
             res.fresh_session = p.fresh_session;
             let out = self
-                .run_prompt_action(cancel, &p, &opts)
+                .run_prompt_action(cancel, &p, &opts, &args)
                 .await
                 .map_err(|e| ExpandError {
                     error: e,
@@ -171,10 +173,10 @@ impl Engine {
             self.terminals.as_deref(),
         );
         let out = self.attach_ref_mentions(&text, &out).await;
-        if res.display.is_empty() && out != raw {
+        res.prompt = crate::view::composer::expand_quotes(&out).into_owned();
+        if res.display.is_empty() && res.prompt != raw {
             res.display = raw;
         }
-        res.prompt = out;
         Ok(res)
     }
 
@@ -278,10 +280,25 @@ impl Engine {
         cancel: &CancellationToken,
         p: &PromptAction,
         opts: &ExpandOpts,
+        args: &str,
     ) -> Result<PromptResult, EngineError> {
         let cache = self.data_dir.join("BundleCache");
         std::fs::create_dir_all(&cache).map_err(|e| EngineError(e.to_string()))?;
-        let rc = self.prompt_run_context(&opts.workspace_id, &opts.worktree, p);
+        let mut rc = self.prompt_run_context(&opts.workspace_id, &opts.worktree, p);
+        rc.args = args.to_owned();
+        rc.params = params_from_args(Some(p), args);
+        let discovered;
+        let cat = match &opts.catalog {
+            Some(c) => Some(c),
+            None => {
+                discovered = self.discover_loop_catalog().ok();
+                discovered.as_ref()
+            }
+        };
+        if let Some(cat) = cat {
+            rc.bundle_settings =
+                recur_bundles::bundle_setting_values(&cat.settings, &p.bundle_id, self.settings());
+        }
         recur_bundles::run_prompt(
             &RunCtx::with_cancel(cancel.clone()),
             &cache.to_string_lossy(),
@@ -329,10 +346,12 @@ impl Engine {
     }
 
     /// Stamps the workspace's open PR (a PR chat host's PR) on a prompt run,
-    /// so `/fix-checks`, `/address-review` and `/open-pr` need not guess.
+    /// so `/fix-checks`, `/address-review` and `/open-pr` need not guess and
+    /// `/review` reviews the PR's diff, not the checkout's.
     pub fn fill_prompt_pr(&self, rc: &mut PromptRunContext, ws: &Workspace) {
         let pr = if ws.is_pr_chat_host() {
             rc.pr_host = true;
+            rc.surface = "github_pr".into();
             self.store.pr(ws.host_pr_id.trim())
         } else {
             self.store

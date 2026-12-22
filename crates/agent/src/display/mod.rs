@@ -66,9 +66,16 @@ pub fn summarize_display_input(provider: &dyn Provider, name: &str, input: &str)
 
 /// Claude Code tool names that drifted from Recur's vocabulary: `Agent` was
 /// renamed from `Task` in v2.1.63 and the subagent card is keyed on `Task`.
+/// Recur's coding tools on its MCP server are the built-ins they stand in for.
 pub fn canonical_claude_tool(name: &str) -> &str {
     match name {
         "Agent" => "Task",
+        "mcp__recur__Bash" => "Bash",
+        "mcp__recur__Read" => "Read",
+        "mcp__recur__Edit" => "Edit",
+        "mcp__recur__Write" => "Write",
+        "mcp__recur__Glob" => "Glob",
+        "mcp__recur__Grep" => "Grep",
         _ => name,
     }
 }

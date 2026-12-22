@@ -109,6 +109,8 @@ pub struct Walk {
     pub(crate) pending_conflicts: Vec<String>,
     /// A failed `run` phase's report; the next coder turn fixes it.
     pub(crate) pending_rejection: String,
+    /// The converge round line for the next specialist turn message.
+    pub(crate) round_note: String,
     /// A child workspace working one plan step for its parent.
     pub(crate) parent_id: String,
     pub(crate) started_at: Option<Instant>,
@@ -128,14 +130,25 @@ pub(crate) struct TurnScope {
 
 impl TurnScope {
     pub fn new(parent: &CancellationToken, timeout: Option<Duration>) -> Self {
+        Self::with_clock(parent, timeout, tokio::time::sleep)
+    }
+
+    /// [`Self::new`] with the deadline's clock: it resolves once that much
+    /// time counts as spent.
+    fn with_clock<F: Future<Output = ()> + Send + 'static>(
+        parent: &CancellationToken,
+        timeout: Option<Duration>,
+        clock: impl FnOnce(Duration) -> F,
+    ) -> Self {
         let token = parent.child_token();
         let timed_out = Arc::new(AtomicBool::new(false));
         let (deadline, timer) = match timeout {
             Some(d) => {
                 let t = token.clone();
                 let flag = Arc::clone(&timed_out);
+                let spent = clock(d);
                 let h = tokio::spawn(async move {
-                    tokio::time::sleep(d).await;
+                    spent.await;
                     flag.store(true, Ordering::SeqCst);
                     t.cancel();
                 });
@@ -315,6 +328,7 @@ impl Walk {
             board_handoff: handoff,
             pending_conflicts: Vec::new(),
             pending_rejection: String::new(),
+            round_note: String::new(),
             parent_id: l.parent_id.trim().to_owned(),
             started_at: Some(Instant::now()),
             board_max_rounds: board::BOARD_MAX_ROUNDS,
@@ -357,16 +371,18 @@ impl Walk {
         self.h.chat_code()
     }
 
+    /// The open findings this walk answers for.
+    pub(crate) fn open_findings(&self) -> Vec<recur_domain::Finding> {
+        self.eng.chat_open_findings(&self.id, &self.chat_code())
+    }
+
     pub(crate) fn branch(&self) -> String {
         self.h.branch()
     }
 
     /// The short UI string for this walk's goal.
     pub(crate) fn goal_label(&self) -> String {
-        match self.goal_display.trim() {
-            "" => self.goal.clone(),
-            s => s.to_owned(),
-        }
+        crate::chat_shared::display_goal(&self.goal, &self.goal_display).into_owned()
     }
 
     /// The inputs of the Maestro wrap-up once the walk returned.
@@ -513,10 +529,14 @@ impl Walk {
         req.images = imgs;
     }
 
-    /// The phase/policy timeout around one specialist turn.
+    /// The phase/policy timeout around one specialist turn. Time spent waiting
+    /// on the human for a permission does not count.
     pub(crate) fn turn_scope(&self, cancel: &CancellationToken) -> TurnScope {
         let ph = self.h.lock().current_phase.clone();
-        TurnScope::new(cancel, self.phase_timeout(&ph))
+        let (eng, id) = (Arc::clone(&self.eng), self.id.clone());
+        TurnScope::with_clock(cancel, self.phase_timeout(&ph), |d| async move {
+            eng.perms.sleep_unless_waiting(&id, d).await;
+        })
     }
 
     pub(crate) fn phase_timeout(&self, ph: &LoopPhase) -> Option<Duration> {
@@ -554,12 +574,15 @@ impl Walk {
         self.h.wait_resumed(cancel).await
     }
 
-    /// True when the walk exits because the app is quitting, not a Stop:
+    /// True when the walk exits because the app is quitting or the workspace moved, not a Stop:
     /// the persisted state is left for Recover (a Pause accepted but not yet
     /// checkpointed is recorded first).
     pub(crate) fn leave_state_on_shutdown(&self) -> bool {
         // Same lock Stop holds when accepting a running stop.
         let t = self.eng.teardown.lock();
+        if self.eng.check_not_released(&self.id).is_err() {
+            return true;
+        }
         if !*t {
             return false;
         }

@@ -127,14 +127,6 @@ impl WorkspaceView {
         if self.ws(cx).is_none() {
             return Task::ready(false);
         }
-        if mode == ChatMode::Loop && self.is_main(cx) {
-            toast(
-                ToastKind::Error,
-                "The main working copy cannot run a workflow",
-                cx,
-            );
-            return Task::ready(false);
-        }
         if mode == ChatMode::Loop && self.is_pr_host(cx) {
             toast(ToastKind::Error, "PR chat cannot run a workflow", cx);
             return Task::ready(false);
@@ -478,7 +470,10 @@ impl WorkspaceView {
                     );
                     return None;
                 }
-                let policy = v.dock_policy_id(cx);
+                let policy = match v.dock_loop_id(cx) == loop_id {
+                    true => v.dock_policy_id(cx),
+                    false => recur_engine::view::loops::default_policy_id(v.settings(cx), &loop_id),
+                };
                 Some(v.persist_loop_policy(&loop_id, &policy, cx))
             });
             let Ok(Some(pin)) = pin else { return false };
@@ -508,7 +503,7 @@ impl WorkspaceView {
             self.hold_prepared_prompt(held, cx);
             return;
         }
-        let settings = self.state.read(cx).settings.clone();
+        let settings = self.settings(cx).cloned();
         if settings
             .as_ref()
             .is_some_and(|s| !prompt_enabled(s, &held.action_id))
@@ -576,7 +571,7 @@ impl WorkspaceView {
         }
         let abort = self.begin_prompt(cx);
         let epoch = self.state.read(cx).bundles_epoch;
-        let load = PromptCatalog::load(&self.services.clone(), epoch, cx);
+        let load = PromptCatalog::load(&self.ws_id.clone(), &self.services.clone(), epoch, cx);
         let (slash, args) = (slash.to_string(), args.to_string());
         cx.spawn(async move |this, cx| {
             let list = load.await;
@@ -621,12 +616,7 @@ impl WorkspaceView {
                 toast(ToastKind::Error, LOOP_OPEN_PR, cx);
                 return true;
             }
-            if v.state
-                .read(cx)
-                .settings
-                .as_ref()
-                .is_some_and(|s| !prompt_enabled(s, &info.id))
-            {
+            if v.settings(cx).is_some_and(|s| !prompt_enabled(s, &info.id)) {
                 toast(
                     ToastKind::Error,
                     format!("{} is disabled in Settings → Bundles", info.name),
@@ -656,14 +646,6 @@ impl WorkspaceView {
             }
         } else {
             let pre = upd(this, cx, |v, cx| {
-                if mode == Some(ChatMode::Loop) && v.is_main(cx) {
-                    toast(
-                        ToastKind::Error,
-                        "The main working copy cannot run a workflow",
-                        cx,
-                    );
-                    return None;
-                }
                 if mode == Some(ChatMode::Loop) && v.is_pr_host(cx) {
                     toast(ToastKind::Error, "PR chat cannot run a workflow", cx);
                     return None;

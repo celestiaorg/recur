@@ -49,6 +49,7 @@ pub mod artifacts_panel;
 mod browser;
 mod browser_capture;
 pub mod dock;
+mod dock_ports;
 mod editor_host;
 mod explorer;
 pub mod explorer_visible;

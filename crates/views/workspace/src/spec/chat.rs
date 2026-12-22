@@ -5,14 +5,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{Modifiers, TestAppContext, point, px};
+use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 use parking_lot::Mutex;
 use recur_domain::{AgentSkill, Artifact, ChatItem, Finding, WorkspaceChatTab};
 use recur_services::api::PromptResultDto;
 use recur_services::api::ShellState;
 use recur_services::api::TermInfo;
 use recur_services::events::{
-    AgentUpdated, FilesDropped, SessionDelta, SessionTag, SessionTurnEnd,
+    AgentUpdated, FilesDropped, SessionDelta, SessionTag, SessionTurnEnd, WorkspaceUpdated,
 };
 use recur_services::fake::{Overrides, Release, Seed, hold};
 use recur_services::{AppEvent, Result};
@@ -669,6 +669,33 @@ async fn a_workspace_restored_at_launch_focuses_its_chat_composer(cx: &mut TestA
     assert!(focused(&mut h));
     h.type_text("hi");
     assert_eq!(h.input(), "hi");
+}
+
+#[gpui::test]
+async fn the_default_review_leaves_focus_in_the_composer_when_the_worktree_lands(
+    cx: &mut TestAppContext,
+) {
+    let opts = Overrides::default().list_workspaces(|_, ()| {
+        let mut all = Seed::e2e().workspaces;
+        all.iter_mut()
+            .find(|w| w.id == WS)
+            .unwrap()
+            .worktree_path
+            .clear();
+        Ok(all)
+    });
+    let mut h = boot(cx, opts);
+    let showing_review = |h: &mut H| h.read(|v, cx| v.observatory().read(cx).showing_review(cx));
+    h.focus_composer();
+    h.type_text("ab");
+    assert!(!showing_review(&mut h));
+    h.state.update(h.cx, |s, cx| {
+        s.set_workspaces_from_list(Seed::e2e().workspaces, cx)
+    });
+    h.wait(1000);
+    assert!(showing_review(&mut h));
+    h.type_text("cd");
+    assert_eq!(h.input(), "abcd");
 }
 
 #[gpui::test]
@@ -1830,6 +1857,129 @@ async fn typing_at_lists_terminals_and_inserts_a_chip(cx: &mut TestAppContext) {
     assert!(texts(&sent)[0].contains("@terminal:term-dev-1"));
 }
 
+fn open_dev_terminal(h: &mut H) {
+    let state = h.state.clone();
+    h.cx.update(|_, cx| state.update(cx, |s, cx| s.set_terminal_dock_open(WS, true, cx)));
+    h.wait(500);
+    assert!(h.has("tab-chip:term-tab-term-dev-1:on"));
+}
+
+fn dev_terminal_opts() -> Overrides {
+    Overrides::default().list_terminals(|_, _| {
+        Ok(vec![TermInfo {
+            id: "term-dev-1".into(),
+            workspace_id: WS.into(),
+            title: "dev".into(),
+            ..Default::default()
+        }])
+    })
+}
+
+fn drag(h: &mut H, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) {
+    let none = Modifiers::none();
+    h.cx.simulate_mouse_move(from, None, none);
+    h.cx.simulate_mouse_down(from, MouseButton::Left, none);
+    h.settle();
+    for i in 1..=4 {
+        let p = from + (to - from) * (i as f32 / 4.);
+        h.cx.simulate_mouse_move(p, Some(MouseButton::Left), none);
+        h.settle();
+    }
+    h.cx.simulate_mouse_up(to, MouseButton::Left, none);
+    h.wait(300);
+}
+
+#[gpui::test]
+async fn dragging_the_only_terminal_tab_onto_the_chat_mentions_it(cx: &mut TestAppContext) {
+    let mut h = boot(cx, dev_terminal_opts());
+    open_dev_terminal(&mut h);
+    h.fill("see");
+    let tab = h.bounds("tab-chip:term-tab-term-dev-1:on").expect("tab");
+    let chat = h.bounds("chat").expect("chat");
+    drag(&mut h, tab.center(), chat.center());
+    assert_eq!(h.input(), "see @terminal:term-dev-1 ");
+    assert!(h.has("chip:dev"));
+}
+
+#[gpui::test]
+async fn cmd_l_quotes_the_terminal_selection_after_its_tab(cx: &mut TestAppContext) {
+    use recur_engine::view::composer::Segment;
+    let mut h = boot(cx, dev_terminal_opts());
+    open_dev_terminal(&mut h);
+    h.fill("why?");
+    h.dispatch(AppEvent::Term(recur_term::Event::Data {
+        id: "term-dev-1".into(),
+        viewer: 0,
+        answer: true,
+        data: b"\x1b[2J\x1b[Herror: boom".to_vec(),
+    }));
+    h.wait(100);
+    let pane = h.bounds("term-pane:term-dev-1").expect("pane");
+    let y = pane.top() + px(28.);
+    drag(
+        &mut h,
+        gpui::point(pane.left() + px(9.), y),
+        gpui::point(pane.right() - px(40.), y),
+    );
+    h.keys(if cfg!(target_os = "macos") {
+        "cmd-l"
+    } else {
+        "ctrl-shift-l"
+    });
+    h.wait(100);
+    let quote = Segment::Quote("error: boom".into()).wire();
+    assert_eq!(h.input(), format!("why?\n@terminal:term-dev-1 {quote}"));
+}
+
+#[gpui::test]
+async fn an_idle_chat_links_the_background_processes_it_started(cx: &mut TestAppContext) {
+    let long = format!("mise run linux:host-artifacts {}", "--flag ".repeat(40));
+    let live: Arc<Mutex<Vec<TermInfo>>> = Arc::new(Mutex::new(
+        [("PA", long.as_str()), ("MA", "other chat")]
+            .map(|(by, title)| TermInfo {
+                id: format!("bg-{by}"),
+                workspace_id: WS.into(),
+                title: title.into(),
+                background: true,
+                hidden: true,
+                started_by: by.into(),
+                ..Default::default()
+            })
+            .into(),
+    ));
+    let (l, activated) = (live.clone(), calls());
+    let a = activated.clone();
+    let mut h = boot(
+        cx,
+        Overrides::default()
+            .list_terminals(move |_, _| Ok(l.lock().clone()))
+            .set_active_terminal(move |_, (_, id)| {
+                a.lock().push(vec![id]);
+                Ok(())
+            }),
+    );
+    h.select_tab("PA");
+    let procs = |h: &mut H| {
+        h.chat()
+            .read_with(h.cx, |c, _| c.props().background_procs.clone())
+    };
+    assert_eq!(procs(&mut h), [("bg-PA".to_string(), long.clone())]);
+    let link = h.bounds("bg-proc:bg-PA").expect("the link");
+    assert!(link.right() <= h.bounds("chat").expect("chat").right());
+    h.click("bg-proc:bg-PA");
+    h.wait(500);
+    assert!(h.read(|v, cx| v.state.read(cx).dock.is_open(WS)));
+    assert_eq!(activated.lock().last(), Some(&vec!["bg-PA".to_string()]));
+
+    live.lock().clear();
+    h.dispatch(AppEvent::Term(recur_term::Event::Exit {
+        id: "bg-PA".into(),
+        workspace_id: WS.into(),
+        exit_code: 0,
+    }));
+    assert!(procs(&mut h).is_empty());
+}
+
 #[gpui::test]
 async fn typing_at_lists_artifacts_and_inserts_a_chip(cx: &mut TestAppContext) {
     let sent = calls();
@@ -2483,4 +2633,78 @@ async fn the_chat_panel_can_open_on_the_right_when_configured(cx: &mut TestAppCo
         side.origin.x > editor.origin.x,
         "the chat pane sits right of the editor"
     );
+}
+
+#[gpui::test]
+async fn an_open_workspace_takes_new_policies_when_the_bundles_change(cx: &mut TestAppContext) {
+    let name = Arc::new(Mutex::new("Strict".to_string()));
+    let now = name.clone();
+    let opts = Overrides::default().list_policies(move |_, ()| {
+        Ok(vec![recur_services::api::PolicyInfo {
+            id: "team.policies.strict".into(),
+            name: now.lock().clone(),
+            ..Default::default()
+        }])
+    });
+    let mut h = boot(cx, opts);
+    let names = |h: &mut H| {
+        h.read(|v, _| {
+            let l = v.catalog_policies.iter();
+            l.map(|p| p.name.clone()).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(names(&mut h), ["Strict"]);
+    *name.lock() = "Stricter".into();
+    h.state.update(h.cx, |s, cx| {
+        s.bundles_epoch += 1;
+        cx.notify();
+    });
+    h.settle();
+    assert_eq!(names(&mut h), ["Stricter"]);
+}
+
+#[gpui::test]
+async fn a_deleted_policy_leaves_an_open_workspace(cx: &mut TestAppContext) {
+    const GONE: &str = "user.policies.gone";
+    let deleted = Arc::new(Mutex::new(false));
+    let (a, b) = (deleted.clone(), deleted.clone());
+    let policy = |gone: &Mutex<bool>| match *gone.lock() {
+        true => String::new(),
+        false => GONE.to_string(),
+    };
+    let opts = Overrides::default()
+        .list_workspace_chats(move |_, _| {
+            Ok(vec![WorkspaceChatTab {
+                code: "PA".into(),
+                policy_id: policy(&a),
+                ..Default::default()
+            }])
+        })
+        .get_workspace(move |s, id| {
+            let mut w = s.workspaces.iter().find(|w| w.id == id).cloned().unwrap();
+            w.policy_id = policy(&b);
+            Ok(w)
+        });
+    let seed = |s: &mut Seed| {
+        let w = s.workspaces.iter_mut().find(|w| w.id == WS).unwrap();
+        w.policy_id = GONE.into();
+    };
+    let mut h = boot_with(cx, seed, opts, |_| {}, WS);
+    let picks = |h: &mut H| {
+        h.read(|v, cx| {
+            let ws = v.ws(cx).map(|w| w.policy_id.clone());
+            (v.dock_policy_id(cx), ws.unwrap_or_default())
+        })
+    };
+    assert_eq!(picks(&mut h), (GONE.to_string(), GONE.to_string()));
+    *deleted.lock() = true;
+    h.dispatch(AppEvent::WorkspaceUpdated(Arc::new(WorkspaceUpdated {
+        workspace_id: WS.into(),
+        chats_changed: true,
+        ..Default::default()
+    })));
+    h.settle();
+    let (dock, ws) = picks(&mut h);
+    assert_eq!(ws, "");
+    assert_ne!(dock, GONE);
 }

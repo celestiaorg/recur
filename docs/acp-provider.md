@@ -75,7 +75,7 @@ agent's login hint (`agy`, `opencode auth login`) until a probe session opens.
 | Effort flag | the `thought_level` config option |
 | Read-only roles | the agent's `plan` mode when it has one; edit, delete and move requests are rejected |
 | Permissions | `session/request_permission` to Recur's permission callback; bypass auto-allows; Recur's own MCP tools never prompt |
-| Tool names | MCP calls normalized to `mcp__<server>__<tool>` (agy sends `mcp_<server>_<tool>`, OpenCode `<server>_<tool>`) |
+| Tool names | MCP calls normalized to `mcp__<server>__<tool>` (agy sends `mcp_<server>_<tool>`, or `call_mcp_tool` with the server and tool as arguments since 1.6; OpenCode `<server>_<tool>`) |
 | Cancel | `session/cancel`, then the process group is killed |
 | Steer | unsupported |
 | Usage | the `session/prompt` `usage` and `usage_update` (context size); dollar cost is not shown |
@@ -108,6 +108,42 @@ only an ACP kind and a title, so grep (titled with its pattern) and glob
 (titled with its directory) share `kind: search`, and web search is an
 `other` call titled "… Web Search: …". `turn::display` maps all of them to
 the common cards.
+
+## Sandboxes
+
+Both agents run in the box with their own tools, as anywhere (`docs/places.md`,
+Native agents), signed in with stand-ins; their model requests go through the
+Manager's model proxy (`providers/acp/src/sandbox.rs`, `Provider::login`).
+
+- **OpenCode**: the box's `~/.local/share/opencode/auth.json` has the Codex
+  stand-in as its `openai` OAuth entry (OpenCode's ChatGPT plugin uses Codex's
+  OAuth client, so the proxy signs `POST chatgpt.com/backend-api/codex/responses`
+  with the Manager's Codex login, `AcpConfig::chatgpt`), and a stand-in
+  `opencode` key when the Manager's OpenCode `auth.json` has an OpenCode Zen
+  key, which then signs `opencode.ai` `/zen/v1/*`, `/zen/go/v1/*` and
+  `/inference/*`. Its public catalog (`GET models.opencode.ai/api.json`) is
+  forwarded with no credential; the OAuth refresh and npm are refused. A
+  ChatGPT model newer than OpenCode's bundled catalog is known once the box
+  has fetched the live one.
+- **Antigravity**: `agy` is in the box image (its Linux build, pinned and
+  checked by its sha512). The box has no D-Bus session, so it reads its login
+  from `antigravity-oauth-token` (in Recur's gemini dir and in `~/.gemini`): a
+  stand-in bearer and refresh token with an expiry in 2100, and the real
+  login's `auth_method` and `unified` (agy 1.6 takes a login without `unified`
+  for an older one, and Google answers its model calls signed with a unified
+  login's token with 403 `PERMISSION_DENIED`). The proxy forwards
+  `loadCodeAssist`, `streamGenerateContent`, `fetchAvailableModels`,
+  `fetchUserInfo`, `fetchAdminControls` and `listExperiments` of
+  `daily-cloudcode-pa.googleapis.com` with the Manager's token, read from its keychain item `gemini` (account
+  `antigravity`, or `antigravity-unified` for an agy 1.6 sign-in while
+  `~/.gemini/antigravity-unified-session` is there)
+  or token file at each request and refreshed by `agy models`
+  when it has under five minutes left; it answers `GET
+  www.googleapis.com/oauth2/v2/userinfo` itself with a stand-in, so the
+  person's email and picture stay out of the box. Quota, analytics,
+  logging, config and the token refresh are refused. Without the flags of
+  `listExperiments`, agy 1.6.0 connects to Recur's MCP server but offers the
+  model none of its tools, so a review there could not file a finding.
 
 ## Limitations
 

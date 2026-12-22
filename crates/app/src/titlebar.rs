@@ -15,7 +15,9 @@ use recur_ui::widgets::ToastKind;
 use recur_ui::widgets::decode_text::decode_frame;
 use recur_ui::{IconName, Theme, icon};
 use recur_view_core::modes::ws_main_blocked;
+use recur_view_core::moves::capital;
 use recur_view_core::run::{run_label, workspace_dev_cmd, workspace_run};
+use recur_view_core::state::PlaceMark;
 use recur_view_core::{AppState, CrumbStyle, ViewName, toast};
 
 use crate::chrome::{no_drag, titlebar_mouse_down, window_controls};
@@ -343,9 +345,9 @@ impl Shell {
                         .name
                         .sync(name, ws.id.clone().into(), reduced, cx);
                     let decoding = self.titlebar.name.decoding;
+                    let project = recur_domain::bare_id(&ws.project_id).to_string();
                     let plain = format!(
-                        "/ {} / {shown}{}",
-                        ws.project_id,
+                        "/ {project} / {shown}{}",
                         if ws.branch.is_empty() {
                             String::new()
                         } else {
@@ -354,9 +356,7 @@ impl Shell {
                     );
                     let mut spans = vec![
                         span("/ "),
-                        span(ws.project_id.clone())
-                            .color(t.muted)
-                            .weight(weight::MEDIUM),
+                        span(project).color(t.muted).weight(weight::MEDIUM),
                         span(" / "),
                     ];
                     // `.decoding { opacity: .85 }` on the name.
@@ -384,6 +384,99 @@ impl Shell {
                                 .child(text("→").size(11.).color(t.faint).nowrap()),
                         ));
                         left = left.child(self.base_select());
+                    }
+                    let st = self.state.read(cx);
+                    let local = || {
+                        st.can_move(&ws.id).then(|| PlaceMark {
+                            name: capital(&st.move_place("", "")),
+                            title: "On this machine.".into(),
+                            offline: false,
+                            moving: false,
+                            sandbox: None,
+                        })
+                    };
+                    let (place, here) = match st.place_mark(&ws.id) {
+                        Some(p) => (Some(p), false),
+                        None => (local(), true),
+                    };
+                    if let Some(place) = place {
+                        let name = place.name.clone();
+                        // Open like the branch picker beside it: lit, ringed, its icon amber.
+                        let shown = place.sandbox.is_some()
+                            && st.overlays.sandbox.as_deref() == Some(&*ws.id);
+                        let ink = if shown { t.text } else { t.muted };
+                        let glyph = if here {
+                            IconName::Monitor
+                        } else {
+                            place.icon()
+                        };
+                        let mark = div()
+                            .id("crumb-place")
+                            .debug_selector(move || format!("crumb-place:{name}"))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(5.))
+                            .px(px(6.))
+                            .py(px(1.))
+                            .child(match glyph {
+                                IconName::Loader => recur_ui::isolated::spinner(12., t.muted, cx),
+                                _ => {
+                                    let ico = if shown { t.amber } else { t.muted };
+                                    icon(glyph).size(px(12.)).color(ico).into_any_element()
+                                }
+                            })
+                            .child(text(place.name.clone()).size(10.5).color(ink).nowrap());
+                        let can = self.state.read(cx);
+                        let recover = can.can_recover(&ws.id);
+                        let movable = place.sandbox.is_none() && (recover || can.can_move(&ws.id));
+                        let tip = match (movable, recover) {
+                            (false, _) => place.title.clone(),
+                            (true, false) => format!("{} · Move to… ⇧⌘M", place.title),
+                            (true, true) => format!("{} · Continue elsewhere… ⇧⌘M", place.title),
+                        };
+                        let mark = titled("crumb-place-tip", tip, mark);
+                        let mut open = div().id("crumb-place-box").rounded(px(5.)).child(mark);
+                        if place.sandbox.is_some() {
+                            let (state, id) = (state.clone(), ws.id.clone());
+                            let hover = t.pane_2;
+                            open = open
+                                .relative()
+                                .when(shown, |d| {
+                                    d.bg(hover).child(recur_ui::shadow::box_shadow(
+                                        &[recur_ui::shadow::css_box_shadow(
+                                            0., 0., 0., 3., t.amber_d,
+                                        )],
+                                        5.,
+                                        0.,
+                                    ))
+                                })
+                                .role(gpui_kit::Role::Button)
+                                .aria_label(format!("Sandbox {}", place.name))
+                                .tab_index(0)
+                                .cursor_pointer()
+                                .hover(move |d| d.bg(hover))
+                                .on_click(move |_, _, cx| {
+                                    state.update(cx, |s, cx| s.toggle_sandbox_panel(&id, cx))
+                                });
+                            if shown {
+                                let panel = crate::sandbox_panel::panel(&self.state, &ws.id, cx);
+                                open = open.children(panel);
+                            }
+                        } else if movable {
+                            let (state, id) = (state.clone(), ws.id.clone());
+                            let hover = t.pane_2;
+                            open = open
+                                .role(gpui_kit::Role::Button)
+                                .aria_label(format!("On {}. Move it", place.name))
+                                .tab_index(0)
+                                .cursor_pointer()
+                                .hover(move |d| d.bg(hover))
+                                .on_click(move |_, _, cx| {
+                                    state.update(cx, |s, cx| s.open_move(&id, cx))
+                                });
+                        }
+                        left = left.child(no_drag(open));
                     }
                 } else {
                     let mut spans = vec![span("/ ")];
@@ -469,19 +562,21 @@ impl Shell {
             .flatten();
         if let Some(ws) = detail_ws.as_ref().filter(|w| !ws_main_blocked(Some(w))) {
             let open = s.overlays.open_in;
-            let _ = ws;
+            let can_open = s.can_open_in(&ws.id);
             right = right
-                .child(titled(
-                    "tb-open-in-tip",
-                    "Open in… (⌘O)",
-                    no_drag(style::titlebar_icon_button("tb-open-in", open, cx))
-                        .debug_selector(|| "tb-open-in".into())
-                        .on_click({
-                            let state = state.clone();
-                            move |_, _, cx| state.update(cx, |s, cx| s.toggle_open_in(cx))
-                        })
-                        .child(icon(IconName::QueuePopOut).size(px(14.))),
-                ))
+                .children(can_open.then(|| {
+                    titled(
+                        "tb-open-in-tip",
+                        "Open in… (⌘O)",
+                        no_drag(style::titlebar_icon_button("tb-open-in", open, cx))
+                            .debug_selector(|| "tb-open-in".into())
+                            .on_click({
+                                let state = state.clone();
+                                move |_, _, cx| state.update(cx, |s, cx| s.toggle_open_in(cx))
+                            })
+                            .child(icon(IconName::QueuePopOut).size(px(14.))),
+                    )
+                }))
                 .child(titled(
                     "tb-copy-path-tip",
                     "Copy path",

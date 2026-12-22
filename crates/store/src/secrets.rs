@@ -7,6 +7,7 @@
 //! Recur binary (no prompt after every rebuild or update) and values reach
 //! it on stdin, never argv.
 
+use std::collections::BTreeMap;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 #[cfg(not(test))]
@@ -16,6 +17,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use parking_lot::Mutex;
 use recur_domain::Secrets;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 #[cfg(not(test))]
 const SERVICE: &str = "Recur";
@@ -24,14 +27,14 @@ const CHUNK: usize = 3000;
 /// Ends every chunk that has a successor at `<account>#<n>`.
 const MORE: char = '~';
 
-pub(crate) struct SecretVault {
+pub(crate) struct SecretVault<T = Secrets> {
     /// The OS store account (the data dir); `None` keeps secrets in `file`.
     account: Option<String>,
     file: PathBuf,
     /// The last value written, so unrelated settings saves skip the store.
     /// `None` after a failed load: saving then would overwrite secrets this
     /// session never saw.
-    saved: Mutex<Option<Secrets>>,
+    saved: Mutex<Option<T>>,
 }
 
 impl SecretVault {
@@ -43,16 +46,48 @@ impl SecretVault {
             saved: Mutex::new(Some(Secrets::default())),
         }
     }
+}
 
+/// This client's device tokens by machine id, an item of their own: the settings' secrets are
+/// rewritten whole by whoever saves settings.
+pub struct TokenVault(SecretVault<BTreeMap<String, String>>, Mutex<()>);
+
+impl TokenVault {
+    pub fn new(data_dir: &Path, use_os_store: bool) -> Self {
+        let vault = SecretVault {
+            account: use_os_store.then(|| format!("{}/machines", data_dir.display())),
+            file: data_dir.join("machine-secrets.json"),
+            saved: Mutex::new(None),
+        };
+        Self(vault, Mutex::default())
+    }
+
+    pub fn load(&self) -> io::Result<BTreeMap<String, String>> {
+        self.0.load()
+    }
+
+    /// `None` removes it.
+    pub fn set(&self, machine: &str, token: Option<&str>) -> io::Result<()> {
+        let _one = self.1.lock();
+        let mut tokens = self.0.load()?;
+        match token {
+            Some(t) => tokens.insert(machine.to_owned(), t.to_owned()),
+            None => tokens.remove(machine),
+        };
+        self.0.save(&tokens)
+    }
+}
+
+impl<T: Serialize + DeserializeOwned + Clone + Default + PartialEq> SecretVault<T> {
     /// The fallback file when present (a later OS write removes it, so it is
     /// never stale), else the OS store.
-    pub fn load(&self) -> io::Result<Secrets> {
+    pub fn load(&self) -> io::Result<T> {
         let r = self.read();
         *self.saved.lock() = r.as_ref().ok().cloned();
         r
     }
 
-    fn read(&self) -> io::Result<Secrets> {
+    fn read(&self) -> io::Result<T> {
         let json = match std::fs::read_to_string(&self.file) {
             Ok(s) => Some(s),
             Err(e) if e.kind() == io::ErrorKind::NotFound => match &self.account {
@@ -63,11 +98,11 @@ impl SecretVault {
         };
         match json {
             Some(j) => serde_json::from_str(&j).map_err(io::Error::other),
-            None => Ok(Secrets::default()),
+            None => Ok(T::default()),
         }
     }
 
-    pub fn save(&self, s: &Secrets) -> io::Result<()> {
+    pub fn save(&self, s: &T) -> io::Result<()> {
         let mut saved = self.saved.lock();
         match &*saved {
             None => return Err(io::Error::other("secrets failed to load")),
@@ -308,6 +343,20 @@ mod tests {
             linear_api_key: "lin".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn machine_tokens_are_their_own_item() {
+        let dir = tempfile::tempdir().unwrap();
+        for os in [true, false] {
+            let v = TokenVault::new(dir.path(), os);
+            v.set("a", Some("t1")).unwrap();
+            v.set("b", Some("t2")).unwrap();
+            v.set("a", None).unwrap();
+            let left = TokenVault::new(dir.path(), os).load().unwrap();
+            assert_eq!(left, BTreeMap::from([("b".to_owned(), "t2".to_owned())]));
+        }
+        assert!(!dir.path().join("secrets.json").exists());
     }
 
     #[test]

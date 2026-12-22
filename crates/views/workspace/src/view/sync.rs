@@ -63,7 +63,13 @@ pub(crate) struct Marks {
     obs_props: Option<ObservatoryProps>,
     reset_hook: Option<bool>,
     pr_dock_for: Option<String>,
+    waking: Option<i64>,
+    wake_slow: bool,
+    wake_timer: Option<gpui_kit::Task<()>>,
 }
+
+/// How long a sandbox wakes before the center pane says so: most wake faster.
+const WAKE_SHOWN_AFTER: i64 = 2000;
 
 /// `.obs-left, .obs-side { font-size: 12px }`: the dock's inherited font size.
 const OBS_PANEL_FONT: f32 = 12.;
@@ -74,8 +80,8 @@ impl WorkspaceView {
     /// The once-on-mount effects that do not depend on later changes.
     pub(crate) fn mount_effects(&mut self, cx: &mut Context<Self>) {
         self.load_escalation(cx);
-        self.load_loops(cx);
         self.load_findings(cx);
+        self.load_bg_procs(cx);
         self.install_session_card(cx);
     }
 
@@ -212,7 +218,7 @@ impl WorkspaceView {
 
     /// "Waiting for N subagents…" while this tab's children have not reported.
     fn waiting_subagents(&self, cx: &App) -> String {
-        if self.composer_busy(cx) {
+        if self.composer_busy(cx) || self.state.read(cx).runs_nothing(&self.ws_id) {
             return String::new();
         }
         let code = self.active_code();
@@ -243,6 +249,16 @@ impl WorkspaceView {
         }
     }
 
+    /// The run_background processes this chat started that are still running (id, title).
+    fn running_procs(&self) -> Vec<(String, String)> {
+        let code = self.active_code();
+        self.bg_procs
+            .iter()
+            .filter(|(by, ..)| *by == code)
+            .map(|(_, id, title)| (id.clone(), title.clone()))
+            .collect()
+    }
+
     fn can_steer(&self, cx: &App) -> bool {
         recur_view_core::models::chat_steer_follow_up(
             self.chat_key_busy(&self.active_key(), cx),
@@ -253,6 +269,10 @@ impl WorkspaceView {
     }
 
     fn placeholder(&self, cx: &App) -> String {
+        let closed = self.state.read(cx).sandbox(&self.ws_id);
+        if let Some(why) = closed.and_then(recur_services::api::Sandbox::closed) {
+            return why.into();
+        }
         let steer = self.can_steer(cx);
         if self.composer_busy(cx) {
             return if steer && self.steer_by_default(cx) {
@@ -293,10 +313,18 @@ impl WorkspaceView {
             .get(&key)
             .and_then(|m| pending_wakeup(m, now_ms()))
             .unwrap_or_default();
-        let status = if setup.is_empty() {
-            self.waiting_subagents(cx)
-        } else {
-            setup.to_string()
+        let mut started = self.turn_started_at_by_key.get(&key).copied().unwrap_or(0);
+        let waking = self.state.read(cx).waking_since(&self.ws_id);
+        let status = match waking {
+            Some(since) if busy => {
+                started = match started {
+                    0 => since,
+                    s => s.min(since),
+                };
+                "Waking the sandbox".into()
+            }
+            _ if setup.is_empty() => self.waiting_subagents(cx),
+            _ => setup.to_string(),
         };
         let ws = self.ws(cx);
         ChatProps {
@@ -304,13 +332,15 @@ impl WorkspaceView {
             sending: busy,
             steer_follow_up: can_steer && self.steer_by_default(cx),
             can_steer,
-            turn_started_at: self.turn_started_at_by_key.get(&key).copied().unwrap_or(0),
+            turn_started_at: started,
             status_text: status,
             wakeup_due_at,
             wakeup_reason,
+            background_procs: self.running_procs(),
             can_stop: self.loop_walk_live(cx),
             can_flush_queue: !busy
                 && !self.setup_hold(cx)
+                && !self.state.read(cx).held_for_move(&self.ws_id)
                 && !self.create_failed(cx)
                 && self.pending_by_key.get(&key).is_some_and(|q| !q.is_empty()),
             compact: true,
@@ -348,10 +378,46 @@ impl WorkspaceView {
             agent_tabs: true,
             can_fix_findings: true,
             can_add_editor_mention: true,
-            main_blocked: recur_view_core::modes::ws_main_blocked(ws),
+            main_blocked: recur_view_core::modes::ws_main_blocked(ws)
+                || self.state.read(cx).moving(&self.ws_id).is_some()
+                || self.wake_shown(cx),
             shell_active: self.shell_active,
             ..Default::default()
         }
+    }
+
+    /// The sandbox has been waking long enough for the center pane to say so.
+    pub(crate) fn wake_shown(&self, cx: &App) -> bool {
+        self.sync_marks.wake_slow && self.state.read(cx).waking_since(&self.ws_id).is_some()
+    }
+
+    /// Shows the waking sandbox once it is slow, and has a turn's clock start when it is up.
+    fn sync_waking(&mut self, cx: &mut Context<Self>) {
+        let since = self.state.read(cx).waking_since(&self.ws_id);
+        if since == self.sync_marks.waking {
+            return;
+        }
+        if since.is_none() {
+            let now = now_ms();
+            for (key, _) in self.sending_by_key.iter().filter(|(_, busy)| **busy) {
+                self.turn_started_at_by_key.insert(key.clone(), now);
+            }
+            self.props_dirty = true;
+        }
+        let left = since.map(|w| w + WAKE_SHOWN_AFTER - now_ms());
+        self.sync_marks.waking = since;
+        self.sync_marks.wake_slow = left.is_some_and(|l| l <= 0);
+        self.sync_marks.wake_timer = left.filter(|l| *l > 0).map(|l| {
+            cx.spawn(async move |v, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(l as u64))
+                    .await;
+                let _ = v.update(cx, |v, cx| {
+                    v.sync_marks.wake_slow = true;
+                    v.touch(cx);
+                });
+            })
+        });
     }
 
     /// Runs the effects, then pushes props to the children.
@@ -377,7 +443,7 @@ impl WorkspaceView {
         let key = self.active_key();
         let (scan_pending, settings_on) = {
             let s = self.state.read(cx);
-            (s.scan_pending, s.settings.is_some())
+            (s.scan_pending, s.settings_on(&id).is_some())
         };
 
         // Mount, and again once a workspace scan settles: the strip and the closed list.
@@ -495,8 +561,8 @@ impl WorkspaceView {
         self.take_prompt_request(window, cx);
         self.take_review_commit(window, cx);
 
-        // Queued sends flush once setup releases them.
-        let setup_hold = self.setup_hold(cx);
+        // Queued sends flush once setup or a move releases them.
+        let setup_hold = self.setup_hold(cx) || self.state.read(cx).held_for_move(&id);
         let prefix = format!("{id}\t");
         let flush_mark = (
             setup_hold,
@@ -532,6 +598,7 @@ impl WorkspaceView {
                 self.chat.update(cx, |c, cx| c.focus_composer(window, cx));
             }
         }
+        self.sync_waking(cx);
         self.save_strip_scroll(cx);
         self.push_children(window, cx);
     }
@@ -684,14 +751,12 @@ impl WorkspaceView {
             .find(|w| w.workspace_id == self.ws_id)
             .map_or(0, |w| w.last_activity_at);
         self.viewed_for = self.ws_id.clone();
-        if activity > 0 {
-            let (svc, id) = (self.services.clone(), self.ws_id.clone());
-            cx.background_executor()
-                .spawn(async move {
-                    let _ = svc.briefing.mark_workspace_viewed(&id, activity).await;
-                })
-                .detach();
-        }
+        let (svc, id) = (self.services.clone(), self.ws_id.clone());
+        cx.background_executor()
+            .spawn(async move {
+                let _ = svc.briefing.mark_workspace_viewed(&id, activity).await;
+            })
+            .detach();
     }
 
     /// Swap the composer draft when the active chat tab changes.
@@ -727,15 +792,18 @@ impl WorkspaceView {
         }
         let before = std::mem::replace(&mut self.had_plan_for, marker);
         if before == format!("{}\t0", ws.id) && ws.plan.is_some() {
-            let id = ws.id.clone();
-            self.state.update(cx, |s, cx| {
-                s.observatory_jump = Some(recur_view_core::state::ObsJump {
-                    workspace_id: id,
-                    panel: "plan".into(),
-                    ..Default::default()
+            // An agent's plan leaves a hidden center hidden.
+            if !self.observatory.read(cx).center_kept_hidden(cx) {
+                let id = ws.id.clone();
+                self.state.update(cx, |s, cx| {
+                    s.observatory_jump = Some(recur_view_core::state::ObsJump {
+                        workspace_id: id,
+                        panel: "plan".into(),
+                        ..Default::default()
+                    });
+                    cx.notify();
                 });
-                cx.notify();
-            });
+            }
             recur_view_core::toast(
                 recur_ui::widgets::ToastKind::Success,
                 "Plan filed: review and approve it in the Plan view",
@@ -849,7 +917,7 @@ impl WorkspaceView {
             self.simplify_fetched.insert(key);
         }
         if (!seed.mode.is_empty() || !seed.model.is_empty()) && code != "MA" {
-            let settings = self.state.read(cx).settings.clone();
+            let settings = self.settings(cx).cloned();
             if !self.catalog_ready() || settings.is_none() {
                 return;
             }

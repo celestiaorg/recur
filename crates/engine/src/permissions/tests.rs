@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
+use recur_agent_tools::PermissionAsk;
 use recur_domain::{PermissionDecision, PermissionRequest};
 use tokio_util::sync::CancellationToken;
 
@@ -28,7 +29,7 @@ fn ask(
 ) -> tokio::task::JoinHandle<Outcome> {
     let b = Arc::clone(b);
     let cancel = cancel.clone();
-    tokio::spawn(async move { b.request(&cancel, r).await })
+    tokio::spawn(async move { b.request(&cancel, r, None).await })
 }
 
 async fn wait_for_pending(b: &PermissionBroker) -> PermissionRequest {
@@ -88,9 +89,12 @@ async fn answer_is_idempotent() {
 #[tokio::test]
 async fn times_out_as_denial() {
     let b = PermissionBroker::new();
-    b.set_timeout(Duration::from_millis(10));
     let d = b
-        .request(&CancellationToken::new(), req("Bash"))
+        .request(
+            &CancellationToken::new(),
+            req("Bash"),
+            Some(Duration::from_millis(10)),
+        )
         .await
         .expect("timeout is a verdict");
     assert!(!d.allow);
@@ -99,12 +103,114 @@ async fn times_out_as_denial() {
     assert!(b.pending().is_empty());
 }
 
-#[test]
-fn default_timeout_reads_like_go() {
-    assert_eq!(
-        recur_project::runconfig::go_duration(PERMISSION_TIMEOUT),
-        "10m0s"
-    );
+fn asked(tool: &str, input: &str) -> PermissionAsk {
+    PermissionAsk {
+        tool: tool.into(),
+        input: input.into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn waits_past_ten_minutes_and_the_setting_restores_a_timeout() {
+    let te = TestEngine::new(None);
+    let start = |eng: &Arc<Engine>| {
+        let eng = Arc::clone(eng);
+        tokio::spawn(async move {
+            eng.request_permission(
+                &CancellationToken::new(),
+                "W",
+                "PA",
+                asked("Bash", r#"{"command":"ls"}"#),
+            )
+            .await
+        })
+    };
+    let waiting = start(&te.engine);
+    let r = wait_for_pending(te.engine.permission_broker()).await;
+    tokio::time::sleep(Duration::from_secs(48 * 3600)).await;
+    assert!(!waiting.is_finished(), "denied while the human was away");
+    let allow = PermissionDecision {
+        allow: true,
+        ..Default::default()
+    };
+    assert!(te.engine.answer_permission(&r.id, allow.clone()));
+    assert!(waiting.await.unwrap().unwrap().allow);
+    assert!(!te.engine.answer_permission(&r.id, allow), "a late answer");
+    assert_eq!(te.events.by_name("permission.resolved").len(), 1);
+
+    let mut set = te.store.settings();
+    set.permission_timeout_minutes = 30;
+    te.store.set_settings(set);
+    let began = tokio::time::Instant::now();
+    let v = start(&te.engine).await.unwrap().unwrap();
+    assert!(!v.allow);
+    assert_eq!(v.reason, "no answer within 30m0s: denied automatically");
+    assert_eq!(began.elapsed().as_secs(), 30 * 60);
+    te.close().await;
+}
+
+#[tokio::test]
+async fn a_dropped_call_leaves_the_queue() {
+    let b = Arc::new(PermissionBroker::new());
+    let resolved: Arc<Mutex<Vec<String>>> = Arc::default();
+    let r2 = Arc::clone(&resolved);
+    b.set_resolved(move |id, _| r2.lock().push(id.to_owned()));
+    let out = ask(&b, &CancellationToken::new(), req("Bash"));
+    let r = wait_for_pending(&b).await;
+    out.abort();
+    let _ = out.await;
+    assert!(b.pending().is_empty(), "a prompt nobody can answer");
+    assert_eq!(*resolved.lock(), vec![r.id]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn turn_deadlines_stand_still_while_the_human_decides() {
+    let te = TestEngine::new(None);
+    te.store
+        .add_workspace(recur_domain::Workspace {
+            id: "W".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let turn = te
+        .engine
+        .register_chat_turn("W", "PA", CancellationToken::new())
+        .unwrap();
+    turn.arm(Duration::from_secs(120));
+    let scope = {
+        let eng = Arc::clone(&te.engine);
+        tokio::spawn(async move {
+            eng.permission_broker()
+                .sleep_unless_waiting("W", Duration::from_secs(60))
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_secs(50)).await;
+    let eng = Arc::clone(&te.engine);
+    let waiting = tokio::spawn(async move {
+        eng.request_permission(
+            &CancellationToken::new(),
+            "W",
+            "PA",
+            asked("Bash", r#"{"command":"ls"}"#),
+        )
+        .await
+    });
+    let r = wait_for_pending(te.engine.permission_broker()).await;
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert!(!turn.is_timed_out() && !scope.is_finished());
+    te.engine
+        .answer_permission(&r.id, PermissionDecision::default());
+    waiting.await.unwrap().unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!scope.is_finished(), "the wait was counted");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(scope.is_finished());
+    assert!(!turn.is_timed_out());
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert!(turn.is_timed_out(), "the deadline starts over");
+    te.close().await;
 }
 
 #[tokio::test]
@@ -150,7 +256,7 @@ async fn remembers_for_the_turn() {
     out.await.unwrap().unwrap();
 
     let d = b
-        .request(&CancellationToken::new(), req("Bash"))
+        .request(&CancellationToken::new(), req("Bash"), None)
         .await
         .unwrap();
     assert!(d.allow, "remembered tool auto-allows");

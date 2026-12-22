@@ -67,13 +67,6 @@ fn reviewer_is_read_only() {
     for want in GIT_READ_TOOLS {
         assert!(has(&tools, want), "Reviewer missing scoped git Bash {want}");
     }
-    let deny = recur_provider_claude::args::disallowed_edit_tools(Some(&tools));
-    for want in recur_provider_claude::args::EDIT_BUILTINS {
-        assert!(
-            deny.contains(&want),
-            "Reviewer allowlist should disallow {want}, got {deny:?}"
-        );
-    }
     assert!(tools.iter().any(|t| t.starts_with("Bash(")));
 }
 
@@ -202,10 +195,12 @@ fn role_allowlist_ask_plus_extras() {
 fn role_allowlist_drops_disabled() {
     let got = role_allowlist(&Role {
         mode: ROLE_MODE_AGENT.into(),
-        disabled_tools: vec!["WebSearch".into()],
+        disabled_tools: vec!["WebSearch".into(), "install_bundle".into()],
         ..Role::default()
     });
     assert!(!has(&got, "WebSearch"));
+    assert!(!has(&got, mcp::INSTALL_BUNDLE));
+    assert!(has(&got, mcp::RELOAD_BUNDLES));
 }
 
 #[test]

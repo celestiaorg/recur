@@ -52,6 +52,8 @@ pub enum Action {
     OpenPath,
     OpenIn,
     CopyPath,
+    /// The selected workspace, to another machine.
+    MoveTo,
     ChangeLanguage,
     RunCommand,
     Shortcuts,
@@ -104,6 +106,9 @@ impl Cmd {
 pub struct Inputs<'a> {
     pub view: ViewName,
     pub selected_workspace_id: &'a str,
+    pub can_open_in: bool,
+    /// What moving the selected workspace is called now, when that can be done.
+    pub move_label: Option<&'static str>,
     pub workspaces: &'a [Workspace],
     pub prs: &'a [Pr],
     pub projects: &'a [Project],
@@ -168,13 +173,15 @@ pub fn all_commands(i: &Inputs) -> Vec<Cmd> {
         ),
     ];
     if on_detail {
-        out.push(Cmd::icon(
-            a,
-            IconName::QueuePopOut,
-            "Open in…",
-            "⌘O",
-            Action::OpenIn,
-        ));
+        if i.can_open_in {
+            out.push(Cmd::icon(
+                a,
+                IconName::QueuePopOut,
+                "Open in…",
+                "⌘O",
+                Action::OpenIn,
+            ));
+        }
         out.push(Cmd::icon(
             a,
             IconName::Copy,
@@ -182,6 +189,15 @@ pub fn all_commands(i: &Inputs) -> Vec<Cmd> {
             "",
             Action::CopyPath,
         ));
+        if let Some(label) = i.move_label {
+            out.push(Cmd::icon(
+                a,
+                IconName::ArrowRightLeft,
+                label,
+                "⇧⌘M",
+                Action::MoveTo,
+            ));
+        }
     }
     if i.editor_file_open {
         out.push(Cmd::icon(
@@ -446,6 +462,12 @@ impl CommandPalette {
         all_commands(&Inputs {
             view: s.view,
             selected_workspace_id: id,
+            can_open_in: s.can_open_in(id),
+            move_label: match (s.can_recover(id), s.can_move(id)) {
+                (true, _) => Some("Continue on another machine…"),
+                (_, true) => Some("Move workspace to…"),
+                _ => None,
+            },
             workspaces: &s.workspaces,
             prs: &s.prs,
             projects: &s.projects,
@@ -578,6 +600,10 @@ fn run_action(state: &Entity<AppState>, action: Action, cx: &mut App) {
         Action::NewBlankWorkspace => s.dispatch_menu_action("new-blank-workspace", cx),
         Action::OpenPath => s.dispatch_menu_action("open-path", cx),
         Action::CopyPath => s.dispatch_menu_action("copy-path", cx),
+        Action::MoveTo => {
+            let id = s.selected_workspace_id.clone();
+            s.open_move(&id, cx);
+        }
         Action::OpenIn => s.close_overlay(|o| o.open_in = true, cx),
         Action::ChangeLanguage => s.open_syntax_mode_picker(cx),
         Action::RunCommand => s.close_overlay(
@@ -801,6 +827,8 @@ mod tests {
         Inputs {
             view: ViewName::Briefing,
             selected_workspace_id: "",
+            can_open_in: true,
+            move_label: None,
             workspaces: ws,
             prs,
             projects,

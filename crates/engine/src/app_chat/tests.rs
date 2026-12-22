@@ -7,6 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::APP_CHAT_TOOLS;
 use crate::bus::EngineEvent;
+use crate::clients::ClientId;
 use crate::loops::test_support::CaptureScript;
 use crate::testing::{BusRecorder, TestEngine};
 use crate::turn::test_support::maestro_fixture;
@@ -57,6 +58,18 @@ async fn send_app_message_uses_the_ask_coordinator_shape() {
         .expect("app session");
     assert!(sess.workspace_id.is_empty());
     assert!(!te.events.has("workspace.presented"));
+    te.close().await;
+}
+
+#[tokio::test]
+async fn ask_recur_sends_the_full_transcript_quote() {
+    let c = scripted("app-quote", "OK.");
+    let te = TestEngine::new(Some(c.provider()));
+    let wire = crate::view::composer::Segment::Quote("first\n  @workspace:example".into()).wire();
+    te.engine.send_app_message("", &wire, "sonnet", None).await;
+    let spec = c.with_role(AgentRole::Maestro).remove(0);
+    assert_eq!(spec.prompt, "> first\n>   @workspace:example");
+    assert_eq!(spec.display_text, wire);
     te.close().await;
 }
 
@@ -152,7 +165,7 @@ async fn app_chat_unseen_and_focus() {
     let c = te.store.attention_counts();
     assert_eq!(c.app_unseen, 1);
     assert!(c.dock >= 1, "dock must include app unseen: {c:?}");
-    te.engine.set_app_chat_focus(true, "");
+    te.engine.set_app_chat_focus(ClientId::IN_PROCESS, true, "");
     assert_eq!(te.store.attention_counts().app_unseen, 0);
     te.close().await;
 }
@@ -203,6 +216,52 @@ async fn cancel_app_message_interrupts_a_live_turn() {
 }
 
 #[tokio::test]
+async fn a_tab_says_while_its_turn_is_live() {
+    let te = TestEngine::new(None);
+    let eng = &te.engine;
+    let running = |eng: &crate::Engine| eng.list_app_chats()[0].running;
+    assert!(!running(eng));
+    let turn = eng
+        .register_chat_turn("", APP_AGENT_CODE, CancellationToken::new())
+        .expect("live turn");
+    assert!(running(eng));
+    eng.unregister_chat_turn("", APP_AGENT_CODE, &turn);
+    assert!(!running(eng));
+    te.close().await;
+}
+
+#[tokio::test]
+async fn a_notice_never_displaces_a_live_turn() {
+    let te = TestEngine::new(None);
+    let eng = &te.engine;
+    let cancel = CancellationToken::new();
+    let turn = eng
+        .register_chat_turn("", APP_AGENT_CODE, cancel.clone())
+        .expect("live turn");
+    let display = format!(
+        "{}ws finished (w1)",
+        recur_agent::attach::DISPLAY_HIDDEN_SENTINEL
+    );
+    let reply = eng
+        .run_app_turn(
+            APP_AGENT_CODE,
+            "Workspace w1 has finished.",
+            &display,
+            "",
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert!(
+        !cancel.is_cancelled(),
+        "the live turn was cancelled: {reply}"
+    );
+    assert!(eng.app_chat_items(APP_AGENT_CODE).is_empty(), "{reply}");
+    eng.unregister_chat_turn("", APP_AGENT_CODE, &turn);
+    te.close().await;
+}
+
+#[tokio::test]
 async fn app_chat_selection_persists() {
     let te = TestEngine::new(None);
     let f = [("effort".to_owned(), "low".to_owned())]
@@ -237,5 +296,54 @@ async fn send_app_message_omits_user_mcp() {
     let tools = spec.allowed_tools.clone().unwrap_or_default();
     assert!(!tools.iter().any(|t| t == "mcp__acme__*"));
     assert_eq!(tools, APP_CHAT_TOOLS);
+    te.close().await;
+}
+
+#[tokio::test]
+async fn a_follow_up_resumes_the_tabs_provider_session() {
+    let c = scripted("app-sess-1", "Created it.");
+    let te = TestEngine::new(Some(c.provider()));
+    te.engine
+        .send_app_message("", "make a workspace", "sonnet", None)
+        .await;
+    te.engine
+        .send_app_message("", "did that fail?", "sonnet", None)
+        .await;
+    let specs = c.with_role(AgentRole::Maestro);
+    assert_eq!(specs[0].resume_session, "");
+    assert_eq!(specs[1].resume_session, "app-sess-1");
+    te.engine
+        .send_app_message("AP2", "other tab", "sonnet", None)
+        .await;
+    let specs = c.with_role(AgentRole::Maestro);
+    assert_eq!(specs[2].resume_session, "", "a new tab starts fresh");
+    te.close().await;
+}
+
+#[tokio::test]
+async fn a_provider_switch_replays_the_transcript_like_workspace_chats() {
+    let c = scripted("app-sess-1", "Created it.");
+    let te = TestEngine::new(Some(c.provider()));
+    te.engine
+        .send_app_message("", "make a workspace", "sonnet", None)
+        .await;
+    let sess = te.engine.app_session_by_code("").unwrap();
+    te.store.update_session_provider(&sess.id, "codex").unwrap();
+    te.engine
+        .send_app_message("", "did that fail?", "sonnet", None)
+        .await;
+    let last = c.with_role(AgentRole::Maestro).pop().unwrap();
+    assert_eq!(last.resume_session, "");
+    assert!(last.prompt.contains("<transcript>") && last.prompt.contains("make a workspace"));
+    assert!(last.prompt.ends_with("did that fail?"));
+    let cfg = crate::session_config::AgentConfig::parse(
+        &te.engine.app_session_by_code("").unwrap().config_json,
+    );
+    assert!(!cfg.fork_inject, "the replay lands once");
+    te.engine
+        .send_app_message("", "and now?", "sonnet", None)
+        .await;
+    let last = c.with_role(AgentRole::Maestro).pop().unwrap();
+    assert_eq!(last.resume_session, "app-sess-1");
     te.close().await;
 }

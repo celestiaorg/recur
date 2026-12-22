@@ -864,6 +864,7 @@ impl ProjectView {
                     .blurb("Bash script, once per worktree create. Gets $RECUR_PORT, $RECUR_WORKSPACE_ID, $RECUR_WORKTREE, $RECUR_ROOT, $RECUR_PROJECT_ID, $RECUR_BRANCH, and project env.")
                     .child(rows(IN_GROUP, vec![Row::stack().child(setup)], window, cx)),
             )
+            .children(self.start_ready_group(window, cx))
             .child(
                 settings_group("grp-teardown", "Teardown script")
                     .blurb("Bash script when the worktree is removed (best-effort). Same env as setup.")
@@ -923,6 +924,7 @@ impl ProjectView {
         let f = self.form.clone();
         let gh = f.pr_on_github;
         let del = f.delete_branch_on_remove;
+        let pre_review = f.update_base_before_review;
         type Get = fn(&recur_domain::Project) -> String;
         type Set = fn(&mut recur_domain::Project, &str);
         /// Title, the global default's label, description, options, getter and setter.
@@ -1035,6 +1037,22 @@ impl ProjectView {
                 tog("pr-del-tog", "toggle delete branch on remove", del, false, cx)
                     .on_click(cx.guarded_listener(move |v, _, window, cx| {
                         v.form.delete_branch_on_remove = !del;
+                        v.changed(window, cx);
+                    }))
+                    .into_any_element(),
+                false,
+            ),
+            (
+                copy(
+                    "pr-pre-review",
+                    "Update with base before review",
+                    Some(vec![span("When you start Review & fix (or another workflow that opens on a review), first fetch and bring a clean worktree up to date with its base, by the Update with base method. Never pushes or stashes. Uncommitted changes, conflicts, a busy worktree or a rebase of a pushed branch skip it with a note in the chat. Off by default.")]),
+                    cx,
+                )
+                .into_any_element(),
+                tog("pr-pre-review-tog", "toggle update with base before review", pre_review, false, cx)
+                    .on_click(cx.guarded_listener(move |v, _, window, cx| {
+                        v.form.update_base_before_review = !pre_review;
                         v.changed(window, cx);
                     }))
                     .into_any_element(),

@@ -9,18 +9,20 @@ mod go_golden;
 pub mod input;
 mod proc;
 mod runner;
+mod sandbox;
 pub mod status;
 pub mod stream;
 #[cfg(feature = "testing")]
 pub mod testing;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use recur_agent::display::canonical_claude_tool;
 use recur_agent::{
-    Availability, Flags, HistoryMode, McpTransports, ModelChoice, PermissionRoute, Provider,
-    ProviderCaps, ProviderError, ProviderStatus, SteerSupport, ToolDisplay, ToolTransport,
-    TurnContext, TurnRequest, TurnResult,
+    Availability, Flags, HistoryMode, McpTransports, ModelChoice, ModelLogin, PermissionRoute,
+    Provider, ProviderCaps, ProviderError, ProviderStatus, SteerSupport, ToolDisplay,
+    ToolTransport, TurnContext, TurnRequest, TurnResult,
 };
 use recur_domain::{PROVIDER_CLAUDE_CODE, Settings, provider_label};
 
@@ -54,6 +56,8 @@ pub struct ClaudeProvider {
     /// The catalog from the last probe that reported models, so
     /// account-only models do not flicker out when a probe fails.
     probed: parking_lot::Mutex<Option<Vec<ModelChoice>>>,
+    /// One refresh of the login at a time, for a sandbox's requests.
+    refreshing: Arc<tokio::sync::Mutex<()>>,
 }
 
 const CAPS: ProviderCaps = ProviderCaps {
@@ -70,6 +74,7 @@ const CAPS: ProviderCaps = ProviderCaps {
         http: true,
         stdio: true,
     },
+    mcp_call_hold: None,
 };
 
 impl ClaudeProvider {
@@ -77,6 +82,7 @@ impl ClaudeProvider {
         Self {
             cfg,
             probed: parking_lot::Mutex::default(),
+            refreshing: Arc::default(),
         }
     }
 
@@ -175,6 +181,32 @@ impl Provider for ClaudeProvider {
         true
     }
 
+    /// `<projects>/<project>/<id>.jsonl` and its `<id>/` folder (subagents, tool results).
+    fn session_files(&self, handle: &str) -> Option<(PathBuf, Vec<PathBuf>)> {
+        let root = &self.cfg.projects_dir;
+        if root.as_os_str().is_empty() || handle.contains(['/', '\\', '.']) {
+            return None;
+        }
+        let mut files = Vec::new();
+        let projects = std::fs::read_dir(root).into_iter().flatten().flatten();
+        for p in projects.filter(|_| !handle.is_empty()) {
+            let file = p.path().join(format!("{handle}.jsonl"));
+            if file.is_file() {
+                files.push(file);
+                files.extend(recur_agent::login::files_below(&p.path().join(handle)));
+            }
+        }
+        Some((root.clone(), files))
+    }
+
+    /// This machine's Claude Code login, which signs a sandbox's model requests.
+    fn login(&self) -> Option<Arc<dyn ModelLogin>> {
+        Some(Arc::new(sandbox::ClaudeLogin {
+            bin: self.bin().to_owned(),
+            refreshing: Arc::clone(&self.refreshing),
+        }))
+    }
+
     /// Claude and Codex both persist UUIDs; only Cursor's `agent-` ids are
     /// foreign. A Claude↔Codex switch is caught upstream by the dock-switch
     /// rule (old provider ≠ new provider drops the handle). A handle whose
@@ -207,9 +239,81 @@ fn transcript_kept(projects_dir: &std::path::Path, id: &str) -> bool {
     dirs.flatten().any(|d| d.path().join(&file).is_file())
 }
 
+/// Moves session `id` (`<id>.jsonl` and its `<id>/` side dir) into the project
+/// of `cwd`, where `--resume` looks for it: a chat begun in another directory
+/// (the empty agent directory turns once ran in, a worktree that moved)
+/// resumes where it runs now.
+pub(crate) fn move_transcript(projects_dir: &std::path::Path, cwd: &std::path::Path, id: &str) {
+    if projects_dir.as_os_str().is_empty() || id.is_empty() || id.contains(['/', '\\', '.']) {
+        return;
+    }
+    let Ok(real) = std::fs::canonicalize(cwd) else {
+        return;
+    };
+    // simplify: Claude hashes project names over 200 characters; agent dirs
+    // stay far shorter, so those are not handled.
+    let key: String = real
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let here = projects_dir.join(key);
+    let file = format!("{id}.jsonl");
+    if here.join(&file).is_file() {
+        return;
+    }
+    let Ok(dirs) = std::fs::read_dir(projects_dir) else {
+        return;
+    };
+    let Some(from) = dirs
+        .flatten()
+        .map(|d| d.path())
+        .find(|d| d.join(&file).is_file())
+    else {
+        return;
+    };
+    // Best effort: a session that stays put fails `--resume` with Claude's own error.
+    let _ = std::fs::create_dir_all(&here);
+    for name in [file, id.to_owned()] {
+        let _ = std::fs::rename(from.join(&name), here.join(&name));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_moves_to_the_directory_it_resumes_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let projects = tmp.path().join("projects");
+        let old = projects.join("-Users-me-repo");
+        std::fs::create_dir_all(old.join("s1/subagents")).unwrap();
+        std::fs::write(old.join("s1.jsonl"), "history").unwrap();
+        let cwd = tmp.path().join("agent-cwd/w1");
+        std::fs::create_dir_all(&cwd).unwrap();
+        move_transcript(&projects, &cwd, "s1");
+        let real = std::fs::canonicalize(&cwd).unwrap();
+        let key: String = real
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let here = projects.join(key);
+        assert_eq!(
+            std::fs::read_to_string(here.join("s1.jsonl")).unwrap(),
+            "history"
+        );
+        assert!(here.join("s1/subagents").is_dir());
+        assert!(!old.join("s1.jsonl").exists());
+        move_transcript(&projects, &cwd, "s1");
+        assert!(here.join("s1.jsonl").is_file(), "already there stays");
+        let p = ClaudeProvider::new(ClaudeConfig {
+            projects_dir: projects.clone(),
+            ..Default::default()
+        });
+        assert!(p.resume_handle_fits("s1"));
+    }
 
     fn script(dir: &std::path::Path, body: &str) -> String {
         use std::os::unix::fs::PermissionsExt;
@@ -304,5 +408,10 @@ mod tests {
         let d = p.display_tool("Agent", r#"{"x":1}"#);
         assert_eq!((d.name.as_str(), d.input.as_str()), ("Task", r#"{"x":1}"#));
         assert_eq!(p.display_tool("Bash", "{}").name, "Bash");
+        assert_eq!(p.display_tool("mcp__recur__Edit", "{}").name, "Edit");
+        assert_eq!(
+            p.display_tool("mcp__recur__done", "{}").name,
+            "mcp__recur__done"
+        );
     }
 }

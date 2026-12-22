@@ -69,8 +69,12 @@ pub fn default_loop_id(set: Option<&Settings>) -> String {
     trimmed_or(set.map(|s| s.default_loop.as_str()), DEFAULT_LOOP_ID)
 }
 
-pub fn default_policy_id(set: Option<&Settings>) -> String {
-    trimmed_or(set.map(|s| s.default_policy.as_str()), DEFAULT_POLICY_ID)
+/// The policy `loop_id` starts with.
+pub fn default_policy_id(set: Option<&Settings>, loop_id: &str) -> String {
+    trimmed_or(
+        set.map(|s| s.default_policy_for(loop_id)),
+        DEFAULT_POLICY_ID,
+    )
 }
 
 pub fn workspace_loop_id(ws: Option<&Workspace>, set: Option<&Settings>) -> String {
@@ -78,7 +82,8 @@ pub fn workspace_loop_id(ws: Option<&Workspace>, set: Option<&Settings>) -> Stri
 }
 
 pub fn workspace_policy_id(ws: Option<&Workspace>, set: Option<&Settings>) -> String {
-    trimmed_or(ws.map(|w| w.policy_id.as_str()), &default_policy_id(set))
+    let fallback = default_policy_id(set, &workspace_loop_id(ws, set));
+    trimmed_or(ws.map(|w| w.policy_id.as_str()), &fallback)
 }
 
 fn option(id: &str, name: &str, hint: &str) -> SelectOption {

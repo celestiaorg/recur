@@ -21,7 +21,7 @@ use recur_agent_tools::{
     PermissionVerdict, PlanSubmission, ReadTerminalRequest, ScheduleRequest, TerminalInfo,
     TodoUpdate,
 };
-use recur_domain::{AgentSkill, Artifact, BriefingSnapshot, WorkspaceContext};
+use recur_domain::{AgentRole, AgentSkill, Artifact, BriefingSnapshot, WorkspaceContext};
 use recur_domain::{
     CHAT_MODE_LOOP, CHAT_MODE_REVIEW, FINDING_ACTOR_CODER, FINDING_ACTOR_REVIEWER, FindingStatus,
     TestResult, finding_loc, normalize_chat_mode,
@@ -124,8 +124,12 @@ impl Engine {
         summary: &str,
         notes: &str,
     ) -> Result<(), HostError> {
-        if agent_code == role_spec(&recur_domain::AgentRole::Coder).code {
-            let open = self.store.open_findings(workspace_id).unwrap_or_default();
+        if agent_code == role_spec(&AgentRole::Coder).code {
+            let code = self
+                .running_loop_for_done(workspace_id, agent_code)
+                .map(|lp| lp.chat_code())
+                .unwrap_or_default();
+            let open = self.chat_open_findings(workspace_id, &code);
             if !open.is_empty() {
                 let mut b = format!(
                     "cannot finish: {} open finding(s) remain. Address each, call mcp__recur__update_finding \
@@ -229,13 +233,20 @@ impl Host for EngineHost {
     fn list_findings(
         &self,
         ws: &str,
-        _agent: &str,
+        agent: &str,
         status: &str,
     ) -> Result<Vec<recur_domain::Finding>, HostError> {
-        Ok(self
-            .engine()
-            .and_then(|e| e.store.findings_by_status(ws, status))
-            .unwrap_or_default())
+        let Some(e) = self.engine() else {
+            return Ok(Vec::new());
+        };
+        if status == FindingStatus::Open.as_str() && agent == role_spec(&AgentRole::Coder).code {
+            let code = e
+                .running_loop_for_done(ws, agent)
+                .map(|lp| lp.chat_code())
+                .unwrap_or_default();
+            return Ok(e.chat_open_findings(ws, &code));
+        }
+        Ok(e.store.findings_by_status(ws, status).unwrap_or_default())
     }
 
     fn update_finding(
@@ -614,6 +625,15 @@ impl Host for EngineHost {
         }
     }
 
+    fn tool_description_note(&self, ws: &str, tool: &str) -> String {
+        match self.engine() {
+            Some(e) if tool == recur_agent_tools::names::CREATE_WORKSPACE => {
+                e.create_workspace_model_note(ws)
+            }
+            _ => String::new(),
+        }
+    }
+
     async fn create_workspace(&self, ws: &str, agent: &str, req: CreateWorkspaceRequest) -> String {
         match self.engine() {
             Some(e) => e.create_workspace_from_chat(ws, agent, req).await,
@@ -677,7 +697,7 @@ impl Host for EngineHost {
 
     async fn list_workspace_briefs(&self) -> BriefingSnapshot {
         match self.engine() {
-            Some(e) => e.briefing_snapshot(),
+            Some(e) => e.coordinator_snapshot(),
             None => NoopHost.list_workspace_briefs().await,
         }
     }
@@ -703,10 +723,24 @@ impl Host for EngineHost {
         }
     }
 
-    async fn message_workspace(&self, agent: &str, id: &str, message: &str) -> String {
+    async fn message_workspace(
+        &self,
+        agent: &str,
+        id: &str,
+        message: &str,
+        mode: &str,
+        attachments: &[String],
+    ) -> String {
         match self.engine() {
-            Some(e) => e.message_workspace_from_app(agent, id, message).await,
-            None => NoopHost.message_workspace(agent, id, message).await,
+            Some(e) => {
+                e.message_workspace_from_app(agent, id, message, mode, attachments)
+                    .await
+            }
+            None => {
+                NoopHost
+                    .message_workspace(agent, id, message, mode, attachments)
+                    .await
+            }
         }
     }
 

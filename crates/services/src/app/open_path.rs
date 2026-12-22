@@ -87,7 +87,7 @@ impl AppServices {
         res.project_id.clone_from(&ws.project_id);
         res.workspace_id.clone_from(&ws.id);
         if let Some(p) = self.store().project(&ws.project_id) {
-            res.project = Some(Box::new(self.with_is_git(p).await));
+            res.project = Some(Box::new(self.computed(p).await));
         }
         res.workspace = Some(Box::new(ws));
         if is_file {
@@ -111,7 +111,7 @@ impl AppServices {
         created: bool,
     ) -> Result<OpenPathResult> {
         let ws = self.engine.open_main_workspace(&p.id).await.map_err(err)?;
-        let p = self.with_is_git(p).await;
+        let p = self.computed(p).await;
         res.created = created;
         res.project_id.clone_from(&p.id);
         res.workspace_id.clone_from(&ws.id);
@@ -135,7 +135,7 @@ impl AppServices {
         let (p, created) = self.ensure_files_project().await?;
         let ws = self.engine.open_main_workspace(&p.id).await.map_err(err)?;
         self.loose.allow(abs);
-        let p = self.with_is_git(p).await;
+        let p = self.computed(p).await;
         res.created = created;
         res.loose = true;
         res.project_id.clone_from(&p.id);

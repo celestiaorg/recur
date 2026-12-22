@@ -62,6 +62,14 @@ pub fn provider_icon(provider: &str) -> Icon {
         "ollama" => "ollama",
         "antigravity" => "antigravity",
         "opencode" => "opencode",
+        "docker" => "docker",
+        "vercel" => "vercel",
+        "sprites" | "fly" => "sprites",
+        "e2b" => "e2b",
+        "instabox" => "instabox",
+        "incus" => "incus",
+        "apple" => "apple",
+        "firecrab" | "firecracker" => "firecrab",
         _ => "generic",
     };
     Icon::new(Source::Asset(format!("{PROVIDER_ICONS}/{slug}.svg")))

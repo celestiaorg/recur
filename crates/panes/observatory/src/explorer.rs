@@ -26,6 +26,9 @@ pub use recur_view_core::prefs::explorer_exclude;
 #[cfg(test)]
 use recur_view_core::{LocalStorage, prefs::EXPLORER_PREFS_KEY};
 
+/// When a failed listing of the root is tried again, in ms: about a minute and a half in all.
+const TREE_DELAYS: [u64; 8] = [1000, 2000, 4000, 8000, 15000, 20000, 20000, 20000];
+
 /// `patchChildren`: merge one folder's fresh listing into the tree.
 pub fn patch_children(nodes: &[TreeEntry], path: &str, kids: &[TreeEntry]) -> Vec<TreeEntry> {
     nodes
@@ -373,35 +376,47 @@ impl Observatory {
         let writable = self.tree_writable();
         let svc = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let tree = svc.code.list_tree(&pid, &wid, "").await;
-            let st = if is_git {
-                call(cx, svc.code.git_status(&pid, &wid), "Git status failed").await
-            } else {
-                Some(BTreeMap::new())
+            let status = async {
+                if is_git {
+                    call(cx, svc.code.git_status(&pid, &wid), "Git status failed").await
+                } else {
+                    Some(BTreeMap::new())
+                }
             };
-            let ws = if writable && is_git {
-                svc.code.working_status(&pid, &wid).await.ok()
-            } else {
-                None
+            let working = async {
+                if !(writable && is_git) {
+                    return (None, None, None);
+                }
+                futures::join!(
+                    async { svc.code.working_status(&pid, &wid).await.ok() },
+                    async { svc.code.staged_files(&pid, &wid).await.ok() },
+                    async { svc.code.unstaged_files(&pid, &wid).await.ok() },
+                )
             };
-            let staged = if writable && is_git {
-                svc.code.staged_files(&pid, &wid).await.ok()
-            } else {
-                None
-            };
-            let unstaged = if writable && is_git {
-                svc.code.unstaged_files(&pid, &wid).await.ok()
-            } else {
-                None
-            };
+            // Together: on another machine each is a round trip.
+            let (tree, st, (ws, staged, unstaged)) =
+                futures::join!(svc.code.list_tree(&pid, &wid, ""), status, working);
             let _ = this.update(cx, |o, cx| {
                 if token != o.root_token {
                     return;
                 }
                 match &tree {
                     Err(e) if is_worktree_missing(&e.message) => o.worktree_missing = true,
-                    Err(e) => toast(ToastKind::Error, format!("Tree failed: {}", e.message), cx),
-                    Ok(_) => o.worktree_missing = false,
+                    // Another machine may not answer yet (a sandbox that is starting or waking):
+                    // the root is listed again, and only a lasting failure is said.
+                    Err(e) => {
+                        o.tree_failures += 1;
+                        match TREE_DELAYS.get(o.tree_failures as usize - 1) {
+                            Some(&ms) => o.retry_tree_in(Duration::from_millis(ms), cx),
+                            None => {
+                                toast(ToastKind::Error, format!("Tree failed: {}", e.message), cx)
+                            }
+                        }
+                    }
+                    Ok(_) => {
+                        o.worktree_missing = false;
+                        o.tree_failures = 0;
+                    }
                 }
                 if let Ok(t) = tree {
                     if soft {
@@ -443,6 +458,18 @@ impl Observatory {
                 cx.notify();
             });
         })
+    }
+
+    fn retry_tree_in(&mut self, after: Duration, cx: &mut Context<Self>) {
+        let token = self.root_token;
+        self.tree_retry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(after).await;
+            let _ = this.update(cx, |o, cx| {
+                if token == o.root_token && !o.loaded_dirs.contains("") {
+                    o.refresh_tree(false, cx).detach();
+                }
+            });
+        }));
     }
 
     /// `ensureDirLoaded`: list a folder (`force` re-lists quietly, keeping children shown).
@@ -705,6 +732,17 @@ impl Observatory {
         .detach();
     }
 
+    /// The Changed scope's menu: changed since base, or uncommitted. Picking one shows Changed.
+    pub(crate) fn set_changed_scope(
+        &mut self,
+        uncommitted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.scope_uncommitted = uncommitted;
+        self.set_browse(false, window, cx);
+    }
+
     /// `setBrowse`: Changed vs All files, remembered per root.
     pub(crate) fn set_browse(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.browse_all = all;
@@ -714,8 +752,9 @@ impl Observatory {
             self.props.project_id.clone(),
             self.props.workspace_id.clone(),
         );
+        let uncommitted = self.scope_uncommitted;
         self.state.update(cx, |s, _| {
-            crate::session_host::save_explorer_scope(s.storage_mut(), &pid, &wid, all)
+            crate::session_host::save_explorer_scope(s.storage_mut(), &pid, &wid, all, uncommitted)
         });
         self.select_code_panel(recur_view_core::prefs::CodePanelKey::Files, window, cx);
         if all {
@@ -834,14 +873,15 @@ impl Observatory {
         );
         let svc = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let st = call(
-                cx,
-                svc.code.working_status(&pid, &wid),
-                "Working status failed",
-            )
-            .await;
-            let staged = svc.code.staged_files(&pid, &wid).await.ok();
-            let unstaged = svc.code.unstaged_files(&pid, &wid).await.ok();
+            let (st, staged, unstaged) = futures::join!(
+                call(
+                    cx,
+                    svc.code.working_status(&pid, &wid),
+                    "Working status failed",
+                ),
+                async { svc.code.staged_files(&pid, &wid).await.ok() },
+                async { svc.code.unstaged_files(&pid, &wid).await.ok() },
+            );
             let _ = this.update(cx, |o, cx| {
                 if token != o.working_status_gen {
                     return;
@@ -1107,6 +1147,10 @@ impl Observatory {
         if pid.is_empty() && wid.is_empty() {
             return Task::ready(());
         }
+        // Its first listing failed (a sandbox that was still starting): only a full one retries.
+        if !self.loaded_dirs.contains("") {
+            return self.refresh_tree(true, cx);
+        }
         if self.refresh_loaded_dirs_in_flight {
             self.refresh_loaded_dirs_pending = true;
             return Task::ready(());
@@ -1204,7 +1248,7 @@ impl Observatory {
         let filter = self.filter_changed();
         if filter {
             let tree =
-                recur_code::view::changed_tree::build_tree_from_paths(&self.review_paths(cx));
+                recur_code::view::changed_tree::build_tree_from_paths(&self.explorer_paths(cx));
             is_path_visible_in_explorer_tree(
                 &tree,
                 path,
@@ -1260,13 +1304,19 @@ impl Observatory {
         }
     }
 
-    /// The git letter for a row: live status, else the listing's, else the worst child's.
+    /// The git letter for a row: live status (vs HEAD in the Uncommitted scope), else the
+    /// listing's, else the worst child's.
     pub(crate) fn entry_status(
         &self,
         e: &TreeEntry,
         dir_index: &BTreeMap<String, String>,
     ) -> String {
-        if let Some(s) = self.git_status.get(&e.path).filter(|s| !s.is_empty()) {
+        let live = if self.scope_uncommitted && self.filter_changed() {
+            &self.working_status
+        } else {
+            &self.git_status
+        };
+        if let Some(s) = live.get(&e.path).filter(|s| !s.is_empty()) {
             return s.clone();
         }
         if !e.status.is_empty() {
@@ -1337,7 +1387,7 @@ impl Observatory {
         if let Some((tree, _)) = self.files_filter_tree(cx) {
             (*tree).clone()
         } else if self.filter_changed() {
-            recur_code::view::changed_tree::build_tree_from_paths(&self.review_paths(cx))
+            recur_code::view::changed_tree::build_tree_from_paths(&self.explorer_paths(cx))
         } else {
             self.tree.clone()
         }
@@ -1685,7 +1735,8 @@ impl Observatory {
             self.draft.clear();
             self.saved_content.clear();
             if let Some(next) = self.open_files.first().cloned() {
-                self.open_path(OpenRequest::new(next), window, cx).detach();
+                let req = OpenRequest::new(next).keep_center(self.center_kept_hidden(cx));
+                self.open_path(req, window, cx).detach();
             } else {
                 self.detach_lsp(cx);
             }
@@ -2011,9 +2062,19 @@ impl Observatory {
         cx.notify();
     }
 
+    /// The files are on this machine's disk.
+    pub(crate) fn local_files(&self) -> bool {
+        let p = &self.props;
+        let id = match p.workspace_id.is_empty() {
+            true => &p.project_id,
+            false => &p.workspace_id,
+        };
+        self.services.machines.place(id).is_none()
+    }
+
     pub(crate) fn reveal_path(&mut self, path: &str, cx: &mut Context<Self>) {
         self.ctx_menu = None;
-        if path.is_empty() {
+        if path.is_empty() || !self.local_files() {
             return;
         }
         let (pid, wid) = (

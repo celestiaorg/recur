@@ -199,20 +199,23 @@ impl AgentChat {
                     .on_click(cx.guarded_listener(|this, _, _, cx| this.stop(cx))),
             ));
         }
-        let can_send = self.can_send();
+        let can_send = self.can_send(cx);
+        let offline = self.state.read(cx).offline_reason(&self.reach(cx));
         let p = &self.props;
-        let tip = if p.sending && p.can_steer {
+        let tip: SharedString = if let Some(why) = offline {
+            why.into()
+        } else if p.sending && p.can_steer {
             if p.steer_follow_up {
-                "Steer (⏎) · Queue (⌘⏎)"
+                "Steer (⏎) · Queue (⌘⏎)".into()
             } else {
-                "Queue (⏎) · Steer (⌘⏎)"
+                "Queue (⏎) · Steer (⌘⏎)".into()
             }
         } else if p.sending {
-            "Queue follow-up (⏎)"
+            "Queue follow-up (⏎)".into()
         } else if p.can_flush_queue {
-            "Send queued (⏎)"
+            "Send queued (⏎)".into()
         } else {
-            "Send"
+            "Send".into()
         };
         let h = ease("chat-send-hover", window, cx);
         let send = div()

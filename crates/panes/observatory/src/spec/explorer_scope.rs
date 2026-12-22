@@ -362,6 +362,64 @@ async fn the_tree_keeps_tracking_the_disk_after_a_folder_is_deleted(cx: &mut Tes
     );
 }
 
+/// A sandbox that is still starting fails the first listing; the next change on its disk lists
+/// the tree, which otherwise stayed empty while the changes view filled.
+#[gpui::test]
+async fn a_tree_whose_first_listing_failed_lists_on_the_next_change(cx: &mut TestAppContext) {
+    let up = Arc::new(Mutex::new(false));
+    let (u1, u2) = (up.clone(), up.clone());
+    let files = strings(&["src/main.rs"]);
+    let (f1, f2) = (files.clone(), files.clone());
+    let opts = Overrides::default()
+        .list_changed_files(|_, _| Ok(Vec::new()))
+        .list_tree(move |_, (_, _, path)| match *u1.lock() {
+            true => Ok(children_of(&f1, &path)),
+            false => Err(Error::new("not reachable yet")),
+        })
+        .list_trees(move |_, (_, _, dirs)| match *u2.lock() {
+            true => Ok(dirs
+                .iter()
+                .map(|d| (d.clone(), children_of(&f2, d)))
+                .collect()),
+            false => Err(Error::new("not reachable yet")),
+        });
+    let mut h = mount(cx, opts, |_| {}, |_| {});
+    h.update(|o, _, _| o.browse_all = true);
+    h.wait(200);
+    assert!(!h.has("obs-node:dir:src"));
+
+    *up.lock() = true;
+    h.fs_changed();
+    h.wait(500);
+    assert!(h.has("obs-node:dir:src"), "the tree stayed empty");
+}
+
+/// A sandbox that is still starting or waking fails the first listings; the root is listed again
+/// by itself, with nothing changing on its disk, and no error is shown meanwhile.
+#[gpui::test]
+async fn a_tree_whose_first_listings_failed_is_listed_again(cx: &mut TestAppContext) {
+    let failed = Arc::new(Mutex::new(0));
+    let f1 = failed.clone();
+    let files = strings(&["src/main.rs"]);
+    let opts = Overrides::default()
+        .list_changed_files(|_, _| Ok(Vec::new()))
+        .list_tree(move |_, (_, _, path)| {
+            let mut n = f1.lock();
+            if *n < 2 {
+                *n += 1;
+                return Err(Error::new("not reachable yet"));
+            }
+            Ok(children_of(&files, &path))
+        });
+    let mut h = mount(cx, opts, |_| {}, |_| {});
+    h.update(|o, _, _| o.browse_all = true);
+    h.wait(200);
+    assert!(!h.has("obs-node:dir:src"));
+    h.wait(3500);
+    assert!(h.has("obs-node:dir:src"), "the tree stayed empty");
+    assert_eq!(*failed.lock(), 2);
+}
+
 fn diff(path: &str, add: i64, del: i64) -> FileDiff {
     FileDiff {
         path: path.into(),

@@ -151,7 +151,7 @@ pub struct WorkspaceView {
     pub(crate) catalog_loops: Vec<LoopInfo>,
     pub(crate) catalog_policies: Vec<PolicyInfo>,
     pub(crate) catalog_models: Vec<CatalogModel>,
-    pub(crate) catalog_rev: Option<u64>,
+    pub(crate) catalog_rev: Option<(u64, u64)>,
     pub(crate) pickers_by_key: BTreeMap<String, ChatPickerSnap>,
     pub(crate) pickers_loading: HashMap<String, Shared<Task<bool>>>,
     pub(crate) pickers_fetched: HashSet<String>,
@@ -190,6 +190,9 @@ pub struct WorkspaceView {
     pub(crate) loaded_for: String,
     pub(crate) chat_findings: Vec<Finding>,
     pub(crate) findings_gen: u64,
+    /// Live run_background processes: (chat code that started it, terminal id, title).
+    pub(crate) bg_procs: Vec<(String, String, String)>,
+    pub(crate) bg_procs_gen: u64,
 
     // ---- prompt actions ----
     pub(crate) prompt_running: bool,
@@ -265,7 +268,7 @@ impl WorkspaceView {
             .and_then(|snap| snap.left_open)
             .unwrap_or(true);
 
-        let catalog_models = state.read(cx).peek_model_catalog().to_vec();
+        let catalog_models = state.read(cx).peek_model_catalog_on(&ws_id).to_vec();
         let (catalog_loops, catalog_policies) = pickers::LoopCatalog::get(cx);
         let feed = cx.new(|_| SessionFeed::new(services.clone()));
         let chat = cx.new(|cx| AgentChat::new(vcx, ChatProps::default(), window, cx));
@@ -302,7 +305,7 @@ impl WorkspaceView {
             let w = s.workspace(&ws_id);
             (
                 w.map(|w| w.project_id.clone()).unwrap_or_default(),
-                recur_view_core::modes::ws_main_blocked(w),
+                recur_view_core::modes::ws_main_blocked(w) || s.moving(&ws_id).is_some(),
             )
         };
         let obs_props = ObservatoryProps {
@@ -405,6 +408,8 @@ impl WorkspaceView {
             loaded_for: String::new(),
             chat_findings: Vec::new(),
             findings_gen: 0,
+            bg_procs: Vec::new(),
+            bg_procs_gen: 0,
             prompt_running: false,
             prompt_abort: None,
             prompt_target_key: String::new(),
@@ -550,10 +555,6 @@ impl WorkspaceView {
         self.ws(cx).is_some_and(ws_has_run)
     }
 
-    pub(crate) fn is_main(&self, cx: &App) -> bool {
-        self.ws(cx).is_some_and(|w| w.is_main)
-    }
-
     pub(crate) fn is_pr_host(&self, cx: &App) -> bool {
         self.ws(cx).is_some_and(|w| !w.host_pr_id.trim().is_empty())
     }
@@ -620,8 +621,7 @@ impl WorkspaceView {
         if !t.is_empty() {
             return t;
         }
-        let s = self.state.read(cx);
-        recur_engine::view::loops::workspace_loop_id(self.ws(cx), s.settings.as_ref())
+        recur_engine::view::loops::workspace_loop_id(self.ws(cx), self.settings(cx))
     }
 
     pub(crate) fn dock_policy_id(&self, cx: &App) -> String {
@@ -632,8 +632,7 @@ impl WorkspaceView {
         if !t.is_empty() {
             return t;
         }
-        let s = self.state.read(cx);
-        recur_engine::view::loops::workspace_policy_id(self.ws(cx), s.settings.as_ref())
+        recur_engine::view::loops::workspace_policy_id(self.ws(cx), self.settings(cx))
     }
 
     pub(crate) fn chat_key_busy(&self, key: &str, cx: &App) -> bool {
@@ -718,7 +717,6 @@ impl WorkspaceView {
 
     pub(crate) fn show_loop_pickers(&self, cx: &App) -> bool {
         self.ws(cx).is_some()
-            && !self.is_main(cx)
             && (self.chat_mode(cx) == ChatMode::Loop || self.active_code() == "MA")
     }
 

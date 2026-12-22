@@ -44,6 +44,8 @@ pub(crate) struct State {
     pub resource: Resource,
     /// `project\0repo\0branch` → cached rule.
     pub github_branch_rules: BTreeMap<String, GithubBranchRule>,
+    /// workspace id → owner, for those that changed hands.
+    pub owners: BTreeMap<String, crate::saves::Owner>,
 }
 
 /// Recur's persisted state: an in-memory working set the engine and
@@ -321,9 +323,9 @@ pub(crate) fn inbox_targets_workspace(target: &str, workspace_id: &str) -> bool 
     false
 }
 
-/// The hard-delete cascade predicate: workspace deep-links plus `pr:` rows
-/// for PRs deleted with the workspace.
-fn inbox_targets_deleted_workspace(
+/// The delete and archive predicate: workspace deep-links plus `pr:` rows
+/// for the workspace's PRs.
+fn inbox_targets_removed_workspace(
     target: &str,
     workspace_id: &str,
     pr_ids: &BTreeSet<String>,
@@ -685,7 +687,7 @@ impl Store {
         let deleted_inbox: Vec<String> = s
             .inbox
             .iter()
-            .filter(|it| inbox_targets_deleted_workspace(&it.target, id, &pr_ids))
+            .filter(|it| inbox_targets_removed_workspace(&it.target, id, &pr_ids))
             .map(|it| it.id.clone())
             .collect();
 
@@ -775,6 +777,7 @@ impl Store {
         let i = s.workspaces.iter().position(|w| w.id == id)?;
         let was_merged = s.workspaces[i].state == WorkspaceState::Merged;
         f(&mut s.workspaces[i]);
+        crate::saves::stamp_at(&mut s, i);
         if let Some(db) = &self.db {
             let w = &s.workspaces[i];
             let _ = db.upsert_doc("workspaces", id, w, i);
@@ -796,9 +799,13 @@ impl Store {
 
     /// Registers a new workspace (appended; the engine drains the oldest
     /// queued first). An existing id is updated in place. DB first.
-    pub fn add_workspace(&self, w: Workspace) -> Result<Workspace> {
+    pub fn add_workspace(&self, mut w: Workspace) -> Result<Workspace> {
         let mut s = self.state.write();
+        crate::saves::stamp(&s.owners, &mut w);
         let idx = s.workspaces.iter().position(|x| x.id == w.id);
+        if idx.is_none() && w.created_at == 0 {
+            w.created_at = chrono::Utc::now().timestamp_millis();
+        }
         let sort = idx.unwrap_or(s.workspaces.len());
         if let Some(db) = &self.db {
             db.upsert_doc("workspaces", &w.id, &w, sort)?;
@@ -1791,10 +1798,20 @@ impl Store {
         self.remove_inbox_where(|it| it.target == target)
     }
 
-    /// Drops rows that deep-link into this workspace so Remove does not
-    /// leave badges for a hidden archived workspace. PR rows are kept.
+    /// Drops rows that deep-link into this workspace or its PRs so Remove
+    /// does not leave badges for a hidden archived workspace.
     pub fn clear_inbox_for_workspace(&self, workspace_id: &str) -> usize {
-        self.remove_inbox_where(|it| inbox_targets_workspace(&it.target, workspace_id))
+        let pr_ids = self
+            .state
+            .read()
+            .prs
+            .iter()
+            .filter(|p| p.workspace_id == workspace_id)
+            .map(|p| p.id.clone())
+            .collect();
+        self.remove_inbox_where(|it| {
+            inbox_targets_removed_workspace(&it.target, workspace_id, &pr_ids)
+        })
     }
 
     /// Drops one row by id, reporting whether it was there.

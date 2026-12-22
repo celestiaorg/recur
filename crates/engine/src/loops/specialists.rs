@@ -20,13 +20,16 @@ use crate::loops::handoff::handoff_section;
 use crate::loops::{TurnScope, Walk};
 use crate::plan::first_paragraph;
 use crate::roles::{
-    RoleSpec, coder_conflict_prompt, coder_dispatch_display, coder_disputed_findings_section,
-    coder_fix_prompt, coder_open_findings_nudge_prompt, coder_resume_prompt, coder_system_prompt,
+    RoleSpec, WORKING_COPY_CODER_NOTE, WORKING_COPY_REVIEWER_NOTE, coder_conflict_prompt,
+    coder_dispatch_display, coder_disputed_findings_section, coder_fix_prompt,
+    coder_open_findings_nudge_prompt, coder_resume_prompt, coder_system_prompt,
     maestro_plan_system_prompt, maestro_plan_tools, plan_section, reviewer_prompt_for, role_spec,
 };
 use crate::text::{html_escape, truncate};
 use crate::turn::AgentSpec;
 use crate::turn::oneshot::{loop_commit_message, status_paths};
+use crate::view::composer::expand_quotes;
+use crate::view::digest::is_report_finding_tool;
 
 /// Ends a turn's MCP registration when the turn scope ends.
 pub(crate) struct McpGuard {
@@ -82,6 +85,52 @@ pub(crate) fn turn_failure(
             let e = scope.provider_err(e.clone());
             Some(LoopError::turn(role, Some(&e), &e.partial))
         }
+    }
+}
+
+/// Watches a Reviewer's report_finding calls: zero findings reads as clean,
+/// so a finding that could not be recorded has to fail the turn.
+// simplify: only the last call counts, so a finding dropped before a recorded
+// one is missed; match calls by file and line if that shows up.
+pub(crate) struct FindingWrites {
+    provider: Option<Arc<dyn Provider>>,
+    /// Each call's id and error, in call order: Cursor reports a failed call
+    /// only at the next reply, after the result of an immediate retry.
+    calls: Vec<(String, Option<String>)>,
+}
+
+impl FindingWrites {
+    pub fn new(provider: Option<Arc<dyn Provider>>) -> Self {
+        Self {
+            provider,
+            calls: Vec::new(),
+        }
+    }
+
+    pub fn on_event(&mut self, ev: &AgentEvent) {
+        match ev {
+            AgentEvent::Step(s) => {
+                let d = crate::turn::transcript::display_tool(
+                    self.provider.as_deref(),
+                    &s.name,
+                    &s.input,
+                );
+                if is_report_finding_tool(&d.name) {
+                    self.calls.push((s.id.clone(), None));
+                }
+            }
+            AgentEvent::ToolResult(r) => {
+                if let Some((_, error)) = self.calls.iter_mut().rev().find(|(id, _)| *id == r.id) {
+                    *error = r.is_error.then(|| truncate(r.text.trim(), 300));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Why the last report_finding failed.
+    pub fn lost(&self) -> Option<&str> {
+        self.calls.last()?.1.as_deref()
     }
 }
 
@@ -289,10 +338,11 @@ impl Walk {
             .map(|w| w.definition_of_done)
             .unwrap_or_default();
 
-        let mut sys = maestro_plan_system_prompt(&self.goal);
         let planner_role = self.phase_role_id("planner");
         let goal = self.goal.clone();
-        let overlay = self.bundle_system_prompt(&planner_role, "", &goal, "");
+        let goal_text = expand_quotes(&goal);
+        let mut sys = maestro_plan_system_prompt(&goal_text);
+        let overlay = self.bundle_system_prompt(&planner_role, "", &goal_text, "");
         if !overlay.is_empty() {
             sys = overlay;
         }
@@ -488,7 +538,7 @@ impl Walk {
 
         // The first post-resume turn continues the killed session (D55).
         let (mut resume_session, resumed) = self.resumed_role(&rs.code, &model);
-        let goal = self.goal.clone();
+        let goal = expand_quotes(&self.goal).into_owned();
         let mut prompt = goal.clone();
         let mut coder_display = String::new();
         let mut sys = coder_system_prompt(&goal, &self.plan, self.plan_structured);
@@ -496,6 +546,9 @@ impl Walk {
         if !implementer.is_empty() {
             let extra = plan_section(&self.plan);
             sys = self.bundle_system_prompt(&implementer, &sys, &goal, &extra);
+        }
+        if self.on_main() {
+            sys.push_str(WORKING_COPY_CODER_NOTE);
         }
         if !self.pending_conflicts.is_empty() {
             // A child-branch merge left conflicts: this turn resolves them.
@@ -535,6 +588,13 @@ impl Walk {
         }
         if coder_display.is_empty() && prompt == goal {
             coder_display = goal_label;
+        }
+        let round_note = std::mem::take(&mut self.round_note);
+        if !round_note.is_empty() {
+            if coder_display.is_empty() {
+                coder_display = prompt.clone();
+            }
+            prompt = format!("{prompt}\n\n{round_note}");
         }
 
         // The agent's MCP token: findings and done are attributed to this
@@ -591,7 +651,7 @@ impl Walk {
                 return Err(te);
             }
             let res = out.unwrap_or_default();
-            let open = self.eng.store.open_findings(&self.id).unwrap_or_default();
+            let open = self.open_findings();
             if open.is_empty() {
                 break;
             }
@@ -633,13 +693,17 @@ impl Walk {
 
     /// Stages and commits through the walk's own manager as the user's git
     /// identity (D17). Clean trees are a no-op. An empty `msg` is built from
-    /// the Coder's done summary or the goal.
+    /// the Coder's done summary or the goal. The working copy is left
+    /// uncommitted for the user.
     pub(crate) async fn commit_worktree(
         &self,
         code: &str,
         name: &str,
         msg: &str,
     ) -> Result<(), LoopError> {
+        if self.on_main() {
+            return Ok(());
+        }
         let msg = if msg.is_empty() {
             loop_commit_message(
                 &self.h.take_done_summary(),
@@ -754,7 +818,7 @@ impl Walk {
         let _mcp = McpGuard::new(&self.eng, token);
         let (inbox, _inject) = self.h.bind_inject(&rs.code);
 
-        let goal = self.goal.clone();
+        let goal = expand_quotes(&self.goal).into_owned();
         let mut sys = reviewer_prompt_for(&self.eng.store, &self.id, &goal, &self.plan, iter);
         let reviewer_role = self.phase_role_id("reviewer");
         if !reviewer_role.is_empty() {
@@ -779,6 +843,9 @@ impl Walk {
             sys.push_str(&brief);
         }
         sys.push_str(&handoff_section(&self.review_handoff()));
+        if self.on_main() {
+            sys.push_str(WORKING_COPY_REVIEWER_NOTE);
+        }
         let mut review_user = format!("Review the current diff for iteration {iter} of: {goal}");
         let mut review_display =
             format!("Review the current diff for iteration {iter} of: {goal_label}");
@@ -792,6 +859,11 @@ impl Walk {
             if !display.is_empty() {
                 review_display = display;
             }
+        }
+
+        let round_note = std::mem::take(&mut self.round_note);
+        if !round_note.is_empty() {
+            review_user = format!("{review_user}\n\n{round_note}");
         }
 
         let req = TurnRequest {
@@ -818,13 +890,23 @@ impl Walk {
         let projector = FeedProjector::new(&self.eng, &self.id, &rs, &chat_code, &model);
         let mut spec = AgentSpec::new(req);
         spec.steer = Some(inbox);
-        spec.emit = Some(Arc::new(move |ev: &AgentEvent| projector.on_event(ev)));
+        let writes = Arc::new(Mutex::new(FindingWrites::new(
+            self.eng.providers().for_model(&model),
+        )));
+        let seen = Arc::clone(&writes);
+        spec.emit = Some(Arc::new(move |ev: &AgentEvent| {
+            seen.lock().on_event(ev);
+            projector.on_event(ev);
+        }));
         let out = self.eng.run_agent(&scope.token, spec).await;
         drop(permit);
         self.eng.publish_resource();
         self.eng.update_agent_status(&self.id, &rs.code, "idle");
         if let Some(te) = turn_failure(&rs.name, &scope, &out) {
             return Err(te);
+        }
+        if let Some(why) = writes.lock().lost() {
+            return Err(LoopError::lost_finding(&rs.name, why));
         }
         Ok(self
             .eng

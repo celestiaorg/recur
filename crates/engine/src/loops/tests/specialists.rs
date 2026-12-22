@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use recur_agent::TurnRequest;
+use recur_agent::{AgentEvent, TurnRequest};
 use recur_agent_tools::{Host, PlanSubmission};
 use recur_domain::{
     AgentRole, AutonomyLevel, CHAT_MODE_AGENT, CHAT_MODE_REVIEW, LINEAR_MCP_READ_ONLY_URL,
@@ -16,6 +16,7 @@ use recur_domain::{
 use crate::codes::{MAESTRO_AGENT_CODE, PAIR_AGENT_CODE};
 use crate::composer::skills::COMMENT_HYGIENE_NEEDLE;
 use crate::host::EngineHost;
+use crate::loops::specialists::FindingWrites;
 use crate::loops::test_support::*;
 use crate::testing::{TestEngine, TestOptions, add_project, init_repo, wait_for};
 use crate::turn::test_support::maestro_fixture;
@@ -111,9 +112,9 @@ async fn plan_approval_gate() {
     assert!(has_tool(&coder, "mcp__recur__update_todos"));
 
     // Aggressive: same setup, no gate.
-    let mut pol = t.store.policy();
-    pol.autonomy = AutonomyLevel::Aggressive;
-    t.store.set_policy(pol);
+    let mut set = t.store.settings();
+    set.default_policy = "recur.policies.aggressive".into();
+    t.store.set_settings(set);
     let ws2 = t
         .engine
         .create_workspace(&proj, "ungated", "")
@@ -240,6 +241,102 @@ async fn dead_mcp_fails_the_loop_instead_of_converging() {
     assert_eq!(l.group, recur_domain::Group::Needs);
     assert_eq!(*ran.lock(), 0, "no turn ran without an MCP endpoint");
     t.close().await;
+}
+
+/// A Reviewer whose report_finding calls end as `results` (is_error each).
+async fn walk_with_finding_results(results: &'static [bool]) -> recur_domain::Workspace {
+    let t = TestEngine::new(Some(AsyncProvider::wrap(move |req, cx| async move {
+        if req.role == AgentRole::Reviewer {
+            for (i, is_error) in results.iter().enumerate() {
+                let id = format!("f{i}");
+                emit_step(&cx, &id, "mcp__recur__report_finding", "", "{}");
+                cx.sink
+                    .emit(AgentEvent::ToolResult(recur_agent::ToolResultEvent {
+                        id,
+                        text: "server recur is not allowed in this context".into(),
+                        is_error: *is_error,
+                        ..Default::default()
+                    }));
+            }
+        }
+        Ok(success(&req.agent_id, ""))
+    })));
+    let repo = init_repo();
+    let proj = add_project(&t.store, &repo.path);
+    let id = t
+        .engine
+        .start_workspace(&proj, "Build the feature", "", AutonomyLevel::default())
+        .await
+        .unwrap();
+    wait_for(Duration::from_secs(10), "a terminal state", || {
+        t.store.workspace(&id).is_some_and(|l| {
+            matches!(
+                l.state,
+                WorkspaceState::Failed | WorkspaceState::PrOpen | WorkspaceState::Stopped
+            )
+        })
+    })
+    .await;
+    let ws = t.store.workspace(&id).unwrap();
+    t.close().await;
+    ws
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finding_that_was_not_recorded_fails_the_loop_instead_of_converging() {
+    let ws = walk_with_finding_results(&[false, true]).await;
+    assert_eq!(ws.state, WorkspaceState::Failed);
+    assert!(
+        ws.last_error.contains("server recur is not allowed"),
+        "{}",
+        ws.last_error
+    );
+    assert!(ws.retryable, "Retry must be offered");
+
+    let ws = walk_with_finding_results(&[true, false]).await;
+    assert_eq!(
+        ws.state,
+        WorkspaceState::PrOpen,
+        "a corrected retry recorded it: {}",
+        ws.last_error
+    );
+}
+
+#[test]
+fn a_cursor_finding_that_was_not_recorded_is_lost() {
+    let cursor = recur_provider_cursor::CursorProvider::new(Default::default());
+    let mut writes = FindingWrites::new(Some(Arc::new(cursor)));
+    let step = |id: &str, tool: &str| {
+        AgentEvent::Step(recur_agent::ToolStep {
+            id: id.into(),
+            name: "mcp".into(),
+            input: format!(r#"{{"providerIdentifier":"recur","toolName":"{tool}","args":{{}}}}"#),
+            ..Default::default()
+        })
+    };
+    let result = |id: &str, is_error| {
+        AgentEvent::ToolResult(recur_agent::ToolResultEvent {
+            id: id.into(),
+            name: "mcp".into(),
+            text: "No result reported.".into(),
+            is_error,
+            ..Default::default()
+        })
+    };
+
+    writes.on_event(&step("other", "list_findings"));
+    writes.on_event(&result("other", true));
+    assert_eq!(writes.lost(), None);
+
+    writes.on_event(&step("f1", "report_finding"));
+    writes.on_event(&result("f1", true));
+    assert_eq!(writes.lost(), Some("No result reported."));
+
+    writes.on_event(&step("f2", "report_finding"));
+    writes.on_event(&step("f3", "report_finding"));
+    writes.on_event(&result("f3", false));
+    writes.on_event(&result("f2", true));
+    assert_eq!(writes.lost(), None, "the retry recorded it");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -24,6 +24,67 @@ pub struct Request {
     /// A settings read (or write, with a value) instead of an open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SettingsRequest>,
+    /// A `recur host` request instead of an open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<HostRequest>,
+}
+
+/// What `recur host` asks the process that owns the data dir.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "camelCase")]
+pub enum HostRequest {
+    Status,
+    /// A one-time code for a `desktop` or a `phone`.
+    Pair {
+        kind: String,
+    },
+    Devices,
+    Revoke {
+        device: String,
+    },
+    /// Pairs with a Manager and offers this machine to it.
+    Join {
+        target: String,
+        code: String,
+    },
+    /// Leaves the Manager.
+    Leave,
+    /// What installing on a machine over ssh would change.
+    PlanHost {
+        ssh: String,
+    },
+    /// Does it, as it was agreed to, and adds the machine. Answers at once.
+    AddHost {
+        ssh: String,
+        changes: Vec<String>,
+        #[serde(default)]
+        force: bool,
+    },
+    /// How that goes.
+    HostJob {
+        ssh: String,
+    },
+    /// Stops it, or puts it away when it is over.
+    CancelHost {
+        ssh: String,
+    },
+    /// Ends `recur-host`; the app answers with an error. With `if_idle`, not while an agent works.
+    Stop {
+        #[serde(default, rename = "ifIdle")]
+        if_idle: bool,
+    },
+}
+
+/// Whether the process that owns the data dir is `recur-host`, which has no window. Blocking.
+pub fn headless_owner(sock: &Path) -> bool {
+    let req = Request {
+        host: Some(HostRequest::Status),
+        ..Request::default()
+    };
+    call(sock, &req).is_ok_and(|res| {
+        res.host
+            .is_some_and(|s| s["headless"] == serde_json::json!(true))
+    })
 }
 
 /// `recur config`: `value` set means set `key` to it; none means read only.
@@ -57,6 +118,9 @@ pub struct Response {
     /// A settings request's result: every config key with its value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<serde_json::Map<String, serde_json::Value>>,
+    /// A host request's result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<serde_json::Value>,
 }
 
 impl Response {

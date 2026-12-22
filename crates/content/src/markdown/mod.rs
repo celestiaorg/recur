@@ -43,7 +43,7 @@ fn sanitizer() -> &'static ammonia::Builder<'static> {
         let mut b = ammonia::Builder::default();
         b.add_tags(["input", "section", "tfoot"])
             .add_tag_attributes("input", ["type", "checked", "disabled"])
-            .add_generic_attributes(["class"])
+            .add_generic_attributes(["class", "data-sourcepos"])
             // The native layout draws neither, so they go with their text.
             .add_clean_content_tags(["svg", "math"])
             .add_url_schemes(["data"])

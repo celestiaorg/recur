@@ -1,5 +1,5 @@
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 const LSOF_TIMEOUT: Duration = Duration::from_millis(400);
@@ -43,6 +43,12 @@ fn lsof_cwd(pid: i32) -> String {
 /// Runs `cmd` and returns its stdout if it exits successfully before `timeout`; the process is
 /// killed otherwise.
 pub(crate) fn output_within(cmd: &mut Command, timeout: Duration) -> Option<Vec<u8>> {
+    let (status, out) = ended_within(cmd, timeout)?;
+    status.success().then_some(out)
+}
+
+/// [`output_within`], however it exits.
+pub(crate) fn ended_within(cmd: &mut Command, timeout: Duration) -> Option<(ExitStatus, Vec<u8>)> {
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -68,7 +74,7 @@ pub(crate) fn output_within(cmd: &mut Command, timeout: Duration) -> Option<Vec<
         }
     };
     let out = reader.join().ok()?;
-    status.filter(|s| s.success()).map(|_| out)
+    Some((status?, out))
 }
 
 #[cfg(test)]

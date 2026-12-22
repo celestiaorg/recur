@@ -1669,7 +1669,6 @@
     "approval_policy=\"never\"",
     "sandbox_mode=\"workspace-write\"",
     "model_reasoning_summary=\"auto\"",
-    "model_supports_reasoning_summaries=true",
     "skills.bundled.enabled=false",
     "skills.include_instructions=false",
     "features.skip_host_skill_discovery=true",
@@ -1693,12 +1692,12 @@
    "overrides": [
     "mcp_servers.recur.enabled=true",
     "mcp_servers.recur.required=true",
+    "mcp_servers.recur.tool_timeout_sec=2147483",
     "mcp_servers.recur.default_tools_approval_mode=\"approve\"",
     "mcp_servers.recur.url=\"http://127.0.0.1:9/tok/mcp\"",
     "approval_policy=\"never\"",
     "sandbox_mode=\"workspace-write\"",
     "model_reasoning_summary=\"auto\"",
-    "model_supports_reasoning_summaries=true",
     "skills.bundled.enabled=false",
     "skills.include_instructions=false",
     "features.skip_host_skill_discovery=true",
@@ -1730,7 +1729,6 @@
     "approval_policy=\"never\"",
     "sandbox_mode=\"workspace-write\"",
     "model_reasoning_summary=\"auto\"",
-    "model_supports_reasoning_summaries=true",
     "skills.bundled.enabled=false",
     "skills.include_instructions=false",
     "features.skip_host_skill_discovery=true",
@@ -1761,7 +1759,6 @@
     "approval_policy=\"never\"",
     "sandbox_mode=\"workspace-write\"",
     "model_reasoning_summary=\"auto\"",
-    "model_supports_reasoning_summaries=true",
     "skills.bundled.enabled=false",
     "skills.include_instructions=false",
     "features.skip_host_skill_discovery=true",
@@ -1799,7 +1796,6 @@
     "approval_policy=\"never\"",
     "sandbox_mode=\"workspace-write\"",
     "model_reasoning_summary=\"auto\"",
-    "model_supports_reasoning_summaries=true",
     "skills.bundled.enabled=false",
     "skills.include_instructions=false",
     "features.skip_host_skill_discovery=true",
@@ -1839,7 +1835,6 @@
     "approval_policy=\"never\"",
     "sandbox_mode=\"workspace-write\"",
     "model_reasoning_summary=\"auto\"",
-    "model_supports_reasoning_summaries=true",
     "skills.bundled.enabled=false",
     "skills.include_instructions=false",
     "features.skip_host_skill_discovery=true",
@@ -1868,7 +1863,7 @@
   },
   {
    "name": "turnSteer",
-   "json": "{\"threadId\":\"thr\",\"input\":[{\"type\":\"text\",\"text\":\"steer\"}]}"
+   "json": "{\"threadId\":\"thr\",\"expectedTurnId\":\"turn\",\"input\":[{\"type\":\"text\",\"text\":\"steer\"}]}"
   },
   {
    "name": "turnInterrupt",

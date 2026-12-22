@@ -27,6 +27,7 @@ use recur_runners::driver::{self, Driver};
 use recur_runners::e2b::E2b;
 use recur_runners::firecrab::Firecrab;
 use recur_runners::incus::Incus;
+use recur_runners::instabox::Instabox;
 use recur_runners::sprites::Sprites;
 use recur_runners::vercel::Vercel;
 use recur_runners::{Artifact, Secret};
@@ -155,6 +156,7 @@ impl Drivers for ShippedDrivers {
                 Arc::new(Firecrab::new(ssh, manager)?)
             }
             SandboxKind::E2b => Arc::new(E2b::new(Secret::new(key), &p.server, manager)?),
+            SandboxKind::Instabox => Arc::new(Instabox::new(Secret::new(key), manager)?),
         })
     }
 
@@ -185,7 +187,7 @@ struct Config {
 struct Prepared {
     provider: String,
     project: String,
-    /// The size of the box it was made in: an E2B snapshot keeps it.
+    /// The size of the box it was made in: an E2B or InstaBox snapshot keeps it.
     cpus: i64,
     memory_mb: i64,
     snapshot: String,
@@ -741,6 +743,7 @@ impl Boxes {
         let size = match kind {
             Some(SandboxKind::Vercel) => recur_runners::vercel::given(size),
             Some(SandboxKind::Sprites) => recur_runners::sprites::given(size),
+            Some(SandboxKind::Instabox) => recur_runners::instabox::given(size),
             _ => size,
         };
         let (cpus, gb) = (f64::from(size.cpus), f64::from(size.memory_mb) / 1024.0);

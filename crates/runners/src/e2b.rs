@@ -19,7 +19,7 @@ pub mod live;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
@@ -28,7 +28,6 @@ use base64::engine::general_purpose::STANDARD as B64;
 use reqwest::Method;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::Secret;
 use crate::driver::{
@@ -36,7 +35,7 @@ use crate::driver::{
     Sandbox, Size, Source, Spec, State, name_ok,
 };
 use crate::provision::PORT;
-use crate::shell;
+use crate::{relay, shell};
 
 /// E2B's own.
 pub const API: &str = "https://api.e2b.app";
@@ -335,7 +334,7 @@ impl E2b {
             Ok(_) | Err(Error::NotFound(_)) => {}
             Err(e) => return Err(e),
         }
-        forget(&self.base, sid);
+        relay::close(&format!("{}/{sid}", self.base));
         Ok(())
     }
 
@@ -536,43 +535,14 @@ impl E2b {
         done(self.run(&sid, &d, &exec).await?)
     }
 
-    /// The loopback port that reaches the host in `sid`, made the first time; `token` is its
-    /// traffic token as last given.
+    /// The loopback port that reaches the host in `sid`; `token` is its traffic token as last given.
     fn tunnel(&self, sid: &str, url: String, token: Option<String>) -> Result<u16> {
-        let key = format!("{}/{sid}", self.base);
-        let mut all = TUNNELS.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(t) = all.get(&key)
-            && !t.task.is_finished()
-        {
-            *t.token.lock().unwrap_or_else(|p| p.into_inner()) = token;
-            return Ok(t.port);
-        }
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(Error::transient)?;
-        listener.set_nonblocking(true).map_err(Error::transient)?;
-        let port = listener.local_addr().map_err(Error::transient)?.port();
-        let listener = tokio::net::TcpListener::from_std(listener).map_err(Error::transient)?;
-        let shared = Arc::new(Mutex::new(token));
-        let (client, sid, held) = (self.ws.clone(), sid.to_owned(), Arc::clone(&shared));
-        let task = tokio::spawn(async move {
-            while let Ok((tcp, _)) = listener.accept().await {
-                let token = held.lock().unwrap_or_else(|p| p.into_inner()).clone();
-                let (client, url, sid) = (client.clone(), url.clone(), sid.clone());
-                tokio::spawn(async move {
-                    if let Err(e) = forward(&client, tcp, &url, &sid, token).await {
-                        tracing::debug!("e2b: port: {e}");
-                    }
-                });
-            }
-        });
-        all.insert(
-            key,
-            Tunnel {
-                port,
-                task: task.abort_handle(),
-                token: shared,
-            },
-        );
-        Ok(port)
+        let mut headers = vec![
+            ("e2b-sandbox-id", sid.to_owned()),
+            ("e2b-sandbox-port", PORT.to_string()),
+        ];
+        headers.extend(token.map(|t| ("e2b-traffic-access-token", t)));
+        relay::open(&self.ws, format!("{}/{sid}", self.base), url, headers)
     }
 
     async fn paused(&self, id: &str) -> Result<()> {
@@ -732,12 +702,6 @@ fn unframe(buf: &mut Vec<u8>) -> Option<(u8, Value)> {
     Some(out)
 }
 
-struct Tunnel {
-    port: u16,
-    task: tokio::task::AbortHandle,
-    token: Arc<Mutex<Option<String>>>,
-}
-
 /// Idempotency keys of calls not answered yet.
 static ONCE: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
 
@@ -746,136 +710,6 @@ static MADE: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::def
 
 fn made() -> std::sync::MutexGuard<'static, HashMap<String, String>> {
     MADE.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-/// Loopback ports to sandboxes' hosts, for as long as this process runs.
-static TUNNELS: LazyLock<Mutex<HashMap<String, Tunnel>>> = LazyLock::new(Mutex::default);
-
-fn forget(base: &str, sid: &str) {
-    let mut all = TUNNELS.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(t) = all.remove(&format!("{base}/{sid}")) {
-        t.task.abort();
-    }
-}
-
-/// One request on a loopback connection, sent on with the traffic token; a WebSocket's is then
-/// piped both ways. A client sends one request a connection: the answer closes it.
-async fn forward(
-    client: &reqwest::Client,
-    mut tcp: tokio::net::TcpStream,
-    url: &str,
-    sid: &str,
-    token: Option<String>,
-) -> Result<()> {
-    let mut head = Vec::new();
-    let mut chunk = [0; 4096];
-    let end = loop {
-        let n = tcp.read(&mut chunk).await.map_err(Error::transient)?;
-        if n == 0 {
-            return Ok(());
-        }
-        head.extend_from_slice(&chunk[..n]);
-        if let Some(i) = head.windows(4).position(|w| w == b"\r\n\r\n") {
-            break i + 4;
-        }
-        if head.len() > 64 << 10 {
-            return Err(Error::Rejected("request headers are too long".into()));
-        }
-    };
-    let mut rest = head.split_off(end);
-    let head = String::from_utf8(head).map_err(Error::transient)?;
-    let mut lines = head.split("\r\n");
-    let mut first = lines.next().unwrap_or_default().split(' ');
-    let (method, path) = (
-        first.next().unwrap_or_default(),
-        first.next().unwrap_or("/"),
-    );
-    let method = Method::from_bytes(method.as_bytes()).map_err(Error::transient)?;
-    if !path.starts_with('/') {
-        return Err(Error::Rejected("not a path".into()));
-    }
-    let mut req = client.request(method, format!("{url}{path}"));
-    let (mut upgrade, mut length) = (false, 0usize);
-    for (k, v) in lines.filter_map(|l| l.split_once(':')) {
-        let (k, v) = (k.trim(), v.trim());
-        match k.to_ascii_lowercase().as_str() {
-            "host" | "connection" | "keep-alive" | "transfer-encoding" | "te" | "trailer" => {}
-            "content-length" => length = v.parse().unwrap_or(0),
-            "upgrade" => {
-                upgrade = true;
-                req = req.header(k, v);
-            }
-            _ => req = req.header(k, v),
-        }
-    }
-    req = req
-        .header("e2b-sandbox-id", sid)
-        .header("e2b-sandbox-port", PORT.to_string());
-    if let Some(t) = token {
-        req = req.header("e2b-traffic-access-token", t);
-    }
-    if upgrade {
-        req = req.header("connection", "Upgrade");
-    } else {
-        while rest.len() < length {
-            let n = tcp.read(&mut chunk).await.map_err(Error::transient)?;
-            if n == 0 {
-                break;
-            }
-            rest.extend_from_slice(&chunk[..n]);
-        }
-        rest.truncate(length);
-        req = req.body(std::mem::take(&mut rest));
-    }
-    let res = req
-        .send()
-        .await
-        .map_err(|e| Error::transient(e.without_url()))?;
-    let status = res.status();
-    let mut out = format!(
-        "HTTP/1.1 {} {}\r\n",
-        status.as_u16(),
-        status.canonical_reason().unwrap_or("")
-    );
-    let switching = upgrade && status.as_u16() == 101;
-    for (k, v) in res.headers() {
-        let hop = [
-            "connection",
-            "keep-alive",
-            "transfer-encoding",
-            "content-length",
-        ];
-        if switching || !hop.contains(&k.as_str()) {
-            out += &format!("{k}: {}\r\n", v.to_str().unwrap_or_default());
-        }
-    }
-    if switching {
-        tcp.write_all(format!("{out}\r\n").as_bytes())
-            .await
-            .map_err(Error::transient)?;
-        let mut up = res
-            .upgrade()
-            .await
-            .map_err(|e| Error::transient(e.without_url()))?;
-        if !rest.is_empty() {
-            up.write_all(&rest).await.map_err(Error::transient)?;
-        }
-        let _ = tokio::io::copy_bidirectional(&mut tcp, &mut up).await;
-        return Ok(());
-    }
-    let body = res
-        .bytes()
-        .await
-        .map_err(|e| Error::transient(e.without_url()))?;
-    out += &format!(
-        "content-length: {}\r\nconnection: close\r\n\r\n",
-        body.len()
-    );
-    tcp.write_all(out.as_bytes())
-        .await
-        .map_err(Error::transient)?;
-    tcp.write_all(&body).await.map_err(Error::transient)?;
-    tcp.shutdown().await.map_err(Error::transient)
 }
 
 /// The Dockerfile's step that installs Antigravity.

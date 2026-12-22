@@ -14,6 +14,7 @@ A sandbox is an isolated machine for a single workspace. Recur supports these pr
 - **Vercel**: a Vercel Sandbox on your account
 - **Sprites**: a sprite at Fly.io on your account
 - **E2B**: an E2B sandbox on your account
+- **InstaBox**: an InstaBox machine on your account
 
 Agents in a sandbox keep working while Recur is closed, as long as the machine that manages the sandbox is on. When they finish, the sandbox sleeps, and the result is waiting when you come back.
 
@@ -50,11 +51,11 @@ A sandbox provider can also run on one of your machines. For example, Docker on 
 
 **A Linux server for unattended agents.** Install `recur-host` there, make it the Manager, sign in to the agents on it, and add **Docker**, **Incus** or **Firecracker (Firecrab)** on that server in **Settings > Sandboxes**. Each workspace gets its own sandbox, and work continues with every laptop closed. See [A Manager on a server without a screen](#a-manager-on-a-server-without-a-screen).
 
-**Cloud sandboxes, no server.** Add **Sprites**, **E2B** or **Vercel** with a token for your account. The sandbox runs at the provider, but its agents reach their models through this app, so they stop while the laptop sleeps or Recur is closed. An always-on Manager keeps them running.
+**Cloud sandboxes, no server.** Add **Sprites**, **E2B**, **InstaBox** or **Vercel** with a token for your account. The sandbox runs at the provider, but its agents reach their models through this app, so they stop while the laptop sleeps or Recur is closed. An always-on Manager keeps them running.
 
 ## Connect a provider
 
-Open **Settings > Sandboxes**. The first time, it lists the providers you can connect, with a description and pricing for each. After that, **Add provider…** shows the same list. You can connect any number of each kind, and each one becomes a row under **Providers**. The provider form also sets where sandboxes are created: Vercel's region, your own image (an E2B template), and on Incus with KVM, **Virtual machines** instead of containers.
+Open **Settings > Sandboxes**. The first time, it lists the providers you can connect, with a description and pricing for each. After that, **Add provider…** shows the same list. You can connect any number of each kind, and each one becomes a row under **Providers**. The provider form also sets where sandboxes are created: Vercel's region, your own image (an E2B template, an InstaBox template or snapshot), and on Incus with KVM, **Virtual machines** instead of containers.
 
 - **Docker**: containers on an engine you run. Free. Choose where Docker runs:
   - **This Mac**: Docker Desktop, OrbStack or another engine, version 28 or newer. Recur shows what it found, or why it found nothing.
@@ -66,6 +67,7 @@ Open **Settings > Sandboxes**. The first time, it lists the providers you can co
 - **Vercel**: Vercel Sandbox on your account, billed by Vercel. Needs an access token from `vercel.com/account/tokens` plus the IDs of the team and project the sandboxes belong to. The token is stored in your credential store and never shown again. Vercel support was built from Vercel's documentation and hasn't been tested on a real account yet. **Run a test (up to $0.02)** creates one small sandbox, deletes it, and reports which checks passed and which didn't.
 - **Sprites**: Linux machines at Fly.io that pause when idle, billed by Fly.io. Needs an API token for your Sprites organization, from the Sprites dashboard. The token is stored the same way as Vercel's. Sprites support hasn't been tested on a real account yet either. **Run a test (up to $0.03)** creates one sprite, deletes it, and reports the results.
 - **E2B**: small VMs at E2B that pause with their memory and disk, billed by E2B. Needs an API key for your E2B team, from its dashboard. For a self-hosted E2B, enter its address under **Use a self-hosted server**. See [E2B](#e2b). E2B support hasn't been tested on a real account yet. **Run a test (up to $0.02)** creates one sandbox, pauses and resumes it, deletes it, and reports the results.
+- **InstaBox**: small VMs at InstaBox that pause with their memory and disk. One is free, and paid plans are billed by InstaBox. Needs an API key with full access from `dashboard.instabox.sh/api-keys`. See [InstaBox](#instabox). InstaBox support was built from its documentation and hasn't been tested on a real account yet.
 
 Recur checks the provider before you **Connect**. The first provider comes with a profile, **Standard**, so it appears under **Runs on** in New workspace right away.
 
@@ -95,7 +97,7 @@ To run sandboxes with every laptop closed, make an always-on server the Manager 
 3. **Settings > Sandboxes** now edits the server's sandboxes. The simplest option is **Docker** on the server itself: Docker Engine 28 or newer, with the user that runs `recur-host` in the `docker` group. Firecrab on the server works too if it has KVM.
 4. For providers reached over ssh, the server makes the connection with its own `~/.ssh`. A service has no ssh agent, so give it a key without a passphrase that `ssh you@place` uses from the server without prompts.
 
-Vercel, Sprites and E2B tokens are stored in the server's data dir, since it has no keychain.
+Vercel, Sprites, E2B and InstaBox tokens are stored in the server's data dir, since it has no keychain.
 
 ## Incus
 
@@ -160,7 +162,7 @@ How providers enforce the **Network** setting:
 | Provider | Allowed traffic |
 |---|---|
 | Docker, Incus, Apple container, Firecrab, Vercel | TLS connections to the allowed domains, nothing else |
-| Sprites | Any connection to the allowed names |
+| Sprites, InstaBox | Any connection to the allowed names |
 | E2B | HTTP and TLS to the allowed domains, plus its name server |
 
 ### Logins
@@ -190,7 +192,7 @@ Cost estimates are the provider's documented prices times the running time, so t
 
 ### Tools and the setup command
 
-A sandbox starts from Recur's image: Debian with Node.js, git, gh, Python, a C toolchain, `mise` and the agent CLIs, and nothing of your project's. Sprites and Vercel use their provider's own image, without `mise`. The project's setup command runs in the sandbox for each new workspace, as it does on your Mac, so it must install what the project needs there, such as a language toolchain. A fresh sandbox trusts no `mise.toml`, so run `mise trust` before `mise install`. In a sandbox, `RECUR_SANDBOX=1` is set, so one setup command can do only what's missing:
+A sandbox starts from Recur's image: Debian with Node.js, git, gh, Python, a C toolchain, `mise` and the agent CLIs, and nothing of your project's. Sprites, Vercel and InstaBox use their provider's own image, without `mise`. The project's setup command runs in the sandbox for each new workspace, as it does on your Mac, so it must install what the project needs there, such as a language toolchain. A fresh sandbox trusts no `mise.toml`, so run `mise trust` before `mise install`. In a sandbox, `RECUR_SANDBOX=1` is set, so one setup command can do only what's missing:
 
 ```toml
 setup_cmd = """
@@ -219,7 +221,7 @@ A custom image uses the provider's own format and needs a shell, apt and git.
 
 It's off until you turn it on for a provider, since the provider may charge for storing the snapshot. **Settings > Sandboxes** lists every project that uses it, with **Rebuild** and **Turn off**.
 
-On E2B a snapshot keeps its size, so only a profile with 2 CPUs and 4 GB can start ready there.
+On E2B and InstaBox a snapshot keeps its size, so only a profile with 2 CPUs and 4 GB can start ready there.
 
 ## Start a sandbox
 
@@ -258,7 +260,7 @@ When this Mac is the Manager, the sandbox's agents use your logins here, so keep
 
 Schedules and check-backs in a sleeping sandbox wake it while a Manager is on. Otherwise they run late, the next time it wakes. Scheduled wakes get at most **Max run time** in total per 24 hours. After that, the row says it's waiting for you.
 
-With the laptop closed and no Manager, a Docker, Incus, Apple container or Firecrab sandbox, or a sprite, shuts down on its own when its work is done. Vercel and E2B sandboxes can't shut themselves down, so they run until the time you set. E2B sandboxes then pause.
+With the laptop closed and no Manager, a Docker, Incus, Apple container or Firecrab sandbox, or a sprite, shuts down on its own when its work is done. An InstaBox sandbox pauses on its own 30 minutes after. Vercel and E2B sandboxes can't shut themselves down, so they run until the time you set. E2B sandboxes then pause.
 
 A forwarded dev server port doesn't keep a sandbox awake. Opening one wakes it.
 
@@ -276,6 +278,7 @@ Before you uninstall Recur and delete its data, delete your sandboxes and turn o
 |---|---|---|
 | Vercel, Sprites | Names start with `recur-` | Stops at its end time; disk charges continue |
 | E2B | Metadata `recur-manager` and `recur-sandbox`; templates named `recur-box-…` | Pauses at its end time and is kept until killed |
+| InstaBox | Names start with `recur-`; metadata `recur-manager` and `recur-sandbox` | Pauses when idle or at its end time and is kept until deleted |
 | Docker, Apple container | Label `build.recur.manager` | |
 | Incus | Key `user.recur.manager` (images: property `recur.manager`) | **Remove from this server** deletes all of it |
 | Firecrab | Names start with `recur-`; VMs have `RECUR_MANAGER` in their environment | |
@@ -304,6 +307,18 @@ A process in a sprite can keep it awake past its end time while Recur isn't runn
 - **Start ready** works: a project's snapshot is a template of a sandbox's disk.
 
 **Self-hosted E2B.** E2B's infrastructure is open source ([e2b-dev/infra](https://github.com/e2b-dev/infra)). Under **Use a self-hosted server**, enter its domain (`e2b.example.com`, with its API at `api.e2b.example.com`) or its API's `https://` address. Recur talks to it like E2B's hosted service, but shows no prices: the cost is whatever your machines cost.
+
+## InstaBox
+
+[InstaBox](https://instabox.sh) runs each sandbox as a small Firecracker VM. A paused sandbox keeps its memory and disk, so running processes continue where they left off when it resumes.
+
+- **Pricing** (InstaBox, as of 2026-12-18): $0.004 per vCPU-hour and $0.00225 per GiB-hour of memory while running. Paid plans start at $20 a month, which is credited against usage, and include some disk. More disk is $0.00011 per GiB-hour, also while paused. The free plan isn't billed.
+- **Free plan**: one machine in total, asleep or not, always with 4 CPUs and 8 GB. InstaBox sets its run time: 2 hours, extended to at most 8 while it's in use. After that it can't start again for a while, from 5 minutes to over 2 hours.
+- **Size**: the smallest size your plan offers that covers the profile, from 2 CPUs and 4 GB up, or your plan's largest. The disk is 20 GB. Region is ignored.
+- **Image**: InstaBox's `agent-browser` template, which is Debian with Node.js, git, gh, Docker, Claude Code, Codex and OpenCode, but not Antigravity. To use another, enter a template's name or the ID of one of your snapshots (`sn_…`).
+- **Network**: the profile's rule becomes the machine's outbound policy, which allows names. A site that shares an address with an allowed one can be reached too. Rule changes apply immediately.
+- **Access**: the sandbox's port address rejects requests without its token. Recur adds the token on your computer, so it stays with Recur. Secrets you keep in InstaBox's Vault aren't passed to sandboxes.
+- **Start ready** works on paid plans. On the free plan it needs a second machine, so it works only while you have no sandbox.
 
 ## Apple container
 

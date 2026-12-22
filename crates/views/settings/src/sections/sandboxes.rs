@@ -139,6 +139,19 @@ pub(crate) const VENDORS: &[Vendor] = &[
         trial: Some("Run a test (up to $0.02)"),
     },
     Vendor {
+        kind: SandboxKind::Instabox,
+        id: "instabox",
+        name: "InstaBox",
+        about: "Firecracker VMs on InstaBox that pause with memory and disk intact. One is free; paid plans bill CPU and memory while a sandbox runs.",
+        at: &[],
+        fields: &[VendorField {
+            into: Into::Key,
+            label: "API key",
+            hint: "ibk_… from dashboard.instabox.sh/api-keys",
+        }],
+        trial: None,
+    },
+    Vendor {
         kind: SandboxKind::Incus,
         id: "incus",
         name: "Incus",
@@ -1226,6 +1239,7 @@ impl SettingsView {
         if p.kind != SandboxKind::Sprites {
             let (label, hint) = match p.kind {
                 SandboxKind::E2b => ("Template", "Recur's template by default"),
+                SandboxKind::Instabox => ("Template or snapshot ID", "agent-browser"),
                 _ => (
                     "Image",
                     "Recur's image by default; yours needs a shell, apt and git",

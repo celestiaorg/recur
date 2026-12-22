@@ -280,6 +280,7 @@ async fn an_empty_page_offers_every_vendor(cx: &mut TestAppContext) {
     assert!(s.has("set-row:sandbox-vendor:Vercel"));
     assert!(s.has("set-row:sandbox-vendor:Sprites"));
     assert!(s.has("set-row:sandbox-vendor:E2B"));
+    assert!(s.has("set-row:sandbox-vendor:InstaBox"));
     assert!(
         !s.has("inp:Hours a month"),
         "limits once something is there"
@@ -445,6 +446,23 @@ async fn sprites_by_a_token_alone(cx: &mut TestAppContext) {
     assert!(s.has("btn:sandbox-try"));
     // Connecting the first provider makes a profile to pick at once.
     assert!(s.has("btn:sandbox-edit-profile:Standard"));
+}
+
+#[gpui::test]
+async fn instabox_by_a_key_alone(cx: &mut TestAppContext) {
+    let m = Manager::default();
+    let mut s = page(&m, cx);
+    s.click("btn:sandbox-add-instabox");
+    s.fill("inp:API key", "ibk_secret");
+    s.click("btn:sandbox-provider-save");
+    let p = m.provider(0);
+    assert_eq!(
+        (p.kind, &*p.name, p.has_key),
+        (SandboxKind::Instabox, "InstaBox", true)
+    );
+    assert_eq!(m.keys.lock()[0].1["key"], "ibk_secret");
+    assert!(s.has("set-row:sandbox-provider:InstaBox"));
+    assert!(!s.has("btn:sandbox-try"), "it has no test run");
 }
 
 #[gpui::test]

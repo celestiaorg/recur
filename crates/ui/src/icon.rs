@@ -66,6 +66,7 @@ pub fn provider_icon(provider: &str) -> Icon {
         "vercel" => "vercel",
         "sprites" | "fly" => "sprites",
         "e2b" => "e2b",
+        "instabox" => "instabox",
         "incus" => "incus",
         "apple" => "apple",
         "firecrab" | "firecracker" => "firecrab",

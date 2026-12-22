@@ -25,10 +25,10 @@ impl Router {
         let p = c.prepared.iter();
         let p = p.filter(|p| p.provider == provider && p.project == project);
         let p = p.into_iter().find(|p| p.version == version)?;
-        // simplify: an E2B snapshot keeps the size it was made at, so only a profile of that
-        // size starts ready there. One snapshot per size would lift that.
+        // simplify: an E2B or InstaBox snapshot keeps the size it was made at, so only a profile
+        // of that size starts ready there. One snapshot per size would lift that.
         let sized = (p.cpus, p.memory_mb) == (profile.cpus, profile.memory_mb);
-        if kind == SandboxKind::E2b && !sized {
+        if matches!(kind, SandboxKind::E2b | SandboxKind::Instabox) && !sized {
             return None;
         }
         Some(p.snapshot.clone()).filter(|s| !s.is_empty())

@@ -29,7 +29,7 @@ pub struct SandboxProvider {
     pub has_key: bool,
     /// Vercel's region for its sandboxes; empty for Vercel's default.
     pub region: String,
-    /// An image (an E2B template) instead of Recur's own; it needs a shell, apt and git.
+    /// An image (an E2B template, an InstaBox template or snapshot) instead of Recur's own; it needs a shell, apt and git.
     pub image: String,
     /// A virtual machine instead of a container: Incus, where the server has KVM.
     pub vm: bool,
@@ -50,6 +50,7 @@ pub enum SandboxKind {
     /// Firecracker microVMs through Firecrab, on a Linux server or this machine.
     Firecrab,
     E2b,
+    Instabox,
 }
 
 /// A Docker context of the Manager's user (`docker context ls`).

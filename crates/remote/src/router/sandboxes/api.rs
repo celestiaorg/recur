@@ -175,6 +175,9 @@ impl Router {
             SandboxKind::E2b if !p.has_key => {
                 return Err(Error::new("E2B needs an API key."));
             }
+            SandboxKind::Instabox if !p.has_key => {
+                return Err(Error::new("InstaBox needs an API key."));
+            }
             _ => {}
         }
         {

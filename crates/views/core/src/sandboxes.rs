@@ -390,6 +390,7 @@ pub fn kind_name(k: SandboxKind) -> &'static str {
         SandboxKind::Apple => "Apple container",
         SandboxKind::Firecrab => "Firecracker (Firecrab)",
         SandboxKind::E2b => "E2B",
+        SandboxKind::Instabox => "InstaBox",
     }
 }
 

@@ -63,15 +63,8 @@ fn first_spec(runner: &ConvergeRunner, role: AgentRole) -> recur_agent::TurnRequ
         .unwrap_or_else(|| panic!("no {role:?} spec"))
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn loop_specialist_prompt_action_uses_display() {
-    let runner = ConvergeRunner::new(&[0]);
-    let t = TestEngine::new(Some(runner.provider()));
-    let body = "#!/bin/sh\nprintf '%s\\n' '{\"prompt\":\"WIRE Review the changes in this worktree and file every real bug\",\"display\":\"Please review the changes in this worktree and file any real issues\"}'\n";
-    write_prompt_bundle(&t, "review", body, "recur.chattest.review");
-    t.install_test_pack(
-        "TestLoops",
-        r#"
+/// A review-first converge whose reviewer prompt is the `/review` action.
+const REVIEW_PROMPT_LOOP: &str = r#"
 [bundle]
 name = "Test Loops"
 id = "test.loops"
@@ -92,8 +85,95 @@ implementer = "recur.roles.coder"
 reviewer = "recur.roles.reviewer"
 [loop.phase.prompts]
 review = "/review"
-"#,
-    );
+"#;
+
+/// A plan phase whose planner prompt is the `/plan-task` action.
+const PLAN_PROMPT_LOOP: &str = r#"
+[bundle]
+name = "Test Loops"
+id = "test.loops"
+version = "1.0.0"
+
+[[loop]]
+id = "test.loops.prompt-display"
+name = "Prompt display"
+entry = "planning"
+conductor = "recur.roles.maestro"
+
+[[loop.phase]]
+id = "planning"
+uses = "plan"
+role = "recur.roles.planner"
+[loop.phase.prompts]
+plan = "/plan-task"
+"#;
+
+async fn start_prompt_loop(t: &TestEngine, pack: &str, slash: &str, body: &str) -> String {
+    write_prompt_bundle(t, slash, body, "recur.chattest.act");
+    t.install_shipped_loop_pack();
+    t.install_test_pack("TestLoops", pack);
+    let repo = init_repo();
+    let proj = add_project(&t.store, &repo.path);
+    t.engine
+        .start_workspace_with(
+            &proj,
+            "Review the current diff",
+            "",
+            AutonomyLevel::default(),
+            "test.loops.prompt-display",
+            "",
+        )
+        .await
+        .unwrap()
+}
+
+async fn wait_state(t: &TestEngine, id: &str, state: WorkspaceState) {
+    wait_for(Duration::from_secs(15), "workspace state", || {
+        t.store.workspace(id).is_some_and(|l| l.state == state)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_prompt_idles_the_specialist() {
+    for (pack, slash, code) in [
+        (REVIEW_PROMPT_LOOP, "review", "RV"),
+        (PLAN_PROMPT_LOOP, "plan-task", "PL"),
+    ] {
+        let runner = ConvergeRunner::new(&[0]);
+        let t = TestEngine::new(Some(runner.provider()));
+        let id = start_prompt_loop(&t, pack, slash, "#!/bin/sh\necho boom >&2\nexit 1\n").await;
+        wait_state(&t, &id, WorkspaceState::Failed).await;
+        assert_eq!(t.store.agent(&id, code).unwrap().status, "idle", "{code}");
+        t.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_before_the_turn_idles_the_reviewer() {
+    let runner = ConvergeRunner::new(&[0]);
+    let t = TestEngine::new(Some(runner.provider()));
+    let body = "#!/bin/sh\nexec sleep 30\n";
+    let id = start_prompt_loop(&t, REVIEW_PROMPT_LOOP, "review", body).await;
+    wait_for(Duration::from_secs(15), "reviewer to start", || {
+        t.store
+            .agent(&id, "RV")
+            .is_some_and(|a| a.status == "working")
+    })
+    .await;
+    t.engine.stop(&id).await;
+    wait_state(&t, &id, WorkspaceState::Stopped).await;
+    assert_eq!(t.store.agent(&id, "RV").unwrap().status, "idle");
+    t.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn loop_specialist_prompt_action_uses_display() {
+    let runner = ConvergeRunner::new(&[0]);
+    let t = TestEngine::new(Some(runner.provider()));
+    let body = "#!/bin/sh\nprintf '%s\\n' '{\"prompt\":\"WIRE Review the changes in this worktree and file every real bug\",\"display\":\"Please review the changes in this worktree and file any real issues\"}'\n";
+    write_prompt_bundle(&t, "review", body, "recur.chattest.review");
+    t.install_test_pack("TestLoops", REVIEW_PROMPT_LOOP);
     let repo = init_repo();
     let proj = add_project(&t.store, &repo.path);
     let id = t

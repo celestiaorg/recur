@@ -6,12 +6,14 @@ use recur_bundles::{
     LoopPhase, VERB_ARTIFACT, VERB_CONVERGE, VERB_ENSURE_PR, VERB_IMPLEMENT, VERB_PLAN,
     VERB_REVIEW, VERB_RUN, VERB_VERIFY, WALK_STEP_CAP, same_or_stricter,
 };
-use recur_domain::{Checkpoint, Group, WorkspaceState};
+use recur_domain::{AgentRole, Checkpoint, Group, WorkspaceState};
 use tokio_util::sync::CancellationToken;
 
 use crate::attention::chat_inbox::chat_inbox_target;
+use crate::codes::MAESTRO_AGENT_CODE;
 use crate::loops::failure::LoopError;
 use crate::loops::{STATE_ADVANCE, Walk, board::BOARD_CAP_PHASE};
+use crate::roles::{RoleSpec, role_spec};
 use crate::text::{html_escape, truncate};
 
 pub const ERR_VERIFY_REJECTED: &str = "verify rejected";
@@ -158,6 +160,9 @@ impl Walk {
             // The policy timeout wraps each specialist turn, not the plan
             // gate / cap / pause waits.
             let (next, done, err) = self.run_phase_attempt(cancel, ph).await;
+            if cancel.is_cancelled() || err.is_some() {
+                self.idle_live_roles();
+            }
             if cancel.is_cancelled() {
                 self.finish_walk_abort();
                 return (next, true);
@@ -376,6 +381,27 @@ impl Walk {
 
     fn take_pending_on_demand(&self) -> String {
         std::mem::take(&mut self.h.lock().pending_on_demand)
+    }
+
+    /// Idles the phase's roles: one that failed or was stopped before its
+    /// turn ran still has its live status.
+    fn idle_live_roles(&mut self) {
+        let planner = RoleSpec {
+            code: MAESTRO_AGENT_CODE.into(),
+            ..RoleSpec::default()
+        };
+        for (slot, fallback, live) in [
+            ("planner", planner, "planning"),
+            ("implementer", role_spec(&AgentRole::Coder), "working"),
+            ("reviewer", role_spec(&AgentRole::Reviewer), "working"),
+            ("verifier", role_spec(&AgentRole::Qa), "working"),
+        ] {
+            let code = self.slot_role_spec(slot, fallback).code;
+            let agent = self.eng.store.agent(&self.id, &code);
+            if agent.is_some_and(|a| a.status == live) {
+                self.eng.update_agent_status(&self.id, &code, "idle");
+            }
+        }
     }
 
     pub(crate) async fn take_on_fail(

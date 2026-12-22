@@ -594,6 +594,46 @@ fn review_prompt_adapts_to_surface() {
 }
 
 #[test]
+fn review_prompt_without_commits() {
+    let _l = lock();
+    let (_g, repo) = temp_dir();
+    git(&repo, &["init", "-b", "main"]);
+    std::fs::write(format!("{repo}/staged.txt"), "STAGED-LINE\n").unwrap();
+    git(&repo, &["add", "staged.txt"]);
+    std::fs::write(format!("{repo}/loose.txt"), "x\n").unwrap();
+    for (script, id) in [
+        ("review.sh", "recur.chat.review"),
+        ("re-review.sh", "recur.chat.re-review"),
+        ("simplify-review.sh", "recur.chat.simplify-review"),
+        ("open-pr.sh", "recur.chat.open-pr"),
+    ] {
+        for base_branch in ["main", ""] {
+            let res = rt()
+                .block_on(run_prompt_shebang(
+                    &shebang_ctx(),
+                    &chat_prompt(script, id, id, ""),
+                    PromptRunContext {
+                        worktree: repo.clone(),
+                        work_dir: repo.clone(),
+                        bundle_support: chat_dir(),
+                        surface: "workspace".into(),
+                        base_branch: base_branch.into(),
+                        ..Default::default()
+                    },
+                ))
+                .unwrap_or_else(|e| panic!("{script} (base {base_branch:?}): {e}"));
+            for want in ["Current branch: main\n", "+STAGED-LINE", "loose.txt"] {
+                assert!(
+                    res.prompt.contains(want),
+                    "{script}: missing {want:?}: {}",
+                    res.prompt
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn simplify_review_and_audit_prompts() {
     let _l = lock();
     let rt = rt();

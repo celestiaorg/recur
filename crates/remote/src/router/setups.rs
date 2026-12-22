@@ -293,6 +293,8 @@ impl Router {
         };
         let own = r.place.own_project(&p.id).map_err(Error::from)?;
         self.read_projects(machine).await?;
+        // Another read may have brought the row in first and not named it yet.
+        self.rejoin();
         Ok(r.place.project(&own))
     }
 

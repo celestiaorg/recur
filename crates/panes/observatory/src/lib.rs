@@ -83,6 +83,7 @@ use std::collections::BTreeMap;
 use gpui_kit::{App, AppContext as _, Global};
 use recur_view_core::{OverlaySlot, ViewContext, ViewName, ViewRegistry};
 
+pub use browser::server_ports;
 pub use browser_capture::capture_browser;
 pub use model::{FocusZone, MainSurface};
 pub use obs::{

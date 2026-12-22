@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use recur_content::BrowserEvent;
 use recur_content::browser::{
-    AVAILABLE, BrowserCapture, BrowserPage, BrowserState, LoadError, capture_label,
+    BrowserCapture, BrowserPage, BrowserState, LoadError, OWN_WINDOW, capture_label,
     format_capture_context, normalize_url, parse_capture_source, resolve_capture_source,
 };
 use recur_engine::view::chat::{ChatAttachmentDraft, new_attachment_id};
@@ -79,6 +79,8 @@ pub struct BrowserSurface {
     field: Entity<FieldView>,
     editing: bool,
     setup_error: Option<String>,
+    /// The address asked for, on its way to the page ([`Self::go`]).
+    going: Option<Task<()>>,
     /// Started the dev run: retrying until the page loads.
     waiting: Option<Task<()>>,
     _subs: Vec<Subscription>,
@@ -136,12 +138,11 @@ impl BrowserSurface {
             field,
             editing: false,
             setup_error: None,
+            going: None,
             waiting: None,
             _subs: subs,
         };
-        if AVAILABLE {
-            b.open_page(start, window, cx);
-        }
+        b.open_page(start, window, cx);
         b
     }
 
@@ -150,7 +151,7 @@ impl BrowserSurface {
     fn open_page(&mut self, start: String, window: &mut Window, cx: &mut Context<Self>) {
         let services = self.state.read(cx).services().clone();
         cx.spawn_in(window, async move |this, cx| {
-            let ports = services.observatory.recur_server_ports().await;
+            let ports = server_ports(&services).await;
             let _ = this.update_in(cx, |b, window, cx| {
                 let ports = match ports {
                     Ok(p) => p,
@@ -160,17 +161,39 @@ impl BrowserSurface {
                         return;
                     }
                 };
-                let page = cx.new(|cx| BrowserPage::new(&ports, cx));
+                let page = cx.new(|cx| match cfg!(test) {
+                    true => BrowserPage::without_view(),
+                    false => BrowserPage::new(&ports, cx),
+                });
                 b._subs
                     .push(cx.guarded_subscribe_in(&page, window, Self::on_page_event));
-                if !start.is_empty() {
-                    page.update(cx, |p, cx| p.navigate(&start, cx));
-                }
                 b.page = Some(page);
+                if !start.is_empty() {
+                    b.go(start, cx);
+                }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Loads `url`, at the address it has from this machine.
+    fn go(&mut self, url: String, cx: &mut Context<Self>) {
+        self.setup_error = None;
+        let ws = self.workspace_id.clone();
+        let here = self
+            .state
+            .update(cx, |s, cx| s.url_from_here(&ws, &url, cx));
+        self.going = Some(cx.spawn(async move |this, cx| {
+            let here = here.await;
+            let _ = this.update(cx, |b, cx| {
+                match here {
+                    Ok(url) => b.with_page(cx, |p, cx| p.navigate(&url, cx)),
+                    Err(e) => b.setup_error = Some(format!("Could not reach {url}: {e}")),
+                }
+                cx.notify();
+            });
+        }));
     }
 
     fn on_page_event(
@@ -181,8 +204,16 @@ impl BrowserSurface {
         cx: &mut Context<Self>,
     ) {
         match ev {
-            BrowserEvent::FocusAddress => self.focus_address(window, cx),
+            BrowserEvent::FocusAddress => {
+                if OWN_WINDOW {
+                    window.activate_window();
+                }
+                self.focus_address(window, cx)
+            }
             BrowserEvent::Captured(c) => {
+                if OWN_WINDOW {
+                    window.activate_window();
+                }
                 page.read(cx).release_keyboard();
                 let draft = self.capture_draft(c, cx);
                 cx.emit(draft);
@@ -268,15 +299,15 @@ impl BrowserSurface {
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = normalize_url(self.address.read(cx).value().as_ref());
-        let Some(page) = self.page.clone().filter(|_| !url.is_empty()) else {
+        if self.page.is_none() || url.is_empty() {
             return;
-        };
+        }
         self.waiting = None;
         self.editing = false;
         self.address
             .update(cx, |s, cx| s.set_value(url.clone(), window, cx));
         window.blur(cx);
-        page.update(cx, |p, cx| p.navigate(&url, cx));
+        self.go(url, cx);
     }
 
     fn with_page(
@@ -493,10 +524,6 @@ impl BrowserSurface {
         let empty = |msg: String, cx: &App| {
             obs_empty(msg, true, cx).debug_selector(|| "browser-empty".into())
         };
-        if !AVAILABLE {
-            return empty("The browser is not available on Linux yet.".into(), cx)
-                .into_any_element();
-        }
         if let Some(e) = &self.setup_error {
             return empty(e.clone(), cx).into_any_element();
         }
@@ -514,6 +541,9 @@ impl BrowserSurface {
                 "Recur's own servers cannot be opened in the browser.".to_string()
             }
             Some(LoadError::Failed(m)) => m.clone(),
+            #[cfg(target_os = "linux")]
+            None => return self.render_own_window(cx),
+            #[cfg(not(target_os = "linux"))]
             None => {
                 return div()
                     .debug_selector(|| "browser-page".into())
@@ -559,6 +589,41 @@ impl BrowserSurface {
             .into_any_element()
     }
 
+    /// The page is in a window of its own: what it shows, and the way to it.
+    #[cfg(target_os = "linux")]
+    fn render_own_window(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = Theme::of(cx).tokens;
+        let page = match self.nav.title.trim() {
+            "" => "The page",
+            title => title,
+        };
+        div()
+            .debug_selector(|| "browser-own-window".into())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .items_center()
+            .gap(px(14.))
+            .px(px(24.))
+            .py(px(48.))
+            .child(
+                text(format!("{page} is open in its own window."))
+                    .size(12.)
+                    .color(t.faint)
+                    .align(recur_ui::text::Align::Center),
+            )
+            .child(
+                recur_ui::style::primary_button("browser-show-window", None, cx)
+                    .ml_0()
+                    .debug_selector(|| "browser-show-window".into())
+                    .child(recur_ui::style::button_label("Show window", 13., 600.))
+                    .on_click(cx.guarded_listener(|b: &mut Self, _, _, cx| {
+                        b.with_page(cx, |p, _| p.show_window())
+                    })),
+            )
+            .into_any_element()
+    }
+
     fn render_view(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = Theme::of(cx).tokens;
         let bar = self.render_bar(cx);
@@ -581,6 +646,16 @@ impl Render for BrowserSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         recur_ui::guard::view(self, window, cx, Self::render_view)
     }
+}
+
+/// The ports of Recur's own servers on this machine: the MCP host server, and the one other
+/// devices reach it at while remote control is on.
+pub async fn server_ports(services: &recur_services::Services) -> recur_services::Result<Vec<u16>> {
+    let mut ports = services.observatory.recur_server_ports().await?;
+    let host = services.this_machine.status().await.ok();
+    let listen = host.and_then(|h| h.listen?.parse::<std::net::SocketAddr>().ok());
+    ports.extend(listen.map(|a| a.port()));
+    Ok(ports)
 }
 
 /// The project's app URL at the workspace's port.

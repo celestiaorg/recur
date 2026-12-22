@@ -2,14 +2,11 @@
 //! one asked for, else the workspace browser's page, else the workspace's start URL.
 
 use gpui_kit::{App, Task};
-use recur_content::browser::{AVAILABLE, normalize_url};
+use recur_content::browser::normalize_url;
 use recur_content::browser_shot;
-use recur_engine::browser::{BROWSER_UNAVAILABLE, BrowserCapture, BrowserShot, BrowserShots};
+use recur_engine::browser::{BrowserCapture, BrowserShot, BrowserShots};
 
 pub fn capture_browser(req: BrowserCapture, cx: &mut App) -> Task<Result<BrowserShots, String>> {
-    if !AVAILABLE {
-        return Task::ready(Err(BROWSER_UNAVAILABLE.into()));
-    }
     let url = if req.url.is_empty() {
         let shown = crate::browser::existing_browser(&req.workspace_id, cx)
             .map(|b| b.read(cx).current_url(cx))

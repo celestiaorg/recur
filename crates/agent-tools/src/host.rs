@@ -78,9 +78,9 @@ pub struct BrowserShot {
     pub error: String,
 }
 
-/// browser_screenshot where no app UI renders pages (tests, Linux).
+/// browser_screenshot where no app UI renders pages (tests, a host without the desktop app).
 pub const BROWSER_UNAVAILABLE: &str =
-    "browser unavailable: screenshots need the Recur desktop app on macOS";
+    "browser unavailable: screenshots need the Recur desktop app on this machine";
 
 /// A run_background call. Empty `cwd` is the worktree root; relative paths
 /// resolve against it.

@@ -3,6 +3,8 @@
 //! find, the image lightbox and the browser page.
 
 pub mod browser;
+#[cfg(target_os = "linux")]
+mod browser_gtk;
 pub mod browser_shot;
 pub mod dom;
 pub mod emoji;

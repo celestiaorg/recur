@@ -117,7 +117,7 @@ pub struct Page {
     id: u64,
 }
 
-fn on_thread(f: impl FnOnce() + Send + 'static) -> bool {
+pub(crate) fn on_thread(f: impl FnOnce() + Send + 'static) -> bool {
     match crate::webhost::gtk_context() {
         Ok(ctx) => {
             ctx.invoke(f);

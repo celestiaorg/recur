@@ -1,8 +1,9 @@
-//! A browser page: any URL, localhost included, in a WKWebView laid behind GPUI's drawing as
-//! the HTML preview's is (`html::mac`). It has its own non-persistent data store, and Recur's
-//! own servers stay out of reach: a content rule list blocks every load (documents and
-//! subresources, any host) to their ports, and the navigation delegate refuses main-frame
-//! navigations to them before the list is consulted.
+//! A browser page: any URL, localhost included. On macOS it is a WKWebView laid behind GPUI's
+//! drawing as the HTML preview's is (`html::mac`); on Linux a WebKitGTK view in a window of its
+//! own (`browser_gtk`). It has its own non-persistent data store, and Recur's own servers stay
+//! out of reach: a content rule list blocks every load (documents and subresources, any host)
+//! to their ports, and the navigation policy refuses navigations to them before the list is
+//! consulted.
 //!
 //! Capture (⌘⇧C, `toggle_capture`): the picker (`browser_picker.js`) and its message handler
 //! live only in WebKit's default client world, which the page's scripts cannot reach. The page
@@ -15,8 +16,13 @@ use gpui_kit::{
     Window, canvas, div,
 };
 
-/// The browser runs where WKWebView does. Linux needs the WPE page (`docs/linux-wpe.md`).
-pub const AVAILABLE: bool = cfg!(target_os = "macos");
+#[cfg(target_os = "linux")]
+use crate::browser_gtk as native;
+#[cfg(target_os = "macos")]
+use mac as native;
+
+/// The page shows in a window of its own, not where its [`BrowserPage`] is drawn.
+pub const OWN_WINDOW: bool = cfg!(target_os = "linux");
 
 /// Why the last load showed no page.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +32,16 @@ pub enum LoadError {
     /// A Recur server's port.
     Blocked,
     Failed(String),
+}
+
+impl LoadError {
+    pub fn message(&self) -> &str {
+        match self {
+            LoadError::Unreachable => "nothing is answering there",
+            LoadError::Blocked => "Recur's own servers cannot be opened",
+            LoadError::Failed(m) => m,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -49,15 +65,10 @@ pub enum BrowserEvent {
 }
 
 /// What the page reports, on the main thread.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) enum Msg {
     Changed,
     Started,
-    Failed {
-        code: isize,
-        message: String,
-    },
-    Blocked,
+    Failed(LoadError),
     FocusAddress,
     /// ⌘⇧C while the page had the keyboard.
     ToggleCapture,
@@ -66,8 +77,7 @@ pub(crate) enum Msg {
 }
 
 pub struct BrowserPage {
-    #[cfg(target_os = "macos")]
-    web: Option<mac::Page>,
+    web: Option<native::Page>,
     state: BrowserState,
     requested: String,
     picking: bool,
@@ -87,15 +97,21 @@ impl BrowserPage {
                 }
             }
         });
-        #[cfg(not(target_os = "macos"))]
-        let _ = (blocked_ports, tx);
+        let mut page = Self::without_view();
+        page.web = native::Page::new(blocked_ports, tx);
+        page._messages = Some(messages);
+        page
+    }
+
+    /// A page that loads nothing, for specs: a real one reports from WebKit's threads, which
+    /// GPUI's test scheduler refuses.
+    pub fn without_view() -> Self {
         BrowserPage {
-            #[cfg(target_os = "macos")]
-            web: mac::Page::new(blocked_ports, tx),
+            web: None,
             state: BrowserState::default(),
             requested: String::new(),
             picking: false,
-            _messages: Some(messages),
+            _messages: None,
         }
     }
 
@@ -111,7 +127,6 @@ impl BrowserPage {
     pub fn navigate(&mut self, url: &str, cx: &mut Context<Self>) {
         self.requested = url.to_string();
         self.state.error = None;
-        #[cfg(target_os = "macos")]
         if let Some(web) = &self.web {
             web.load(url);
         }
@@ -128,14 +143,12 @@ impl BrowserPage {
     }
 
     pub fn back(&mut self, _: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
         if let Some(web) = &self.web {
             web.go(-1);
         }
     }
 
     pub fn forward(&mut self, _: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
         if let Some(web) = &self.web {
             web.go(1);
         }
@@ -146,14 +159,12 @@ impl BrowserPage {
             self.retry(cx);
             return;
         }
-        #[cfg(target_os = "macos")]
         if let Some(web) = &self.web {
             web.go(0);
         }
     }
 
     pub fn stop(&mut self, _: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
         if let Some(web) = &self.web {
             web.stop();
         }
@@ -164,6 +175,14 @@ impl BrowserPage {
         #[cfg(target_os = "macos")]
         if let Some(web) = &self.web {
             web.handle().release_keyboard();
+        }
+    }
+
+    /// Brings the page's own window to the front ([`OWN_WINDOW`]).
+    #[cfg(target_os = "linux")]
+    pub fn show_window(&self) {
+        if let Some(web) = &self.web {
+            web.show();
         }
     }
 
@@ -182,7 +201,6 @@ impl BrowserPage {
         if self.picking == on || (on && !live) {
             return;
         }
-        #[cfg(target_os = "macos")]
         if let Some(web) = &self.web {
             web.set_picking(on);
         }
@@ -193,32 +211,27 @@ impl BrowserPage {
 
     /// Snapshots the pick and looks up its source, then emits [`BrowserEvent::Captured`].
     fn capture(&mut self, pick: CapturePick, cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
-        {
-            let (Some(web), Some(rect)) = (&self.web, snapshot_rect(pick.rect, pick.viewport, 8.))
-            else {
-                return;
+        let (Some(web), Some(rect)) = (&self.web, snapshot_rect(pick.rect, pick.viewport, 8.))
+        else {
+            return;
+        };
+        let source = web.eval_page(&source_lookup_js(&pick.selector));
+        let png = web.snapshot(rect);
+        let url = self.state.url.clone();
+        cx.spawn(async move |this, cx| {
+            let (source, png) = futures::join!(source, png);
+            let ev = match png.ok().flatten() {
+                Some(png) => BrowserEvent::Captured(Box::new(BrowserCapture {
+                    pick,
+                    url,
+                    source: source.unwrap_or_default(),
+                    png,
+                })),
+                None => BrowserEvent::CaptureFailed,
             };
-            let source = web.eval_page(&source_lookup_js(&pick.selector));
-            let png = web.snapshot(rect);
-            let url = self.state.url.clone();
-            cx.spawn(async move |this, cx| {
-                let (source, png) = futures::join!(source, png);
-                let ev = match png.ok().flatten() {
-                    Some(png) => BrowserEvent::Captured(Box::new(BrowserCapture {
-                        pick,
-                        url,
-                        source: source.unwrap_or_default(),
-                        png,
-                    })),
-                    None => BrowserEvent::CaptureFailed,
-                };
-                let _ = this.update(cx, |_, cx| cx.emit(ev));
-            })
-            .detach();
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = (pick, cx);
+            let _ = this.update(cx, |_, cx| cx.emit(ev));
+        })
+        .detach();
     }
 
     fn on_message(&mut self, msg: Msg, cx: &mut Context<Self>) {
@@ -245,21 +258,9 @@ impl BrowserPage {
                 return;
             }
             Msg::Started => self.state.error = None,
-            // A navigation replaced by another one, or one the delegate refused.
-            Msg::Failed {
-                code: -999 | 102, ..
-            } => {}
-            Msg::Failed { code, message } => {
-                self.state.error = Some(match code {
-                    c if UNREACHABLE.contains(&c) => LoadError::Unreachable,
-                    BLOCKED_BY_CONTENT_RULE => LoadError::Blocked,
-                    _ => LoadError::Failed(message),
-                });
-            }
-            Msg::Blocked => self.state.error = Some(LoadError::Blocked),
+            Msg::Failed(e) => self.state.error = Some(e),
             Msg::Changed => {}
         }
-        #[cfg(target_os = "macos")]
         if let Some(web) = &self.web {
             let error = self.state.error.take();
             self.state = BrowserState {
@@ -300,13 +301,6 @@ impl BrowserPage {
     }
 }
 
-/// `NSURLErrorCannotConnectToHost`, `NSURLErrorCannotFindHost`, `NSURLErrorTimedOut`,
-/// `NSURLErrorNetworkConnectionLost`.
-const UNREACHABLE: [isize; 4] = [-1004, -1003, -1001, -1005];
-
-/// `WebKitErrorFrameLoadBlockedByContentBlocker`.
-const BLOCKED_BY_CONTENT_RULE: isize = 104;
-
 impl Render for BrowserPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         recur_ui::guard::view(self, window, cx, Self::render_view)
@@ -315,7 +309,6 @@ impl Render for BrowserPage {
 
 impl Drop for BrowserPage {
     fn drop(&mut self) {
-        #[cfg(target_os = "macos")]
         if let Some(p) = self.web.take() {
             p.remove();
         }
@@ -738,11 +731,18 @@ pub(crate) mod mac {
         WKWebsiteDataStore, WKWindowFeatures,
     };
 
-    use super::{BrowserState, CaptureRect, MAX_MESSAGE_BYTES, Msg, PICKER_JS};
+    use super::{BrowserState, CaptureRect, LoadError, MAX_MESSAGE_BYTES, Msg, PICKER_JS};
     use crate::html::mac::Handle;
 
     /// The picker's message handler, registered in the default client world only.
     const HANDLER: &str = "recurCapture";
+
+    /// `NSURLErrorCannotConnectToHost`, `NSURLErrorCannotFindHost`, `NSURLErrorTimedOut`,
+    /// `NSURLErrorNetworkConnectionLost`.
+    const UNREACHABLE: [isize; 4] = [-1004, -1003, -1001, -1005];
+
+    /// `WebKitErrorFrameLoadBlockedByContentBlocker`.
+    const BLOCKED_BY_CONTENT_RULE: isize = 104;
 
     const OBSERVED: [&str; 5] = ["URL", "title", "loading", "canGoBack", "canGoForward"];
 
@@ -801,7 +801,7 @@ pub(crate) mod mac {
                 let ok = !blocked
                     && matches!(scheme.as_str(), "http" | "https" | "about" | "data" | "blob");
                 if blocked && main {
-                    self.ivars().send(Msg::Blocked);
+                    self.ivars().send(Msg::Failed(LoadError::Blocked));
                 }
                 handler.call((if ok {
                     WKNavigationActionPolicy::Allow
@@ -871,10 +871,13 @@ pub(crate) mod mac {
         }
 
         fn failed(&self, error: &NSError) {
-            self.ivars().send(Msg::Failed {
-                code: error.code(),
-                message: error.localizedDescription().to_string(),
-            });
+            self.ivars().send(Msg::Failed(match error.code() {
+                // Replaced by another navigation, or refused by the delegate.
+                -999 | 102 => return,
+                c if UNREACHABLE.contains(&c) => LoadError::Unreachable,
+                BLOCKED_BY_CONTENT_RULE => LoadError::Blocked,
+                _ => LoadError::Failed(error.localizedDescription().to_string()),
+            }));
         }
     }
 
@@ -1012,7 +1015,7 @@ pub(crate) mod mac {
                         let message = unsafe { error.as_ref() }
                             .map(|e| e.localizedDescription().to_string())
                             .unwrap_or_default();
-                        let _ = tx.unbounded_send(Msg::Failed { code: 0, message });
+                        let _ = tx.unbounded_send(Msg::Failed(LoadError::Failed(message)));
                         return;
                     };
                     unsafe {

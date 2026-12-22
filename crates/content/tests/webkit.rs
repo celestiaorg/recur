@@ -23,6 +23,8 @@ fn main() {
     html_hover_and_select();
     #[cfg(target_os = "macos")]
     mac::html_preview();
+    #[cfg(target_os = "linux")]
+    browser();
     println!("webkit: ok");
 }
 
@@ -151,7 +153,7 @@ document.addEventListener('mousedown',function(e){say('down:'+e.clientX+','+e.cl
                 let window: AnyWindowHandle = window.into();
                 cx.spawn(async move |cx: &mut AsyncApp| {
                     let result = match run(window, &root, &preview, &clicks, &keys, cx).await {
-                        Ok(()) => browser_shot(cx).await,
+                        Ok(()) => super::browser_shot(cx).await,
                         e => e,
                     };
                     match result {
@@ -547,136 +549,6 @@ document.addEventListener('mousedown',function(e){say('down:'+e.clientX+','+e.cl
         println!("html preview: the overlay keeps its clicks");
         Ok(())
     }
-
-    /// A page served on loopback: one HTTP response per connection, with how many requests
-    /// arrived.
-    fn serve(page: String) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-        use std::io::{BufRead as _, BufReader, Write as _};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().expect("addr").port();
-        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counted = hits.clone();
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let mut line = String::new();
-                let _ = BufReader::new(&stream).read_line(&mut line);
-                let path = line.split(' ').nth(1).unwrap_or("/").to_string();
-                let (status, body) = match path.as_str() {
-                    "/" => ("200 OK", page.as_str()),
-                    "/api" => ("500 Internal Server Error", "{}"),
-                    _ => ("404 Not Found", ""),
-                };
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-            }
-        });
-        (port, hits)
-    }
-
-    /// browser_screenshot's renderer: full-page PNGs at each width, the page's log, and no
-    /// request reaching a blocked port.
-    async fn browser_shot(cx: &mut AsyncApp) -> Result<(), String> {
-        use recur_content::browser_shot::{MAX_HEIGHT, VIEWPORT_HEIGHT, capture};
-        let (blocked, blocked_hits) = serve(String::new());
-        let page = format!(
-            r#"<!doctype html><body style="margin:0">
-<div style="height:2000px;background:linear-gradient(#f00,#00f)"></div>
-<img src="/missing.png">
-<script>
-console.error('bad thing', {{a: 1}});
-fetch('/api');
-fetch('http://127.0.0.1:{blocked}/secret').catch(() => {{}});
-Promise.reject(new Error('nope'));
-setTimeout(() => {{ throw new Error('later boom'); }}, 0);
-</script>"#
-        );
-        let (port, _) = serve(page);
-        let dir = std::env::temp_dir().join(format!("recur-shot-{}", std::process::id()));
-        let url = format!("http://127.0.0.1:{port}/");
-        let refused = cx
-            .update(|cx| {
-                capture(
-                    format!("http://localhost:{blocked}/"),
-                    vec![800],
-                    vec![blocked],
-                    dir.clone(),
-                    cx,
-                )
-            })
-            .await;
-        if refused.is_ok() {
-            return Err("a blocked port was loaded".into());
-        }
-        let shots = cx
-            .update(|cx| capture(url, vec![800, 390], vec![blocked], dir.clone(), cx))
-            .await?;
-        for (shot, width) in shots.shots.iter().zip([800u32, 390]) {
-            let path = shot
-                .path
-                .as_ref()
-                .ok_or_else(|| format!("no PNG at {width}: {}", shot.error))?;
-            let img = image::open(path).map_err(|e| e.to_string())?;
-            let (w, h) = (img.width(), img.height());
-            if w != width || h != shot.height || !(2000..=MAX_HEIGHT).contains(&h) {
-                return Err(format!("{width}: a {w}x{h} PNG, height {}", shot.height));
-            }
-            let px = img.to_rgba8();
-            let (top, bottom) = (px.get_pixel(10, 5).0, px.get_pixel(10, 1990).0);
-            if top[0] < 200 || top[2] > 60 || bottom[2] < 200 || bottom[0] > 60 {
-                return Err(format!(
-                    "{width}: the page did not paint: {top:?} {bottom:?}"
-                ));
-            }
-        }
-        let has = |list: &[String], what: &str| list.iter().any(|m| m.contains(what));
-        let checks = [
-            (
-                "console error",
-                has(&shots.console_errors, "bad thing {\"a\":1}"),
-            ),
-            ("rejection", has(&shots.exceptions, "nope")),
-            ("thrown", has(&shots.exceptions, "later boom")),
-            ("fetch 500", has(&shots.failed_requests, "/api 500")),
-            ("missing image", has(&shots.failed_requests, "/missing.png")),
-            ("blocked fetch", has(&shots.failed_requests, "/secret")),
-        ];
-        if let Some((what, _)) = checks.iter().find(|(_, ok)| !ok) {
-            return Err(format!("browser shot: no {what} in {shots:?}"));
-        }
-        if blocked_hits.load(std::sync::atomic::Ordering::SeqCst) != 0 {
-            return Err("a request reached the blocked port".into());
-        }
-        if let Some(s) = shots.shots.iter().find(|s| !s.error.is_empty()) {
-            return Err(format!("a full page noted: {}", s.error));
-        }
-        let (vh, _) = serve(
-            r#"<!doctype html><body style="margin:0"><div style="height:100vh"></div>
-<div style="height:1500px"></div>"#
-                .into(),
-        );
-        let vh = cx
-            .update(|cx| {
-                capture(
-                    format!("http://127.0.0.1:{vh}/"),
-                    vec![800],
-                    vec![blocked],
-                    dir.clone(),
-                    cx,
-                )
-            })
-            .await?;
-        match vh.shots.as_slice() {
-            [s] if s.height == VIEWPORT_HEIGHT && s.path.is_some() && s.error.contains("vh") => {}
-            other => return Err(format!("a 100vh page: {other:?}")),
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-        println!("browser shot: ok");
-        Ok(())
-    }
 }
 
 /// The Linux HTML preview's offscreen page: laid out at the asked size, snapshotted, driven by
@@ -864,4 +736,263 @@ fn html_hover_and_select() {
         &|e| matches!(e, PageEvent::Message(m) if m.contains("changed") && m.contains("\"c\"")),
     );
     println!("html hover and select: ok");
+}
+
+/// A page served on loopback: one HTTP response per connection, with how many
+/// connections arrived.
+fn serve(page: String) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = hits.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            let path = line.split(' ').nth(1).unwrap_or("/").to_string();
+            let (status, body) = match path.as_str() {
+                "/" => ("200 OK", page.as_str()),
+                "/api" => ("500 Internal Server Error", "{}"),
+                _ => ("404 Not Found", ""),
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (port, hits)
+}
+
+/// browser_screenshot's renderer: full-page PNGs at each width, the page's log, and no
+/// request reaching a blocked port.
+async fn browser_shot(cx: &mut gpui_kit::AsyncApp) -> Result<(), String> {
+    use recur_content::browser_shot::{MAX_HEIGHT, VIEWPORT_HEIGHT, capture};
+    let (blocked, blocked_hits) = serve(String::new());
+    let page = format!(
+        r#"<!doctype html><body style="margin:0">
+<div style="height:2000px;background:linear-gradient(#f00,#00f)"></div>
+<img src="/missing.png">
+<script>
+console.error('bad thing', {{a: 1}});
+fetch('/api');
+fetch('http://127.0.0.1:{blocked}/secret').catch(() => {{}});
+Promise.reject(new Error('nope'));
+setTimeout(() => {{ throw new Error('later boom'); }}, 0);
+</script>"#
+    );
+    let (port, _) = serve(page);
+    let dir = std::env::temp_dir().join(format!("recur-shot-{}", std::process::id()));
+    let url = format!("http://127.0.0.1:{port}/");
+    let refused = cx
+        .update(|cx| {
+            capture(
+                format!("http://localhost:{blocked}/"),
+                vec![800],
+                vec![blocked],
+                dir.clone(),
+                cx,
+            )
+        })
+        .await;
+    if refused.is_ok() {
+        return Err("a blocked port was loaded".into());
+    }
+    let shots = cx
+        .update(|cx| capture(url, vec![800, 390], vec![blocked], dir.clone(), cx))
+        .await?;
+    for (shot, width) in shots.shots.iter().zip([800u32, 390]) {
+        let path = shot
+            .path
+            .as_ref()
+            .ok_or_else(|| format!("no PNG at {width}: {}", shot.error))?;
+        let img = image::open(path).map_err(|e| e.to_string())?;
+        let (w, h) = (img.width(), img.height());
+        if w != width || h != shot.height || !(2000..=MAX_HEIGHT).contains(&h) {
+            return Err(format!("{width}: a {w}x{h} PNG, height {}", shot.height));
+        }
+        let px = img.to_rgba8();
+        let (top, bottom) = (px.get_pixel(10, 5).0, px.get_pixel(10, 1990).0);
+        if top[0] < 200 || top[2] > 60 || bottom[2] < 200 || bottom[0] > 60 {
+            return Err(format!(
+                "{width}: the page did not paint: {top:?} {bottom:?}"
+            ));
+        }
+    }
+    let has = |list: &[String], what: &str| list.iter().any(|m| m.contains(what));
+    let checks = [
+        (
+            "console error",
+            has(&shots.console_errors, "bad thing {\"a\":1}"),
+        ),
+        ("rejection", has(&shots.exceptions, "nope")),
+        ("thrown", has(&shots.exceptions, "later boom")),
+        ("fetch 500", has(&shots.failed_requests, "/api 500")),
+        ("missing image", has(&shots.failed_requests, "/missing.png")),
+        ("blocked fetch", has(&shots.failed_requests, "/secret")),
+    ];
+    if let Some((what, _)) = checks.iter().find(|(_, ok)| !ok) {
+        return Err(format!("browser shot: no {what} in {shots:?}"));
+    }
+    if blocked_hits.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+        return Err("a request reached the blocked port".into());
+    }
+    if let Some(s) = shots.shots.iter().find(|s| !s.error.is_empty()) {
+        return Err(format!("a full page noted: {}", s.error));
+    }
+    let (vh, _) = serve(
+        r#"<!doctype html><body style="margin:0"><div style="height:100vh"></div>
+<div style="height:1500px"></div>"#
+            .into(),
+    );
+    let vh = cx
+        .update(|cx| {
+            capture(
+                format!("http://127.0.0.1:{vh}/"),
+                vec![800],
+                vec![blocked],
+                dir.clone(),
+                cx,
+            )
+        })
+        .await?;
+    match vh.shots.as_slice() {
+        [s] if s.height == VIEWPORT_HEIGHT && s.path.is_some() && s.error.contains("vh") => {}
+        other => return Err(format!("a 100vh page: {other:?}")),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("browser shot: ok");
+    Ok(())
+}
+
+/// The browser on Linux, in its own window, and browser_screenshot without one.
+#[cfg(target_os = "linux")]
+fn browser() {
+    gpui_kit::application().run(|cx: &mut gpui_kit::App| {
+        cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
+            let result = match browser_page(cx).await {
+                Ok(()) => browser_shot(cx).await,
+                e => e,
+            };
+            match result {
+                Ok(()) => {
+                    println!("webkit: ok");
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    eprintln!("browser: FAIL: {e}");
+                    std::process::exit(1);
+                }
+            }
+        })
+        .detach();
+    });
+}
+
+/// Loads, captures an element with the picker out of the page's reach, and says why a page does
+/// not load.
+#[cfg(target_os = "linux")]
+async fn browser_page(cx: &mut gpui_kit::AsyncApp) -> Result<(), String> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use gpui_kit::AppContext as _;
+    use recur_content::BrowserEvent;
+    use recur_content::browser::{BrowserPage, BrowserState, LoadError};
+
+    let (blocked, blocked_hits) = serve(String::new());
+    // The picker takes the page's own events, which stand in for a person's here.
+    let (port, _) = serve(format!(
+        r#"<!doctype html><body style="margin:0">
+<button id=b style="position:absolute;left:20px;top:20px;width:100px;height:40px;border:0;background:#f00"></button>
+<script>
+fetch('http://127.0.0.1:{blocked}/secret').catch(() => {{}});
+b.__svelte_meta = {{ loc: {{ file: 'src/App.svelte', line: 7 }} }};
+const handlers = window.webkit && window.webkit.messageHandlers;
+document.title = `${{typeof window.__recurCapture}} ${{!!(handlers && handlers.recurCapture)}}`;
+setInterval(() => {{
+  for (const t of ['pointerdown', 'pointerup'])
+    b.dispatchEvent(new PointerEvent(t, {{ bubbles: true, clientX: 50, clientY: 40, button: 0 }}));
+}}, 100);
+</script>"#
+    ));
+    let page = cx.update(|cx| cx.new(|cx| BrowserPage::new(&[blocked], cx)));
+    let captures = Rc::new(RefCell::new(Vec::new()));
+    let seen = captures.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&page, move |_, ev: &BrowserEvent, _| match ev {
+            BrowserEvent::Captured(c) => seen.borrow_mut().push(Ok(c.clone())),
+            BrowserEvent::CaptureFailed => seen.borrow_mut().push(Err("the snapshot failed")),
+            _ => {}
+        })
+    });
+    let go = |url: String, cx: &mut gpui_kit::AsyncApp| {
+        cx.update(|cx| page.update(cx, |p, cx| p.navigate(&url, cx)))
+    };
+    let until =
+        async |cx: &mut gpui_kit::AsyncApp, what: &str, ok: &dyn Fn(&BrowserState) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let state = cx.update(|cx| page.read(cx).state().clone());
+                if ok(&state) {
+                    return Ok(());
+                }
+                if Instant::now() > deadline {
+                    return Err(format!("timed out waiting for {what}: {state:?}"));
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
+        };
+
+    let url = format!("http://127.0.0.1:{port}/");
+    go(url.clone(), cx);
+    until(cx, "the page, blind to the picker", &|s| {
+        !s.loading && s.url == url && s.title == "undefined false"
+    })
+    .await?;
+    cx.update(|cx| page.update(cx, |p, cx| p.set_picking(true, cx)));
+    until(cx, "a capture", &|_| !captures.borrow().is_empty()).await?;
+    let capture = captures.borrow_mut().remove(0)?;
+    if (capture.pick.tag.as_str(), capture.pick.selector.as_str()) != ("button", "#b")
+        || !capture.source.contains("src/App.svelte")
+    {
+        return Err(format!(
+            "captured {:?} from {}",
+            capture.pick, capture.source
+        ));
+    }
+    let png = image::load_from_memory(&capture.png).map_err(|e| e.to_string())?;
+    let middle = png
+        .to_rgba8()
+        .get_pixel(png.width() / 2, png.height() / 2)
+        .0;
+    if (png.width(), png.height()) != (116, 56) || middle != [255, 0, 0, 255] {
+        return Err(format!(
+            "a {}x{} capture, {middle:?} in its middle",
+            png.width(),
+            png.height()
+        ));
+    }
+
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let nobody = closed.local_addr().map_err(|e| e.to_string())?.port();
+    drop(closed);
+    go(format!("http://127.0.0.1:{nobody}/"), cx);
+    until(cx, "nothing answering", &|s| {
+        s.error == Some(LoadError::Unreachable)
+    })
+    .await?;
+    go(format!("http://localhost:{blocked}/"), cx);
+    until(cx, "a refusal", &|s| s.error == Some(LoadError::Blocked)).await?;
+    if blocked_hits.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+        return Err("a request reached the blocked port".into());
+    }
+    println!("browser page: ok");
+    Ok(())
 }

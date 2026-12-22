@@ -7976,6 +7976,7 @@ dependencies = [
  "recur-view-chat",
  "recur-view-core",
  "recur-view-home",
+ "recur-view-insights",
  "recur-view-observatory",
  "recur-view-palettes",
  "recur-view-projects",
@@ -8245,6 +8246,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "recur-provider-acp"
+version = "0.7.2"
+dependencies = [
+ "async-trait",
+ "parking_lot",
+ "recur-agent",
+ "recur-domain",
+ "recur-exec",
+ "rustix",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "recur-provider-chatgpt"
 version = "0.7.2"
 dependencies = [
@@ -8376,6 +8395,7 @@ dependencies = [
  "recur-lsp",
  "recur-platform",
  "recur-project",
+ "recur-provider-acp",
  "recur-provider-chatgpt",
  "recur-provider-claude",
  "recur-provider-codex",
@@ -8618,6 +8638,20 @@ dependencies = [
  "recur-view-workspace",
  "serde_json",
  "smallvec",
+]
+
+[[package]]
+name = "recur-view-insights"
+version = "0.7.2"
+dependencies = [
+ "chrono",
+ "gpui-kit",
+ "gpui-pre",
+ "recur-app",
+ "recur-services",
+ "recur-ui",
+ "recur-view-core",
+ "recur-view-widgets",
 ]
 
 [[package]]

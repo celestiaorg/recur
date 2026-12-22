@@ -5,6 +5,7 @@
 mod artifacts;
 mod briefing;
 mod browser;
+mod bundles;
 mod chat;
 mod children;
 mod findings;
@@ -21,6 +22,7 @@ pub use briefing::{
     MessageWorkspaceTool, PresentWorkspaceTool, ReadWorkspaceTool,
 };
 pub use browser::{BrowserScreenshotTool, browser_shots_result, parse_widths};
+pub use bundles::{InstallBundleTool, ReloadBundlesTool};
 pub use chat::{
     AskUserTool, OpenPrTool, PermissionRequestTool, RenameBranchTool, RenameSessionTool,
     RenameWorkspaceTool, SwitchModeTool, marshal_permission_verdict,

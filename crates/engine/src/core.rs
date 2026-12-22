@@ -267,6 +267,7 @@ pub struct Engine {
     pub(crate) interrupted_chats: Mutex<Vec<crate::chat::recover::InterruptedChat>>,
     /// Scheduled workspaces whose first turn settled into "waiting".
     pub(crate) schedule_wait: Mutex<HashSet<String>>,
+    pub(crate) watchers: Mutex<crate::schedules::watch::Watchers>,
 
     /// The UI's browser_screenshot renderer.
     pub(crate) browser_capture: Mutex<Option<crate::browser::BrowserHook>>,
@@ -383,6 +384,7 @@ impl Engine {
                 interrupted_chats: Mutex::new(Vec::new()),
                 schedule_wait: Mutex::new(HashSet::new()),
                 browser_capture: Mutex::new(None),
+                watchers: Mutex::default(),
                 tasks: Tasks::default(),
                 hooks: Mutex::new(TestHooks::default()),
             }

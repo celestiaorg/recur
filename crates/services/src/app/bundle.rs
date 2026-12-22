@@ -57,6 +57,7 @@ fn catalog_stamp(user: &str, def: &str) -> String {
             .filter_map(|e| e.ok())
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .map(|e| e.file_name())
+            .filter(|n| !n.to_string_lossy().starts_with('.'))
             .collect();
         names.sort();
         for name in names {
@@ -422,7 +423,8 @@ impl AppServices {
             rc.update_base_method = effective_update_base_method(p, &self.store().settings())
                 .as_str()
                 .to_owned();
-            rc.conventional_commits = p.conventional_commits;
+            rc.conventional_commits =
+                recur_domain::effective_conventional_commits(p, &self.store().settings());
         }
         rc.surface = match rc.surface.trim().to_lowercase().as_str() {
             "local_pr" | "local-pr" | "local" => "local_pr",

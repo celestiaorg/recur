@@ -1,8 +1,8 @@
 //! The engine-backed services over [`recur_engine::Engine`].
 //!
 //! [`AppServices`] is the composition root: it registers the shipped agent providers
-//! (Claude Code, Codex, Cursor, ChatGPT and one compatible provider per configured
-//! endpoint), the GitHub forge and the GitHub Issues and Linear trackers under their
+//! (Claude Code, Codex, Cursor, ChatGPT, one per ACP agent and one compatible
+//! provider per configured endpoint), the GitHub forge and the GitHub Issues and Linear trackers under their
 //! persisted ids, builds the engine, bridges its bus onto [`AppEvent`]s, and answers
 //! every trait in [`crate::api`].
 //!
@@ -44,6 +44,7 @@ use recur_engine::registry::{ForgeRegistry, ProviderRegistry, TrackerRegistry};
 use recur_engine::{Engine, GitSetup};
 use recur_forge::Forge;
 use recur_issues::IssueTracker;
+use recur_provider_acp::{AcpConfig, AcpProvider};
 use recur_provider_chatgpt::ChatGPTProvider;
 use recur_provider_claude::{ClaudeConfig, ClaudeProvider};
 use recur_provider_codex::{CodexConfig, CodexProvider};
@@ -109,6 +110,20 @@ impl AppConfig {
     }
 }
 
+/// `$CLAUDE_CONFIG_DIR/projects`, else `<home>/.claude/projects`; empty
+/// when neither is known.
+fn claude_projects_dir(home: Option<&Path>) -> PathBuf {
+    let root = match (std::env::var_os("CLAUDE_CONFIG_DIR"), home) {
+        (Some(dir), None) if !dir.is_empty() => PathBuf::from(dir),
+        (_, Some(home)) => home.join(".claude"),
+        _ => match recur_project::home::user_home_dir() {
+            Ok(home) => Path::new(&home).join(".claude"),
+            Err(_) => return PathBuf::new(),
+        },
+    };
+    root.join("projects")
+}
+
 /// Overrides for tests. Production uses the defaults.
 #[derive(Default)]
 pub struct AppOptions {
@@ -121,6 +136,10 @@ pub struct AppOptions {
     pub trackers: Option<Vec<Arc<dyn IssueTracker>>>,
     /// The worktree root and boot git alert; `None` probes git.
     pub git: Option<GitSetup>,
+    /// Replaces the registered ACP agents; `None` = every
+    /// [`recur_domain::ACP_AGENTS`] entry. Tests pass `Some(&[])` so no real
+    /// `agy` or `opencode` on `PATH` is spawned.
+    pub acp_agents: Option<&'static [recur_domain::AcpAgent]>,
 }
 
 /// The shipped providers, kept typed for the Settings probes the
@@ -130,6 +149,8 @@ struct Providers {
     cursor: Arc<CursorProvider>,
     codex: Arc<CodexProvider>,
     chatgpt: Arc<ChatGPTProvider>,
+    /// One per [`recur_domain::ACP_AGENTS`] entry, in that order.
+    acp: Vec<Arc<AcpProvider>>,
     /// One per Settings compatible endpoint, by id, with the name its picker
     /// label was built from.
     compatible: Mutex<Vec<(String, String, Arc<CompatibleProvider>)>>,
@@ -179,6 +200,7 @@ impl AppServices {
         let providers = Providers {
             claude: Arc::new(ClaudeProvider::new(ClaudeConfig {
                 turn_pid_dir: config.data_dir.join("claude-turns"),
+                projects_dir: claude_projects_dir(config.home.as_deref()),
                 ..Default::default()
             })),
             cursor: Arc::new(CursorProvider::new(CursorConfig {
@@ -190,13 +212,27 @@ impl AppServices {
                 data_dir: config.data_dir.clone(),
                 home: None,
                 settings: settings.clone(),
-                env_scrub,
+                env_scrub: env_scrub.clone(),
                 seed_auth_from: None,
             })),
             chatgpt: Arc::new(ChatGPTProvider::new(
                 config.data_dir.clone(),
                 settings.clone(),
             )),
+            acp: opts
+                .acp_agents
+                .unwrap_or(recur_domain::ACP_AGENTS)
+                .iter()
+                .map(|a| {
+                    Arc::new(AcpProvider::new(
+                        a,
+                        AcpConfig {
+                            data_dir: config.data_dir.clone(),
+                            env_scrub: env_scrub.clone(),
+                        },
+                    ))
+                })
+                .collect(),
             compatible: Mutex::new(Vec::new()),
         };
         providers.claude.reap_stale_turns().await;
@@ -359,8 +395,8 @@ impl AppServices {
     }
 
     /// The boot work that runs once the bus reaches the UI: the git and
-    /// Cursor bridge checks, scheduled prompts, auto-resume, the PR sweep and
-    /// the provider usage poller.
+    /// Cursor bridge checks, scheduled prompts, auto-resume, the PR sweep,
+    /// the provider usage poller and the Insights tool call backfill.
     pub async fn start(self: &Arc<Self>) {
         self.engine.check_git();
         self.check_cursor_bridge();
@@ -372,6 +408,15 @@ impl AppServices {
         let eng = Arc::clone(&self.engine);
         tokio::spawn(async move { eng.run_pr_sweep().await });
         self.usage.start();
+        // A plain thread: quitting should not wait on a runtime's blocking pool.
+        let store = Arc::clone(&self.engine.store);
+        let _ = std::thread::Builder::new()
+            .name("tool-call-backfill".into())
+            .spawn(move || {
+                if let Err(e) = store.backfill_tool_calls() {
+                    tracing::warn!("tool call backfill: {e}");
+                }
+            });
     }
 
     /// Installs the UI's browser_screenshot renderer (`recur_engine::browser`).
@@ -433,6 +478,7 @@ impl Providers {
             self.codex.clone(),
             self.chatgpt.clone(),
         ];
+        out.extend(self.acp.iter().map(|p| p.clone() as Arc<dyn Provider>));
         for (_, _, p) in self.compatible.lock().iter() {
             out.push(p.clone());
         }

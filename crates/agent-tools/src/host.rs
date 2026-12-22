@@ -96,12 +96,16 @@ pub struct BackgroundRequest {
 /// the engine's defaults (machine zone, Settings model, project base).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScheduleRequest {
+    /// An existing schedule to replace; empty creates one.
+    pub id: String,
     pub name: String,
     pub prompt: String,
     pub cadence: String,
     pub date: String,
     pub time: String,
     pub cron: String,
+    /// The watch cadence's shell command.
+    pub command: String,
     pub time_zone: String,
     pub mode: String,
     pub model: String,
@@ -532,6 +536,24 @@ pub trait Host: Send + Sync {
         _req: BackgroundRequest,
     ) -> Result<String, HostError> {
         Err(HostError::new("no terminals"))
+    }
+
+    /// Lints a worktree bundle directory and, once the human approves,
+    /// copies it into the user bundles root and reloads bundles.
+    async fn install_bundle(
+        &self,
+        _cancel: &CancellationToken,
+        _ws: &str,
+        _agent: &str,
+        _path: &str,
+    ) -> Result<String, HostError> {
+        Err(HostError::new("bundles are not available in this session"))
+    }
+
+    /// Reloads bundles; the result lists installed workflows, roles,
+    /// policies and skipped packs.
+    async fn reload_bundles(&self, _ws: &str, _agent: &str) -> Result<String, HostError> {
+        Err(HostError::new("bundles are not available in this session"))
     }
 
     /// Stops a background process. Tabs the user opened are refused.

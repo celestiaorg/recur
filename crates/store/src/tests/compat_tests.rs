@@ -274,12 +274,14 @@ fn go_db_reads_back_identically() {
 }
 
 /// Writing every loaded row back through recur-store leaves every table of
-/// the Go-written database unchanged.
+/// the Go-written database unchanged (after the migrations newer than the
+/// Go app, which may add columns).
 #[test]
 fn rust_rewrite_of_go_db_changes_nothing() {
     isolated_home("rust_rewrite_of_go_db_changes_nothing", || {
         let dir = tmp();
         let path = copy_db("go_store.db", dir.path());
+        Store::open(&path).unwrap().close().unwrap();
         let before = table_dump(&path);
         let st = Store::open(&path).unwrap();
         let snapshot = {
@@ -341,7 +343,19 @@ fn rust_rewrite_of_go_db_changes_nothing() {
         st.close().unwrap();
         let after = table_dump(&path);
         for (t, rows) in &before {
-            assert_eq!(rows, &after[t], "table {t}");
+            let width = rows.first().map_or(0, Vec::len);
+            let kept: Vec<Vec<String>> = after[t]
+                .iter()
+                .map(|r| {
+                    let (old, added) = r.split_at(width);
+                    assert!(
+                        added.iter().all(|v| v == "NULL"),
+                        "table {t}: a migration-added column was filled"
+                    );
+                    old.to_vec()
+                })
+                .collect();
+            assert_eq!(rows, &kept, "table {t}");
         }
     });
 }

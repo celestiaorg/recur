@@ -30,7 +30,7 @@ use recur_ui::shadow::{css_box_shadow, with_shadow};
 use recur_ui::style::{self, focus_ring, is_focus_visible};
 use recur_ui::text::{LineHeight, TextStyled, text};
 use recur_ui::tooltip::titled;
-use recur_ui::widgets::{Axis, Edge, resize_handle};
+use recur_ui::widgets::{Axis, Edge, ToastKind, resize_handle};
 use recur_ui::{Color, IconName, Theme, icon, rgba};
 use recur_view_core::modes::workspace_is_running;
 use recur_view_core::pr::{pr_chat_host_running_count, pr_chat_host_unseen_count};
@@ -40,7 +40,7 @@ use recur_view_core::workspace_nav::{
     scroll_delta_to_reveal, split_scheduled, unique_refs,
 };
 use recur_view_core::{
-    AppState, ScanKind, ScheduleEditorRequest, ViewContext, ViewName, call, place_id,
+    AppState, ScanKind, ScheduleEditorRequest, ViewContext, ViewName, call, place_id, toast,
 };
 
 use crate::drag::Drag;
@@ -150,15 +150,16 @@ pub struct Sidebar {
     armed: Option<String>,
     arm_seq: u64,
     arm_ready: u64,
-    /// A confirm click landed while the arm's inspect was still running.
-    arm_queued: bool,
+    /// Workspaces confirmed while the arm's inspect was still running, with the risk on show
+    /// at that click. The confirm stands wherever the pointer goes next.
+    arm_queued: HashMap<String, String>,
     arm_timer: Option<Task<()>>,
-    arm_task: Option<Task<()>>,
     remove_echo: bool,
     risk: HashMap<String, String>,
     risk_gen: HashMap<String, u64>,
     risk_inflight: HashSet<String>,
-    removing: Option<String>,
+    /// The clicks of one multi-click removed a row, so the rest may land on the row below.
+    removed_in_run: bool,
     show_timer: Option<Task<()>>,
     hide_timer: Option<Task<()>>,
     edge_hover: bool,
@@ -243,14 +244,13 @@ impl Sidebar {
             armed: None,
             arm_seq: 0,
             arm_ready: 0,
-            arm_queued: false,
+            arm_queued: HashMap::new(),
             arm_timer: None,
-            arm_task: None,
             remove_echo: false,
             risk: HashMap::new(),
             risk_gen: HashMap::new(),
             risk_inflight: HashSet::new(),
-            removing: None,
+            removed_in_run: false,
             show_timer: None,
             hide_timer: None,
             edge_hover: false,
@@ -1122,7 +1122,8 @@ impl Sidebar {
 
     // ---- remove (two-click) ----
 
-    fn fetch_risk(&mut self, id: &str, cx: &mut Context<Self>) -> Task<bool> {
+    /// Whether the inspect answered; `None` once a newer one replaced it.
+    fn fetch_risk(&mut self, id: &str, cx: &mut Context<Self>) -> Task<Option<bool>> {
         let gen_ = {
             let g = self.risk_gen.entry(id.to_string()).or_default();
             *g += 1;
@@ -1135,22 +1136,22 @@ impl Sidebar {
             let res = services.workspaces.workspace_discard_risk(&id).await;
             this.update(cx, |this, cx| {
                 if this.risk_gen.get(&id) != Some(&gen_) {
-                    return false;
+                    return None;
                 }
                 this.risk_inflight.remove(&id);
                 match res {
                     Ok(risk) => {
                         this.risk.insert(id, risk);
                         cx.notify();
-                        true
+                        Some(true)
                     }
                     Err(_) => {
                         this.risk.remove(&id);
-                        false
+                        Some(false)
                     }
                 }
             })
-            .unwrap_or(false)
+            .unwrap_or(None)
         })
     }
 
@@ -1167,14 +1168,32 @@ impl Sidebar {
         self.arm_seq += 1;
         let token = self.arm_seq;
         self.armed = Some(id.to_string());
+        self.arm_timer = None;
         self.arm_ready = 0;
-        self.arm_queued = false;
         self.sync_peek_lock(cx);
         let fetch = self.fetch_risk(id, cx);
         let id = id.to_string();
-        self.arm_task = Some(cx.spawn(async move |this, cx| {
-            let ok = fetch.await;
+        cx.spawn(async move |this, cx| {
+            let Some(ok) = fetch.await else { return };
             let _ = this.update(cx, |this, cx| {
+                let risk = this.risk.get(&id).cloned().unwrap_or_default();
+                // A queued confirm goes through only when there is nothing to lose beyond what
+                // it saw; otherwise it says why not, and the button stays armed.
+                if let Some(seen) = this.arm_queued.remove(&id) {
+                    if ok && (risk.is_empty() || risk == seen) {
+                        this.commit_remove(&id, cx);
+                        return;
+                    }
+                    let state = this.state.read(cx);
+                    let name = state.workspace(&id).map_or(id.as_str(), |w| &w.short);
+                    let why = if ok {
+                        format!("“{name}” not removed: {risk}. Confirm again to remove it.")
+                    } else {
+                        format!("“{name}” not removed: could not check for unsaved work")
+                    };
+                    toast(ToastKind::Error, why, cx);
+                    cx.notify();
+                }
                 if token != this.arm_seq || this.armed.as_deref() != Some(&id) {
                     return;
                 }
@@ -1183,18 +1202,11 @@ impl Sidebar {
                     return;
                 }
                 this.arm_ready = token;
-                // A queued confirm goes through only when there is nothing to lose; otherwise
-                // the button stays armed so the risk shows before the next click.
-                if std::mem::take(&mut this.arm_queued)
-                    && this.risk.get(&id).is_none_or(|r| r.is_empty())
-                {
-                    this.commit_remove(&id, cx);
-                    return;
-                }
                 this.restart_arm_timer(&id, cx);
                 cx.notify();
             });
-        }));
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1204,51 +1216,59 @@ impl Sidebar {
             cx.notify();
         }
         self.arm_ready = 0;
-        self.arm_queued = false;
         self.sync_peek_lock(cx);
     }
 
+    /// The confirm state expires, but never under the pointer: a click there would arm again
+    /// instead of removing. Leaving the row disarms it.
     fn restart_arm_timer(&mut self, id: &str, cx: &mut Context<Self>) {
-        let id = id.to_string();
+        let key = format!("row:{id}");
         self.arm_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(REMOVE_ARM).await;
-            let _ = this.update(cx, |this, cx| {
-                this.arm_timer = None;
-                if this.armed.as_deref() == Some(&id) {
-                    this.armed = None;
-                    this.arm_ready = 0;
-                    this.sync_peek_lock(cx);
-                    cx.notify();
+            loop {
+                cx.background_executor().timer(REMOVE_ARM).await;
+                let held = this.update(cx, |this, cx| {
+                    let held = this.hover_key(&key);
+                    if !held {
+                        this.clear_armed(cx);
+                    }
+                    held
+                });
+                if !held.unwrap_or(false) {
+                    return;
                 }
-            });
+            }
         }));
     }
 
     fn commit_remove(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.clear_armed(cx);
-        self.removing = Some(id.to_string());
+        if self.armed.as_deref() == Some(id) {
+            self.clear_armed(cx);
+        }
+        self.removed_in_run = true;
         self.risk.remove(id);
-        let task = self.state.update(cx, |s, cx| s.remove_workspace(id, cx));
-        let id = id.to_string();
-        cx.spawn(async move |this, cx| {
-            task.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.removing.as_deref() == Some(&id) {
-                    this.removing = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.state
+            .update(cx, |s, cx| s.remove_workspace(id, cx))
+            .detach();
     }
 
-    pub(crate) fn armed(&self) -> Option<&str> {
-        self.armed.as_deref()
+    /// Armed, or confirmed and waiting for its inspect.
+    pub(crate) fn remove_armed(&self, id: &str) -> bool {
+        self.armed.as_deref() == Some(id) || self.arm_queued.contains_key(id)
+    }
+
+    /// The pointer left the row: disarm it, unless it was already confirmed.
+    pub(crate) fn on_remove_leave(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.armed.as_deref() == Some(id) && !self.arm_queued.contains_key(id) {
+            self.clear_armed(cx);
+        }
     }
 
     pub(crate) fn remove_title(&self, id: &str, can: bool) -> String {
         if !can {
             return "Stop the workspace first".into();
+        }
+        if self.arm_queued.contains_key(id) {
+            return "Removing".into();
         }
         if self.armed.as_deref() != Some(id) {
             return "Remove".into();
@@ -1260,7 +1280,7 @@ impl Sidebar {
     }
 
     pub(crate) fn on_remove_pointer_up(&mut self, id: &str, can: bool, cx: &mut Context<Self>) {
-        if !can || self.removing.is_some() || self.armed.as_deref() != Some(id) {
+        if !can || self.armed.as_deref() != Some(id) {
             return;
         }
         if self.arm_ready != self.arm_seq {
@@ -1275,19 +1295,33 @@ impl Sidebar {
         self.commit_remove(id, cx);
     }
 
-    pub(crate) fn on_remove_click(&mut self, id: &str, can: bool, cx: &mut Context<Self>) {
+    /// `clicks` is the click's place in a multi-click.
+    pub(crate) fn on_remove_click(
+        &mut self,
+        id: &str,
+        can: bool,
+        clicks: usize,
+        cx: &mut Context<Self>,
+    ) {
         if std::mem::take(&mut self.remove_echo) {
             return;
         }
-        if !can || self.removing.is_some() {
+        if clicks <= 1 {
+            self.removed_in_run = false;
+        }
+        if !can || self.arm_queued.contains_key(id) {
             return;
         }
         if self.armed.as_deref() != Some(id) {
-            self.arm_remove(id, cx);
+            if !self.removed_in_run {
+                self.arm_remove(id, cx);
+            }
             return;
         }
         if self.arm_ready != self.arm_seq {
-            self.arm_queued = true;
+            let seen = self.risk.get(id).cloned().unwrap_or_default();
+            self.arm_queued.insert(id.to_string(), seen);
+            cx.notify();
             return;
         }
         self.commit_remove(id, cx);

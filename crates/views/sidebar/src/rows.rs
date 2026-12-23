@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, App, ClickEvent, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use recur_domain::{Pr, Project, Workspace};
@@ -336,7 +336,7 @@ impl Sidebar {
         let merged = merged_ws || life == Some(PrLifecycle::Merged);
         let offline = rc.offline(&id);
         let can_rm = !offline && workspace_can_remove(Some(l), rc.running.contains(&id));
-        let armed = live && self.armed() == Some(id.as_str());
+        let armed = live && self.remove_armed(&id);
         let on = rc.task_on(&id);
         let hovered = live && self.hover_key(&key);
         let focus_within = live
@@ -581,8 +581,8 @@ impl Sidebar {
                         this.on_remove_pointer_up(&up_id, can_rm, cx)
                     }),
                 )
-                .on_click(cx.guarded_listener(move |this, _, _, cx| {
-                    this.on_remove_click(&click_id, can_rm, cx)
+                .on_click(cx.guarded_listener(move |this, e: &ClickEvent, _, cx| {
+                    this.on_remove_click(&click_id, can_rm, e.click_count(), cx)
                 }))
                 .child(icon(IconName::Trash).size(px(12.)));
             if !can_rm {
@@ -609,8 +609,8 @@ impl Sidebar {
                     if can_rm {
                         this.prefetch_risk(&hover_id, cx);
                     }
-                } else if this.armed() == Some(hover_id.as_str()) {
-                    this.clear_armed(cx);
+                } else {
+                    this.on_remove_leave(&hover_id, cx);
                 }
             }))
             .into_any_element()

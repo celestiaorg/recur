@@ -163,6 +163,23 @@ impl H<'_> {
         self.settle();
     }
 
+    /// The `n`th click of a multi-click.
+    fn nth_click(&mut self, position: gpui_kit::Point<Pixels>, n: usize) {
+        self.cx.simulate_event(gpui_kit::MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: n,
+            ..Default::default()
+        });
+        self.cx.simulate_event(gpui_kit::MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: n,
+            ..Default::default()
+        });
+        self.settle();
+    }
+
     fn right_click(&mut self, sel: &str) {
         let p = self.at(sel);
         self.cx.simulate_mouse_move(p, None, Modifiers::none());
@@ -526,6 +543,276 @@ fn hover_remove_confirm_during_inspect_removes_a_clean_workspace(cx: &mut TestAp
 #[gpui_kit::test]
 fn hover_remove_confirm_during_inspect_keeps_a_risky_workspace_armed(cx: &mut TestAppContext) {
     assert!(!confirm_during_inspect(cx, "2 uncommitted files"));
+}
+
+/// The confirm state holds while the pointer rests on the row, here and on another machine, so
+/// a slow second click still removes. Leaving the row disarms it.
+#[gpui_kit::test]
+fn hover_remove_stays_armed_until_the_pointer_leaves(cx: &mut TestAppContext) {
+    let (b, _, _) = joined();
+    b.with_seed(|s| {
+        let idle = s.workspace(PR_OPEN).unwrap().state.clone();
+        s.workspace_mut(MOVED).unwrap().state = idle;
+    });
+    let mut h = boot(cx, b, LocalStorage::in_memory());
+    h.cx.simulate_resize(gpui_kit::size(px(1200.), px(2400.)));
+    for id in [PR_OPEN, MOVED] {
+        let (row, rm) = (format!("row:{id}"), format!("rm:{id}"));
+        h.hover(&row);
+        h.click(&rm);
+        h.hover("ph:storefront");
+        h.hover(&row);
+        let p = h.at(&rm);
+        h.click(&rm);
+        assert!(h.has(&row), "{id}: leaving disarmed it");
+        for _ in 0..3 {
+            h.wait(3100);
+        }
+        h.cx.simulate_click(p, Modifiers::none());
+        h.settle();
+        assert!(!h.has(&row), "{id}: one click on the confirm state removes");
+    }
+}
+
+/// Armed from the keyboard there is no pointer to leave the row, so the confirm state expires.
+#[gpui_kit::test]
+fn keyboard_armed_remove_expires(cx: &mut TestAppContext) {
+    let mut h = boot(
+        cx,
+        bridge(json!({}), Overrides::default()),
+        LocalStorage::in_memory(),
+    );
+    h.hover(&format!("row:{PR_OPEN}"));
+    h.click(&format!("rm:{PR_OPEN}"));
+    h.hover("ph:storefront");
+    let enter = |h: &mut H| {
+        h.keys("enter");
+        h.cx.simulate_event(gpui_kit::KeyUpEvent {
+            keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+        });
+        h.settle();
+    };
+    enter(&mut h);
+    h.wait(3100);
+    enter(&mut h);
+    assert!(
+        h.has(&format!("row:{PR_OPEN}")),
+        "expired, so it armed again"
+    );
+    enter(&mut h);
+    assert!(!h.has(&format!("row:{PR_OPEN}")));
+}
+
+/// A confirm click during the arm's inspect goes through when the risk it finds is the one the
+/// button already showed.
+#[gpui_kit::test]
+fn hover_remove_confirm_during_inspect_accepts_the_risk_it_showed(cx: &mut TestAppContext) {
+    let held = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let h2 = held.clone();
+    let opts = Overrides::default().workspace_discard_risk(move |_, _| {
+        let (answer, release) = hold();
+        h2.lock().unwrap().push(release);
+        answer
+    });
+    let mut h = boot(cx, bridge(json!({}), opts), LocalStorage::in_memory());
+    let answer = |h: &mut H| {
+        for r in held.lock().unwrap().drain(..) {
+            r.send(Ok("2 uncommitted files".to_string()));
+        }
+        h.settle();
+    };
+    h.hover(&format!("row:{PR_OPEN}"));
+    answer(&mut h);
+    h.click(&format!("rm:{PR_OPEN}"));
+    h.click(&format!("rm:{PR_OPEN}"));
+    assert!(h.has(&format!("row:{PR_OPEN}")));
+    answer(&mut h);
+    assert!(!h.has(&format!("row:{PR_OPEN}")));
+}
+
+/// Two quick clicks are a decision: moving on to the next row, or removing that one too, while
+/// the inspect or the removal still runs loses neither.
+#[gpui_kit::test]
+fn quick_removes_survive_moving_on(cx: &mut TestAppContext) {
+    let risks = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let removals = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (r2, m2) = (risks.clone(), removals.clone());
+    let opts = Overrides::default()
+        .workspace_discard_risk(move |_, _| {
+            let (answer, release) = hold();
+            r2.lock().unwrap().push(release);
+            answer
+        })
+        .remove_workspace(move |_, _| {
+            let (answer, release) = hold();
+            m2.lock().unwrap().push(release);
+            answer
+        });
+    let (b, _, _) = joined_with(opts);
+    b.with_seed(|s| {
+        let idle = s.workspace(PR_OPEN).unwrap().state.clone();
+        s.workspace_mut(MOVED).unwrap().state = idle;
+    });
+    let mut h = boot(cx, b, LocalStorage::in_memory());
+    h.cx.simulate_resize(gpui_kit::size(px(1200.), px(2400.)));
+    let answer = |h: &mut H| {
+        for r in risks.lock().unwrap().drain(..) {
+            r.send(Ok(String::new()));
+        }
+        h.settle();
+    };
+    let twice = |h: &mut H, id: &str| {
+        h.hover(&format!("row:{id}"));
+        h.click(&format!("rm:{id}"));
+        h.click(&format!("rm:{id}"));
+    };
+
+    twice(&mut h, PR_OPEN);
+    twice(&mut h, MOVED);
+    h.hover("ph:storefront");
+    answer(&mut h);
+    assert!(!h.has(&format!("row:{PR_OPEN}")), "the first");
+    assert!(!h.has(&format!("row:{MOVED}")), "and the second");
+    assert_eq!(removals.lock().unwrap().len(), 2);
+}
+
+/// A queued removal that lands between the two clicks on another row does not swallow the second.
+#[gpui_kit::test]
+fn a_removal_landing_mid_double_click_keeps_the_other_confirm(cx: &mut TestAppContext) {
+    let risks = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let r2 = risks.clone();
+    let opts = Overrides::default().workspace_discard_risk(move |_, _| {
+        let (answer, release) = hold();
+        r2.lock().unwrap().push(release);
+        answer
+    });
+    let (b, _, _) = joined_with(opts);
+    b.with_seed(|s| {
+        let idle = s.workspace(PR_OPEN).unwrap().state.clone();
+        s.workspace_mut(MOVED).unwrap().state = idle;
+    });
+    let mut h = boot(cx, b, LocalStorage::in_memory());
+    h.cx.simulate_resize(gpui_kit::size(px(1200.), px(2400.)));
+    let mut rows = [PR_OPEN, MOVED];
+    rows.sort_by_key(|id| h.at(&format!("row:{id}")).y);
+    let [upper, lower] = rows;
+    let answer = |h: &mut H, held: Vec<recur_services::fake::Release<_>>| {
+        for r in held {
+            r.send(Ok(String::new()));
+        }
+        h.settle();
+    };
+
+    h.hover(&format!("row:{lower}"));
+    let p = h.at(&format!("rm:{lower}"));
+    h.nth_click(p, 1);
+    h.nth_click(p, 2);
+    let first = std::mem::take(&mut *risks.lock().unwrap());
+
+    h.hover(&format!("row:{upper}"));
+    let p = h.at(&format!("rm:{upper}"));
+    h.nth_click(p, 1);
+    answer(&mut h, first);
+    assert!(!h.has(&format!("row:{lower}")));
+    h.nth_click(p, 2);
+    let second = std::mem::take(&mut *risks.lock().unwrap());
+    answer(&mut h, second);
+    assert!(!h.has(&format!("row:{upper}")));
+}
+
+/// A quick confirm the inspect turns down says so, wherever the pointer went.
+#[gpui_kit::test]
+fn a_quick_confirm_turned_down_says_why(cx: &mut TestAppContext) {
+    for (answer, why) in [
+        (Ok("2 uncommitted files".to_string()), "2 uncommitted files"),
+        (
+            Err(recur_services::Error::from_display("gone")),
+            "could not check",
+        ),
+    ] {
+        let held = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let h2 = held.clone();
+        let opts = Overrides::default().workspace_discard_risk(move |_, _| {
+            let (answer, release) = hold();
+            h2.lock().unwrap().push(release);
+            answer
+        });
+        let mut h = boot(cx, bridge(json!({}), opts), LocalStorage::in_memory());
+        h.hover(&format!("row:{PR_OPEN}"));
+        h.click(&format!("rm:{PR_OPEN}"));
+        h.click(&format!("rm:{PR_OPEN}"));
+        h.hover("ph:storefront");
+        for r in held.lock().unwrap().drain(..) {
+            r.send(answer.clone());
+        }
+        h.settle();
+        assert!(h.has(&format!("row:{PR_OPEN}")));
+        let name = h.read(|s| s.workspace(PR_OPEN).unwrap().short.clone());
+        let said = h.cx.update(|_, cx| {
+            ToastStore::global(cx)
+                .read(cx)
+                .toasts()
+                .iter()
+                .any(|t| t.text.contains(why) && t.text.contains(&name))
+        });
+        assert!(said, "{why}");
+    }
+}
+
+/// The rest of a multi-click that removed a row lands on the row that slid under the pointer:
+/// it must not remove that one too.
+#[gpui_kit::test]
+fn extra_clicks_do_not_remove_the_next_row(cx: &mut TestAppContext) {
+    let mut h = boot(
+        cx,
+        bridge(json!({}), Overrides::default()),
+        LocalStorage::in_memory(),
+    );
+    h.state.update(h.cx, |s, cx| {
+        let idle = s.workspace(PR_OPEN).unwrap().state.clone();
+        for w in s.workspaces.iter_mut().filter(|w| !w.is_main) {
+            w.state = idle.clone();
+        }
+        cx.notify();
+    });
+    let count = |h: &mut H| h.read(|s| s.workspaces.iter().filter(|w| !w.archived).count());
+    let mut rows = storefront_rows(&mut h);
+    rows.retain(|r| r.starts_with("LOOP"));
+    let (first, next) = (rows[0].clone(), rows[1].clone());
+    h.hover(&format!("row:{first}"));
+    let p = h.at(&format!("rm:{first}"));
+    let before = count(&mut h);
+    for n in 1..=6 {
+        h.nth_click(p, n);
+    }
+    assert!(!h.has(&format!("row:{first}")));
+    assert!(h.has(&format!("rm:{next}")), "it is under the pointer");
+    assert_eq!(count(&mut h), before - 1);
+    h.click(&format!("rm:{next}"));
+    h.click(&format!("rm:{next}"));
+    assert!(
+        !h.has(&format!("row:{next}")),
+        "a fresh click works at once"
+    );
+}
+
+/// A removal still on its way does not block the next one.
+#[gpui_kit::test]
+fn a_slow_removal_does_not_block_another(cx: &mut TestAppContext) {
+    let opts = Overrides::default().remove_workspace(move |_, _| hold().0);
+    let (b, _, _) = joined_with(opts);
+    b.with_seed(|s| {
+        let idle = s.workspace(PR_OPEN).unwrap().state.clone();
+        s.workspace_mut(MOVED).unwrap().state = idle;
+    });
+    let mut h = boot(cx, b, LocalStorage::in_memory());
+    h.cx.simulate_resize(gpui_kit::size(px(1200.), px(2400.)));
+    for id in [PR_OPEN, MOVED] {
+        h.hover(&format!("row:{id}"));
+        h.click(&format!("rm:{id}"));
+        h.click(&format!("rm:{id}"));
+        assert!(!h.has(&format!("row:{id}")), "{id}");
+    }
 }
 
 #[gpui_kit::test]

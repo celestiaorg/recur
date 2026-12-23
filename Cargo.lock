@@ -9874,6 +9874,7 @@ dependencies = [
  "recur-agent",
  "recur-app",
  "recur-code",
+ "recur-content",
  "recur-domain",
  "recur-editor",
  "recur-services",
@@ -9889,6 +9890,7 @@ dependencies = [
  "recur-view-settings",
  "recur-view-widgets",
  "recur-view-workspace",
+ "resvg 0.46.0",
  "serde_json",
 ]
 

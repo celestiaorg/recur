@@ -4,6 +4,7 @@
 
 use base64::Engine as _;
 use recur_ui::Tokens;
+use resvg::tiny_skia;
 
 /// `parseHexColor`: `#rgb` / `#rrggbb` as lowercase `#rrggbb`, else empty.
 pub fn parse_hex_color(color: &str) -> String {
@@ -48,9 +49,33 @@ pub fn color_to_hex(color: &str, t: &Tokens) -> String {
 
 const PIC_SIZE: u32 = 128;
 
+/// An SVG cover-fit straight onto the avatar square, so it stays sharp whatever its own size.
+fn svg_square(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let tree = recur_content::svg::parse(std::str::from_utf8(bytes).ok()?).ok()?;
+    let side = PIC_SIZE as f32;
+    let (w, h) = (tree.size().width(), tree.size().height());
+    let scale = (side / w).max(side / h);
+    let ts = tiny_skia::Transform::from_scale(scale, scale)
+        .post_translate((side - w * scale) / 2., (side - h * scale) / 2.);
+    let mut pixmap = tiny_skia::Pixmap::new(PIC_SIZE, PIC_SIZE)?;
+    resvg::render(&tree, ts, &mut pixmap.as_mut());
+    let rgba = pixmap
+        .pixels()
+        .iter()
+        .flat_map(|p| {
+            let c = p.demultiply();
+            [c.red(), c.green(), c.blue(), c.alpha()]
+        })
+        .collect();
+    image::RgbaImage::from_raw(PIC_SIZE, PIC_SIZE, rgba).map(Into::into)
+}
+
 /// `picFromImageFile`: cover-fit a picked image into a 128px PNG data URL.
 pub fn pic_from_image_bytes(bytes: &[u8]) -> Result<String, String> {
-    let img = image::load_from_memory(bytes).map_err(|_| "Could not read image".to_string())?;
+    let img = image::load_from_memory(bytes)
+        .ok()
+        .or_else(|| svg_square(bytes))
+        .ok_or("Could not read image")?;
     let (w, h) = (img.width().max(1) as f32, img.height().max(1) as f32);
     let scale = (PIC_SIZE as f32 / w).max(PIC_SIZE as f32 / h);
     let (sw, sh) = (
@@ -115,5 +140,20 @@ mod tests {
         let out = image::load_from_memory(&png).unwrap();
         assert_eq!((out.width(), out.height()), (128, 128));
         assert!(pic_from_image_bytes(b"not an image").is_err());
+    }
+
+    #[test]
+    fn draws_an_svg_centered_at_avatar_size() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><rect width="10" height="20" fill="#00f"/><rect x="10" width="10" height="20" fill="#f00" fill-opacity=".5"/></svg>"##;
+        let url = pic_from_image_bytes(svg).unwrap();
+        let b64 = url.strip_prefix("data:image/png;base64,").unwrap();
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
+        let out = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(out.dimensions(), (128, 128));
+        let [r, g, b, a] = out.get_pixel(10, 64).0;
+        assert!(r >= 254 && g == 0 && b == 0 && (127..=128).contains(&a));
+        assert_eq!(out.get_pixel(100, 64).0[3], 0);
     }
 }

@@ -126,6 +126,8 @@ impl Engine {
     /// ask_user turn is quiet; a wedged deadline is a timeout; a turn
     /// cancelled by shutdown keeps its streamed text for Recover.
     pub fn finalize_chat_reply(&self, o: ChatOutcome<'_>) -> String {
+        // The fs watcher only covers workspaces on screen.
+        self.schedule_workspace_diff_sync(o.workspace_id);
         let streamed = o.streamed.trim();
         if is_canceled(o.err) {
             if self.chat_turn_was_parked(o.workspace_id, o.code) {

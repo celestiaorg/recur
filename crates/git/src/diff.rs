@@ -40,17 +40,7 @@ pub async fn diff_stat_vs_base(worktree: &str, base_branch: &str) -> Result<(i64
     let mut base = "HEAD".to_string();
     let b = base_branch.trim();
     if !b.is_empty() {
-        base = b.to_string();
-        // stdout only: stderr warnings must not land in the SHA.
-        if let Ok(out) = command(["-C", worktree, "merge-base", b, "HEAD"])
-            .output()
-            .await
-        {
-            let mb = String::from_utf8_lossy(&out).into_owned();
-            if !mb.trim().is_empty() {
-                base = mb.trim().to_string();
-            }
-        }
+        base = merge_base(worktree, b).await;
     }
     // Working tree (index + unstaged) vs base: the branch's outstanding size.
     let out = command(["-C", worktree, "diff", "--numstat", base.as_str()])
@@ -1050,6 +1040,26 @@ mod tests {
             add3 >= add2 + 3,
             "untracked file should add ≥3 lines: {add2} → {add3}"
         );
+    }
+
+    #[tokio::test]
+    async fn diff_stat_vs_base_ignores_base_changes_mid_merge() {
+        let repo = init_repo();
+        let r = repo.path.as_str();
+        git(r, &["checkout", "-b", "recur/feature"]);
+        write(r, "feat.txt", "one\ntwo\n");
+        commit_as_coder(r, "feat");
+        git(r, &["checkout", "main"]);
+        write(r, "base.txt", &"line\n".repeat(50));
+        commit_as_coder(r, "base moves on");
+        git(r, &["checkout", "recur/feature"]);
+        git(r, &["merge", "--no-commit", "--no-ff", "main"]);
+        assert_eq!(
+            diff_stat_vs_base(r, "main").await.expect("mid-merge"),
+            (2, 0)
+        );
+        commit_as_coder(r, "merge main");
+        assert_eq!(diff_stat_vs_base(r, "main").await.expect("merged"), (2, 0));
     }
 
     #[tokio::test]

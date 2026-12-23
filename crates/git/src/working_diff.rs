@@ -22,6 +22,8 @@ const MAX_SYNTHETIC_ADD_LINES: usize = 4000;
 
 /// The merge-base of `base_branch` and HEAD in `dir`, falling back to
 /// `base_branch` when there is none (unrelated histories, missing ref).
+/// During a merge, what is being merged in counts as part of HEAD: the working
+/// tree already has it.
 pub async fn merge_base(dir: &str, base_branch: &str) -> String {
     merge_base_by(dir, base_branch, "HEAD", None).await
 }
@@ -41,18 +43,22 @@ async fn merge_base_by(
     if dir.is_empty() || base_branch.is_empty() {
         return base_branch.to_string();
     }
-    let mut cmd = command([
-        "-C",
-        dir,
-        "merge-base",
-        "--end-of-options",
-        base_branch,
-        head,
-    ]);
-    if let Some(d) = deadline {
-        cmd = cmd.deadline(d);
+    let run = |heads: &[&str]| {
+        let args = ["-C", dir, "merge-base", "--end-of-options", base_branch];
+        let mut cmd = command(args.iter().chain(heads).copied());
+        if let Some(d) = deadline {
+            cmd = cmd.deadline(d);
+        }
+        async move { cmd.output().await }
+    };
+    let mut out = Err(Error::msg("no merge in progress"));
+    if head == "HEAD" {
+        out = run(&["HEAD", "MERGE_HEAD"]).await;
     }
-    match cmd.output().await {
+    if out.is_err() {
+        out = run(&[head]).await;
+    }
+    match out {
         Ok(out) => {
             let mb = String::from_utf8_lossy(&out).into_owned();
             let mb = mb.trim();

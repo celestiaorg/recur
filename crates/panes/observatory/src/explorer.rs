@@ -1040,6 +1040,7 @@ impl Observatory {
                 o.refresh_changed_files(cx).detach();
                 o.refresh_git_status(cx).detach();
                 o.refresh_open_file_if_stale(cx).detach();
+                o.refresh_base_docs(cx);
                 o.schedule_review_refresh(cx);
                 if o.browse_all
                     || !o.show_changed_first()

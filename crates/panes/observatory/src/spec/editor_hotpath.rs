@@ -214,6 +214,31 @@ async fn an_external_on_disk_change_refreshes_a_clean_buffer(cx: &mut TestAppCon
     assert!(h.editor_doc().contains("AGENT_EDIT"));
 }
 
+#[gpui::test]
+async fn a_moved_merge_base_refreshes_the_gutter_and_diff_base(cx: &mut TestAppContext) {
+    let base = Arc::new(Mutex::new("package merged\n".to_string()));
+    let b = base.clone();
+    let opts = Overrides::default()
+        .read_file(|_, (_, _, path)| Ok(file(&path, MAIN)))
+        .file_at_base(move |_, _| Ok(b.lock().clone()));
+    let mut h = mount(cx, opts, |_| {}, |_| {});
+    h.click("obs-node:file:src/main.go");
+    h.wait(100);
+    assert_eq!(h.read(|o, _| o.view_mode), EditorViewMode::Diff);
+    let bases = |h: &mut H| {
+        h.read(|o, _| {
+            let cached = o.base_doc_cache.iter().find(|(p, _)| p == "src/main.go");
+            (o.base_doc.clone(), cached.map(|(_, b)| b.clone()))
+        })
+    };
+    let merged = "package merged\n".to_string();
+    assert_eq!(bases(&mut h), (merged.clone(), Some(merged)));
+    *base.lock() = MAIN.into();
+    h.fs_changed();
+    h.wait(100);
+    assert_eq!(bases(&mut h), (MAIN.to_string(), Some(MAIN.to_string())));
+}
+
 fn merge_doc(h: &mut H) -> String {
     h.read(|o, cx| {
         o.merge_editor

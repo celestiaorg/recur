@@ -5,6 +5,7 @@
 
 use std::error::Error;
 use std::sync::Arc;
+use std::time::Duration;
 
 use recur_agent::error::CODEX_LOGIN_EXPIRED;
 use recur_agent::testing::ScriptedProvider;
@@ -14,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::codes::{CHAT_RETRY_DISPLAY_SENTINEL, PAIR_AGENT_CODE};
-use crate::testing::{TestEngine, add_project, init_repo};
+use crate::testing::{TestEngine, add_project, init_repo, wait_for};
 use crate::turn::AgentSpec;
 use crate::turn::checkpoint::turn_user_message_id;
 use crate::turn::test_support::{claude, duration_error, result_then_error};
@@ -564,6 +565,23 @@ async fn stop_note_gets_its_own_footer() {
         .unwrap();
     assert_eq!(items[stop_at + 1].kind, "turn");
     assert_eq!(items[stop_at + 1].duration_ms, 400);
+    f.te.close().await;
+}
+
+#[tokio::test]
+async fn finished_turn_refreshes_an_unwatched_workspace_diff() {
+    let f = fixture(None).await;
+    let ws = f.te.store.workspace(&f.ws).unwrap();
+    std::fs::write(
+        std::path::Path::new(&ws.worktree_path).join("new.txt"),
+        "a\nb\n",
+    )
+    .unwrap();
+    f.finalize("hi", "", "done", &TurnResult::default(), None);
+    wait_for(Duration::from_secs(3), "the diff to refresh", || {
+        f.te.store.workspace(&f.ws).unwrap().diff.add == 2
+    })
+    .await;
     f.te.close().await;
 }
 

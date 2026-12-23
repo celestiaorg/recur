@@ -371,15 +371,12 @@ impl Observatory {
             .map(|(_, b)| b.clone())
     }
 
-    /// `fetchBaseDoc`: cached, in flight, or a quiet `FileAtBase`.
+    /// `fetchBaseDoc`: in flight, or a quiet `FileAtBase`. Notifies only when the text moved.
     pub(crate) fn fetch_base_doc(
         &mut self,
         path: &str,
         cx: &mut Context<Self>,
     ) -> Task<Option<String>> {
-        if let Some(b) = self.cached_base(path) {
-            return Task::ready(Some(b));
-        }
         if !self.base_doc_inflight.insert(path.to_string()) {
             let path = path.to_string();
             return cx.spawn(async move |this, cx| {
@@ -413,8 +410,15 @@ impl Observatory {
                 if o.root_token != token {
                     return None;
                 }
+                let epoch = o.base_doc_epoch;
                 o.remember_base_doc(&path, &b);
-                cx.notify();
+                let shown = path == o.selected_path && o.base_doc_path == path && b != o.base_doc;
+                if shown {
+                    o.base_doc = b.clone();
+                }
+                if shown || o.base_doc_epoch != epoch {
+                    cx.notify();
+                }
                 Some(b)
             })
             .ok()
@@ -422,7 +426,7 @@ impl Observatory {
         })
     }
 
-    /// `prefetchBaseDoc`: warm the gutter base without blocking or toasting.
+    /// `prefetchBaseDoc`: warm or revalidate the gutter base without blocking or toasting.
     pub(crate) fn prefetch_base_doc(&mut self, path: &str, cx: &mut Context<Self>) {
         if !self.is_git(cx)
             || path.is_empty()
@@ -434,6 +438,15 @@ impl Observatory {
             return;
         }
         self.fetch_base_doc(path, cx).detach();
+    }
+
+    /// Revalidate the bases on screen: a merge starting or aborting moves the merge-base.
+    pub(crate) fn refresh_base_docs(&mut self, cx: &mut Context<Self>) {
+        let (sel, split) = (self.selected_path.clone(), self.split_path.clone());
+        self.prefetch_base_doc(&sel, cx);
+        if split != sel {
+            self.prefetch_base_doc(&split, cx);
+        }
     }
 
     /// `loadBaseDoc`: the Diff base for the selected file (cached first, revalidated).

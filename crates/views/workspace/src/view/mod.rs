@@ -725,7 +725,9 @@ impl WorkspaceView {
     }
 
     pub(crate) fn pickers_ready(&self) -> bool {
-        self.catalog_ready()
+        // A send must not go to a chat that is only guessed.
+        self.tabs.is_some()
+            && self.catalog_ready()
             && self
                 .pickers_by_key
                 .get(&self.active_key())

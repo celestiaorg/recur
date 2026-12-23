@@ -537,6 +537,7 @@ impl Observatory {
     pub(crate) fn close_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.split_open = false;
         self.split_path.clear();
+        self.split_unread.clear();
         self.split_draft.clear();
         self.split_saved.clear();
         self.split_writable = false;
@@ -567,6 +568,7 @@ impl Observatory {
         }
         self.split_open = true;
         self.split_path = self.selected_path.clone();
+        self.split_unread.clear();
         self.split_draft = self.draft.clone();
         self.split_saved = self.saved_content.clone();
         self.split_writable = self.writable();

@@ -198,7 +198,7 @@ impl WorkspaceDetail {
         if !(self.pr_workspace_id(cx).is_empty() || leftover_host && linked_live) {
             return;
         }
-        if self.host_attempt == pr.id {
+        if self.host_attempt == pr.id || s.offline(&pr.id) {
             return;
         }
         self.host_attempt = pr.id.clone();

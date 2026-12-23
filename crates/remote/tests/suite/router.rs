@@ -292,6 +292,12 @@ async fn lists_merge_and_outlive_the_connection() {
     host.serve().await;
     cold.machines.retry(&key);
     connected(&cold).await;
+    // What the views read before the first connection failed, so they read it again.
+    next(
+        &mut events,
+        |e| matches!(e, AppEvent::MachinesChanged(m) if m.missed && m.machine == key),
+    )
+    .await;
     next(
         &mut events,
         |e| matches!(e, AppEvent::MachinesChanged(m) if m.rows),

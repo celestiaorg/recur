@@ -13,7 +13,7 @@ use recur_code::glob::{CompiledGlob, is_excluded_by};
 use recur_domain::TreeEntry;
 use recur_editor::session::remap_open_files;
 use recur_ui::widgets::ToastKind;
-use recur_view_core::{call, toast};
+use recur_view_core::{call, call_read, toast};
 
 use crate::explorer_visible::is_path_visible_in_explorer_tree;
 use crate::model::{base_name, is_under, join_path, parent_path, rewrite_under};
@@ -378,7 +378,7 @@ impl Observatory {
         cx.spawn(async move |this, cx| {
             let status = async {
                 if is_git {
-                    call(cx, svc.code.git_status(&pid, &wid), "Git status failed").await
+                    call_read(cx, svc.code.git_status(&pid, &wid), "Git status failed").await
                 } else {
                     Some(BTreeMap::new())
                 }
@@ -408,6 +408,8 @@ impl Observatory {
                         o.tree_failures += 1;
                         match TREE_DELAYS.get(o.tree_failures as usize - 1) {
                             Some(&ms) => o.retry_tree_in(Duration::from_millis(ms), cx),
+                            // It is listed once the machine is back.
+                            None if e.kind == recur_services::ErrorKind::Unreached => {}
                             None => {
                                 toast(ToastKind::Error, format!("Tree failed: {}", e.message), cx)
                             }
@@ -460,7 +462,7 @@ impl Observatory {
         })
     }
 
-    fn retry_tree_in(&mut self, after: Duration, cx: &mut Context<Self>) {
+    pub(crate) fn retry_tree_in(&mut self, after: Duration, cx: &mut Context<Self>) {
         let token = self.root_token;
         self.tree_retry = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(after).await;
@@ -494,7 +496,7 @@ impl Observatory {
         let svc = self.services.clone();
         let path = path.to_string();
         cx.spawn(async move |this, cx| {
-            let kids = call(cx, svc.code.list_tree(&pid, &wid, &path), "Tree failed").await;
+            let kids = call_read(cx, svc.code.list_tree(&pid, &wid, &path), "Tree failed").await;
             let _ = this.update(cx, |o, cx| {
                 if let Some(kids) = kids {
                     o.tree = patch_children(&o.tree, &path, &kids);
@@ -797,7 +799,7 @@ impl Observatory {
         }
         let svc = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let st = call(cx, svc.code.git_status(&pid, &wid), "Git status failed").await;
+            let st = call_read(cx, svc.code.git_status(&pid, &wid), "Git status failed").await;
             let next = this
                 .update(cx, |o, cx| {
                     if token != o.git_status_gen {
@@ -874,7 +876,7 @@ impl Observatory {
         let svc = self.services.clone();
         cx.spawn(async move |this, cx| {
             let (st, staged, unstaged) = futures::join!(
-                call(
+                call_read(
                     cx,
                     svc.code.working_status(&pid, &wid),
                     "Working status failed",
@@ -979,7 +981,7 @@ impl Observatory {
             for p in uniq {
                 if p.is_empty() {
                     if let Some(t) =
-                        call(cx, svc.code.list_tree(&pid, &wid, ""), "Tree failed").await
+                        call_read(cx, svc.code.list_tree(&pid, &wid, ""), "Tree failed").await
                     {
                         let _ = this.update(cx, |o, _| o.tree = merge_children(&o.tree, &t));
                     }
@@ -1002,7 +1004,7 @@ impl Observatory {
                 t.await;
             }
             if !wid.is_empty()
-                && let Some(ch) = call(
+                && let Some(ch) = call_read(
                     cx,
                     svc.code.list_changed_files(&wid),
                     "Changed files failed",

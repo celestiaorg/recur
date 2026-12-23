@@ -247,6 +247,8 @@ impl WorkspaceView {
                             );
                             write(v, ChatPickerSnap { model, flags, mode });
                         }
+                        // The default would hide the chat's own, and a send would keep it.
+                        Err(e) if v.away(&e, cx) => {}
                         Err(_) => {
                             if v.pickers_by_key.get(&k).is_none_or(|p| p.model.is_empty()) {
                                 let mode =

@@ -76,6 +76,12 @@ pub fn hold<R: Send + 'static>() -> (Answer<R>, Release<R>) {
     (later, Release(tx))
 }
 
+impl From<crate::Error> for crate::api::AssetError {
+    fn from(e: crate::Error) -> Self {
+        Self::new(503, e.message)
+    }
+}
+
 /// Completes a [`hold`].
 pub struct Release<R>(tokio::sync::oneshot::Sender<R>);
 
@@ -159,6 +165,9 @@ macro_rules! fake_services {
             #[async_trait::async_trait]
             impl crate::api::$svc for Fake {$(
                 async fn $m(&$s $(, $p: $t)*) -> $ret {
+                    if let Some(e) = $s.cut_off(stringify!($m), &format!("{:?}", ($(&$p,)*))) {
+                        return Err(e.into());
+                    }
                     $($($pre)*)?
                     let answer = match &$s.overrides.$m {
                         Some(f) => {
@@ -224,6 +233,26 @@ impl Fake {
         let key = self.machines.add(name, state);
         self.with(|s| rows.join(&key, s, &self.machines));
         key
+    }
+
+    /// The failure of a call that names a machine out of reach, once `machines.cut_off` is set.
+    fn cut_off(&self, method: &'static str, args: &str) -> Option<crate::Error> {
+        let mut failed = self.machines.cut_off.lock();
+        let failed = failed.as_mut()?;
+        let away = |m: &crate::machines::Machine| {
+            !m.connected() && args.contains(&format!("{}{}", m.key, recur_domain::MACHINE_SEP))
+        };
+        if !crate::machines::MachinesService::list(&*self.machines)
+            .iter()
+            .any(away)
+        {
+            return None;
+        }
+        failed.push(method);
+        Some(crate::Error {
+            message: "not connected to the host".into(),
+            kind: crate::ErrorKind::Unreached,
+        })
     }
 
     pub fn machines(&self) -> &FakeMachines {

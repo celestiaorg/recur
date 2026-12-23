@@ -19,7 +19,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use recur_services::api::{GLOBAL_TERMINALS, TerminalService};
-use recur_services::{AppEvent, Services};
+use recur_services::{AppEvent, ErrorKind, Services};
 use recur_terminal_view::{
     BackendCall, FindBarEvent, TerminalBackend, TerminalEvent, TerminalFindBar, TerminalOptions,
     TerminalPrefs as FontPrefs, TerminalThemeInfo, TerminalView, ThemeContext,
@@ -34,7 +34,7 @@ use recur_ui::{IconName, Theme, icon};
 use recur_view_core::chat::WorkspaceTerminalTab;
 use recur_view_core::prefs::PanelKey;
 use recur_view_core::run::{run_label, workspace_run, workspace_runs};
-use recur_view_core::{AppState, call};
+use recur_view_core::{AppState, call, call_read};
 use recur_view_review::style::hsla;
 
 use crate::obs::ObservatoryEvent;
@@ -172,6 +172,8 @@ pub struct TerminalDock {
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active_id: String,
     loading: bool,
+    /// The machine was out of reach: its terminals are listed once it is not.
+    unreached: bool,
     pub(crate) panes: HashMap<String, Entity<TerminalView>>,
     pane_subs: HashMap<String, Subscription>,
     pub(crate) find: Entity<TerminalFindBar>,
@@ -299,6 +301,7 @@ impl TerminalDock {
             tabs: Vec::new(),
             active_id: String::new(),
             loading: true,
+            unreached: false,
             panes: HashMap::new(),
             pane_subs: HashMap::new(),
             find,
@@ -457,12 +460,16 @@ impl TerminalDock {
         let svc = self.services.clone();
         let ws = self.workspace_id.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let existing = call(
-                cx,
-                svc.terminal.list_terminals(&ws),
-                "Failed to list terminals",
-            )
-            .await;
+            let existing = svc.terminal.list_terminals(&ws).await;
+            let away = this.update(cx, |d, cx| {
+                d.unreached = matches!(&existing, Err(e) if e.kind == ErrorKind::Unreached)
+                    && !d.state.read(cx).sandbox_wakes(&ws);
+                d.unreached
+            });
+            if away.unwrap_or(true) {
+                return;
+            }
+            let existing = call_read(cx, async { existing }, "Failed to list terminals").await;
             let mut usable: Vec<_> = existing
                 .unwrap_or_default()
                 .into_iter()
@@ -1046,6 +1053,10 @@ impl TerminalDock {
         let ws = self.workspace_id.clone();
         if !self.global() {
             self.note_move(cx);
+        }
+        if self.unreached && !self.state.read(cx).runs_nothing(&ws) {
+            self.unreached = false;
+            self.mount(window, cx);
         }
         if !self.loading && self.state.update(cx, |s, _| s.take_opened_terminals(&ws)) {
             self.adopt_new(window, cx);
@@ -1659,13 +1670,17 @@ impl TerminalDock {
             .overflow_hidden()
             .child(crate::geometry::probe(&self.body));
         if self.loading {
-            panes = panes.child(term_empty("Starting shell…", &t));
+            let why = match self.state.read(cx).offline_reason(&self.workspace_id) {
+                Some(why) => why.into(),
+                None => "Starting shell…".into(),
+            };
+            panes = panes.child(term_empty(why, &t));
         } else if self.tabs.is_empty() {
             let why = match self.closed_by_move {
                 true => "The terminals closed when the workspace moved. Press + to start one here.",
                 false => "No terminals. Press + to start one.",
             };
-            panes = panes.child(term_empty(why, &t));
+            panes = panes.child(term_empty(why.into(), &t));
         }
         for tab in &self.tabs {
             let Some(p) = self.panes.get(&tab.id) else {
@@ -1999,7 +2014,7 @@ impl TerminalDock {
     }
 }
 
-fn term_empty(s: &'static str, t: &recur_ui::Tokens) -> AnyElement {
+fn term_empty(s: SharedString, t: &recur_ui::Tokens) -> AnyElement {
     div()
         .px(px(12.))
         .py(px(10.))

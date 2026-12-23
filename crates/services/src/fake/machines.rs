@@ -26,6 +26,8 @@ pub struct FakeMachines {
     placed: Mutex<BTreeMap<String, String>>,
     /// Machines that have a project of this id here, and its id there.
     joined: Mutex<BTreeMap<String, Places>>,
+    /// While set, a call that names a machine out of reach fails, and is noted here.
+    pub cut_off: Mutex<Option<Vec<&'static str>>>,
     /// What the next `add` fails with.
     pub add_error: Mutex<Option<String>>,
     /// The machines asked to retry.

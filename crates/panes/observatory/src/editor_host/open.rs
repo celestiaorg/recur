@@ -14,9 +14,10 @@ use recur_editor::view_state::{
     is_binary_image_path, is_media_path, resolve_restored_view_mode,
     should_hydrate_restored_current,
 };
+use recur_services::ErrorKind;
 use recur_ui::widgets::ToastKind;
 use recur_view_core::file_drag::is_abs_filesystem_path;
-use recur_view_core::{call, toast};
+use recur_view_core::{call_read, toast};
 
 use crate::explorer::{is_directory_error, is_not_found, is_worktree_missing};
 use crate::model::{MAX_EDIT_BYTES, Pane, TabBuffer, is_scratch_path};
@@ -508,7 +509,7 @@ impl Observatory {
                     return;
                 }
             }
-            let b = call(
+            let b = call_read(
                 cx,
                 svc.code.file_at_base(&pid, &wid, &path),
                 "Base revision failed",
@@ -597,7 +598,7 @@ impl Observatory {
         );
         let svc = self.services.clone();
         cx.spawn(async move |_, cx| {
-            call(cx, svc.code.outline(&pid, &wid, &path), "Outline failed").await
+            call_read(cx, svc.code.outline(&pid, &wid, &path), "Outline failed").await
         })
     }
 
@@ -1001,6 +1002,9 @@ impl Observatory {
                 Ok(f) => f,
                 Err(err) => {
                     let _ = this.update(cx, |o, cx| {
+                        if err.kind != ErrorKind::Unreached && o.split_unread == path {
+                            o.split_unread.clear();
+                        }
                         if is_directory_error(&err.to_string()) {
                             toast(
                                 ToastKind::Info,
@@ -1010,7 +1014,7 @@ impl Observatory {
                         } else if is_worktree_missing(&err.to_string()) {
                             o.worktree_missing = true;
                             cx.notify();
-                        } else {
+                        } else if err.kind != ErrorKind::Unreached {
                             toast(
                                 ToastKind::Error,
                                 format!("Read failed: {}", err.message),
@@ -1026,6 +1030,7 @@ impl Observatory {
                     if !is_abs_filesystem_path(&path) {
                         o.worktree_missing = false;
                     }
+                    o.split_unread.clear();
                     if is_binary_preview_mime(&f.mime) {
                         toast(
                             ToastKind::Info,
@@ -1300,11 +1305,14 @@ impl Observatory {
                             o.hydrate_failed_path = path.clone();
                         } else {
                             o.hydrate_failed_path = path.clone();
-                            toast(
-                                ToastKind::Error,
-                                format!("Read failed: {}", err.message),
-                                cx,
-                            );
+                            // A machine out of reach has its strip, and it is read again then.
+                            if err.kind != ErrorKind::Unreached {
+                                toast(
+                                    ToastKind::Error,
+                                    format!("Read failed: {}", err.message),
+                                    cx,
+                                );
+                            }
                         }
                         o.set_file_loading(false, cx);
                         o.sync_editors(window, cx);

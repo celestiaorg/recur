@@ -797,6 +797,41 @@ fn on_mini(h: &mut H, ports: Vec<WorkspacePort>) -> String {
     key
 }
 
+#[gpui::test]
+async fn a_dock_opened_before_its_machine_connects_waits_for_it(cx: &mut TestAppContext) {
+    let t = Term::default();
+    t.roster.lock().push(session("sess-1", WS));
+    let up = Arc::new(Mutex::new(false));
+    let (r, u, g) = (Arc::clone(&t.roster), Arc::clone(&up), Arc::clone(&up));
+    let away = |up: &Mutex<bool>| match *up.lock() {
+        true => Ok(()),
+        false => Err(Error {
+            message: "not connected to the host".into(),
+            kind: recur_services::ErrorKind::Unreached,
+        }),
+    };
+    let opts = t
+        .opts(Overrides::default())
+        .list_terminals(move |_, _| away(&u).map(|()| r.lock().clone()))
+        .git_status(move |_, _| away(&g).map(|()| Default::default()));
+    let mut h = mount(cx, opts, |_| {}, |_| {});
+    let key = on_mini(&mut h, Vec::new());
+    h.fake.set_machine_state(&key, MachineState::Connecting);
+    h.wait(100);
+    h.state_update(|s, cx| s.set_terminal_dock_open(WS, true, cx));
+    h.wait(100);
+    assert!(dock_tabs(&mut h).is_empty());
+    assert!(t.calls("OpenTerminal").is_empty(), "none is started");
+    assert!(h.toasts().is_empty(), "{:?}", h.toasts());
+
+    *up.lock() = true;
+    h.fake.set_machine_state(&key, MachineState::Connected);
+    h.wait(100);
+    assert_eq!(dock_tabs(&mut h).len(), 1);
+    assert_eq!(active_term(&mut h), "sess-1");
+    assert!(t.calls("OpenTerminal").is_empty());
+}
+
 fn port(port: u16, own: bool, process: &str) -> WorkspacePort {
     WorkspacePort {
         port,

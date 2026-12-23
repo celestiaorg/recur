@@ -773,7 +773,7 @@ pub struct MachinesChanged {
     pub machine: String,
     /// Reload the merged lists too, not only the machine's state.
     pub rows: bool,
-    /// Events were missed: what is on screen may be behind.
+    /// It connected, or events were missed: what is on screen may be behind, or was never read.
     pub missed: bool,
     /// Its Insights report for the range last asked for is here.
     pub report: bool,

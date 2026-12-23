@@ -505,6 +505,8 @@ pub struct Observatory {
     // ---- the split pane ----
     pub(crate) split_open: bool,
     pub(crate) split_path: String,
+    /// The split's file until it is read: a machine out of reach leaves it for later.
+    pub(crate) split_unread: String,
     pub(crate) split_draft: String,
     pub(crate) split_saved: String,
     pub(crate) split_writable: bool,
@@ -816,6 +818,7 @@ impl Observatory {
             tracked_base: (String::new(), String::new(), 0),
             split_open: false,
             split_path: String::new(),
+            split_unread: String::new(),
             split_draft: String::new(),
             split_saved: String::new(),
             split_writable: false,

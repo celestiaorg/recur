@@ -55,7 +55,7 @@ pub(crate) struct Marks {
     scan_pending: Option<bool>,
     focus_sent: Option<(String, Option<Vec<WorkspaceChatTab>>)>,
     focused_chat: Option<ChatRef>,
-    pickers_for: Option<(String, bool, bool)>,
+    pub(crate) pickers_for: Option<(String, bool, bool)>,
     simplify_for: Option<(String, bool)>,
     feed_for: Option<(String, String)>,
     feed_live: Vec<String>,

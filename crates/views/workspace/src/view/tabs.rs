@@ -110,15 +110,32 @@ impl WorkspaceView {
                     Ok(tabs) if !tabs.is_empty() => tabs,
                     Ok(_) => vec![new_chat_tab_stub()],
                     Err(_) if v.tabs.is_some() => return,
+                    // A made-up tab would be taken for the real one of its code. The composer
+                    // is the last chat's until the machine lists them.
+                    Err(e) if v.away(&e, cx) => {
+                        let saved = v.state.read(cx).storage().get(ACTIVE_CHAT_TAB_KEY);
+                        let saved = ActiveChatTabs::parse(saved);
+                        v.active = v.active.take().or(saved.load(&v.ws_id).map(str::to_owned));
+                        v.touch(cx);
+                        return;
+                    }
                     Err(_) => vec![new_chat_tab_stub()],
                 };
-                if v.active.as_deref().is_none_or(str::is_empty) {
+                let guessed =
+                    v.tabs.is_none() && !list.iter().any(|t| Some(&t.code) == v.active.as_ref());
+                if guessed || v.active.as_deref().is_none_or(str::is_empty) {
                     v.active = Some(restored_code(&v.state, &v.ws_id, &list, cx));
                 }
                 v.set_tabs(list, cx);
             });
         })
         .detach();
+    }
+
+    /// `e` is of a machine out of reach, and nothing wakes it.
+    pub(crate) fn away(&self, e: &recur_services::Error, cx: &App) -> bool {
+        e.kind == recur_services::ErrorKind::Unreached
+            && !self.state.read(cx).sandbox_wakes(&self.ws_id)
     }
 
     pub(crate) fn refresh_closed_tabs(&mut self, cx: &mut Context<Self>) {
@@ -143,6 +160,9 @@ impl WorkspaceView {
 
     /// Refetch the strip and resync the active tab's caches (`resyncActivatedChats`).
     pub(crate) fn refetch_tabs(&mut self, cx: &mut Context<Self>) {
+        if self.tabs.is_none() {
+            return self.load_tabs(cx);
+        }
         let (svc, id) = (self.services.clone(), self.ws_id.clone());
         cx.spawn(async move |this, cx| {
             let Ok(tabs) = svc.workspaces.list_workspace_chats(&id).await else {

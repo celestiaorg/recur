@@ -118,7 +118,7 @@ struct Work {
     /// Events to publish once the lists they announce are here.
     after: Vec<AppEvent>,
     /// Say that the lists were reloaded, changed or not.
-    announce: Option<bool>,
+    announce: bool,
     asked: [Option<Instant>; 16],
 }
 
@@ -547,16 +547,16 @@ impl Remote {
                 (s.state.clone(), (s.connections, s.resyncs))
             };
             let connected = state == ConnState::Connected;
-            if connected && now != seen {
+            let behind = connected && now != seen;
+            if behind {
                 if now.0 != seen.0 {
                     told.clear();
                     self.attach_again();
                 }
-                let missed = seen.0 != 0;
                 seen = now;
                 let mut work = self.work.lock();
                 work.refresh = Lists::ALL;
-                work.announce = Some(missed || work.announce == Some(true));
+                work.announce = true;
                 drop(work);
                 if let Some(router) = self.router.upgrade() {
                     router.managed_changed();
@@ -577,6 +577,11 @@ impl Remote {
                 ConnState::Offline(e) => self.set_state(MachineState::Offline(e)),
                 ConnState::Refused(e) => self.set_state(MachineState::Refused(e)),
                 ConnState::Closed => return,
+            }
+            if behind {
+                // Also the first time: what views read before that failed. They need not wait for
+                // the lists, the slowest of which may take long.
+                self.announce(false, true);
             }
             if connected {
                 // Lists are read only once the state says so.
@@ -699,7 +704,7 @@ impl Remote {
                 lists,
                 served,
                 std::mem::take(&mut work.after),
-                work.announce.take(),
+                std::mem::take(&mut work.announce),
             )
         };
         let (changed, failed) = self.fetch(services, lists).await;
@@ -717,20 +722,21 @@ impl Remote {
             after.into_iter().for_each(|ev| router.publish(ev));
         }
         match announce {
-            Some(missed) => self.announce(true, missed),
+            true => self.announce(true, false),
             // Events carry the rest.
-            None if changed.has(Lists::PROJECTS.and(Lists::GROUPS).and(Lists::APP_CHATS))
-                || changed.has(Lists::SCHEDULES.and(Lists::DOCK).and(Lists::KNOWN))
-                || changed.has(served) =>
+            false
+                if changed.has(Lists::PROJECTS.and(Lists::GROUPS).and(Lists::APP_CHATS))
+                    || changed.has(Lists::SCHEDULES.and(Lists::DOCK).and(Lists::KNOWN))
+                    || changed.has(served) =>
             {
                 self.announce(true, false);
             }
-            None if changed.has(Lists::BRIEFING) => {
+            false if changed.has(Lists::BRIEFING) => {
                 if let Some(router) = self.router.upgrade() {
                     router.publish(AppEvent::BriefingUpdated(Default::default()));
                 }
             }
-            None => {}
+            false => {}
         }
     }
 

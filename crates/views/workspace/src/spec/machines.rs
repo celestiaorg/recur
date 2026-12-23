@@ -30,6 +30,13 @@ fn catalog(model: &str) -> Vec<ModelGroup> {
 
 /// `mini` with the seed's rows, its workspace [`WS`] open.
 fn on_mini<'a>(cx: &'a mut TestAppContext, opts: Overrides) -> (H<'a>, String, String) {
+    let (mut h, key, id) = with_mini(cx, opts);
+    h.open(&id);
+    (h, key, id)
+}
+
+/// [`on_mini`], with nothing of `mini` opened yet.
+fn with_mini<'a>(cx: &'a mut TestAppContext, opts: Overrides) -> (H<'a>, String, String) {
     let mut h = boot(cx, opts);
     let key = h
         .fake
@@ -46,7 +53,6 @@ fn on_mini<'a>(cx: &'a mut TestAppContext, opts: Overrides) -> (H<'a>, String, S
         ..Default::default()
     }));
     let id = format!("{key}~{WS}");
-    h.open(&id);
     (h, key, id)
 }
 
@@ -458,4 +464,159 @@ fn a_machine_out_of_reach_does_not_toast_what_the_panels_read(cx: &mut TestAppCo
         .list_artifacts(move |_, _| Err(away()));
     let (mut h, ..) = on_mini(cx, opts);
     assert!(h.toasts().is_empty(), "{:?}", h.toasts());
+}
+
+/// Recur opened on a chat of `mini` before it reached `mini`.
+#[gpui::test]
+fn a_chat_opened_before_its_machine_connects_keeps_its_target(cx: &mut TestAppContext) {
+    let up = Arc::new(Mutex::new(true));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let away = {
+        let up = Arc::clone(&up);
+        move || match *up.lock() {
+            true => Ok(()),
+            false => Err(Error {
+                message: "not connected to the host".into(),
+                kind: recur_services::ErrorKind::Unreached,
+            }),
+        }
+    };
+    let (a, s) = (away.clone(), Arc::clone(&sent));
+    let opts = Overrides::default()
+        .list_workspace_chats(move |_, _| {
+            away()?;
+            let tab = |code: &str| recur_domain::WorkspaceChatTab {
+                code: code.into(),
+                title: format!("Chat {code}"),
+                ..Default::default()
+            };
+            Ok(vec![tab("PA"), tab("PA2")])
+        })
+        .workspace_chat_selection(move |_, _| {
+            a()?;
+            Ok(Default::default())
+        })
+        .send_workspace_message(move |_, args| {
+            s.lock().push(format!("{args:?}"));
+            Ok("ok".into())
+        });
+    let (mut h, key, id) = on_mini(cx, opts);
+    h.select_tab("PA2");
+
+    *up.lock() = false;
+    h.fake.set_machine_state(&key, MachineState::Connecting);
+    h.reload(&id);
+    assert!(h.codes().is_empty(), "no made-up tab: {:?}", h.codes());
+    assert!(h.has("offline=Connecting to mini…"));
+    assert!(h.toasts().is_empty(), "{:?}", h.toasts());
+    assert_eq!(h.active(), "PA2");
+    h.fill("for the second chat");
+
+    // Connected, and its tabs are still on their way: nothing is sent to what is not shown.
+    h.fake.set_machine_state(&key, MachineState::Connected);
+    h.settle();
+    h.focus_composer();
+    h.keys("enter");
+    assert!(sent.lock().is_empty());
+
+    *up.lock() = true;
+    h.dispatch(AppEvent::MachinesChanged(MachinesChanged {
+        machine: key,
+        missed: true,
+        ..Default::default()
+    }));
+    h.settle();
+    assert_eq!(h.codes(), ["PA", "PA2"]);
+    assert_eq!(
+        (h.active(), h.input()),
+        ("PA2".into(), "for the second chat".into())
+    );
+    h.focus_composer();
+    h.keys("enter");
+    let sent = sent.lock();
+    assert!(sent.len() == 1 && sent[0].contains("PA2"), "{sent:?}");
+}
+
+/// Recur quits with a file, a split and the terminal open on a chat of `mini`, and starts again: until it
+/// reached `mini`, every call to it fails.
+fn restarts_out_of_reach(cx: &mut TestAppContext, saved_at_quit: bool) {
+    let session = || recur_services::api::EditorSession {
+        open_files: Some(vec!["src/main.go".into(), "src/side.go".into()]),
+        selected_path: "src/main.go".into(),
+        split_path: "src/side.go".into(),
+        ..Default::default()
+    };
+    let term = |ws: String| recur_term::Info {
+        id: "sess-1".into(),
+        workspace_id: ws,
+        title: "zsh".into(),
+        ..Default::default()
+    };
+    let read = Arc::new(Mutex::new(Vec::new()));
+    let r = Arc::clone(&read);
+    let opts = Overrides::default()
+        .get_editor_session(move |_, _| Ok((!saved_at_quit).then(session)))
+        .list_terminals(move |_, ws| Ok(vec![term(ws)]))
+        .read_file(move |_, (_, _, path)| {
+            r.lock().push(path.clone());
+            Ok(recur_domain::FileContent {
+                path,
+                content: "package main".into(),
+                size: 12,
+                ..Default::default()
+            })
+        });
+    let (mut h, key, id) = with_mini(cx, opts);
+    let ws = id.clone();
+    h.state.update(h.cx, |s, cx| {
+        s.set_terminal_dock_open(&ws, true, cx);
+        if saved_at_quit {
+            s.storage_mut().set(
+                &format!("recur.editorSession.quit:{ws}"),
+                r#"{"openFiles":["src/main.go","src/side.go"],"selectedPath":"src/main.go","splitPath":"src/side.go"}"#,
+            );
+        }
+    });
+
+    h.fake.set_machine_state(&key, MachineState::Connecting);
+    read.lock().clear();
+    *h.fake.machines().cut_off.lock() = Some(Vec::new());
+    h.reload(&id);
+    h.state
+        .update(h.cx, |s, cx| s.set_terminal_dock_open(&ws, true, cx));
+    // Looked at before a toast goes away, for longer than the files are listed again.
+    for _ in 0..200 {
+        assert!(h.toasts().is_empty(), "{:?}", h.toasts());
+        h.wait(500);
+    }
+    let failed = h.fake.machines().cut_off.lock().take().unwrap();
+    for method in ["git_status", "list_terminals", "list_workspace_chats"] {
+        assert!(failed.contains(&method), "{method}: {failed:?}");
+    }
+    assert_eq!(failed.contains(&"read_file"), saved_at_quit, "{failed:?}");
+
+    h.fake.set_machine_state(&key, MachineState::Connected);
+    h.dispatch(AppEvent::MachinesChanged(MachinesChanged {
+        machine: key,
+        missed: true,
+        ..Default::default()
+    }));
+    h.wait(1000);
+    assert!(h.toasts().is_empty(), "{:?}", h.toasts());
+    assert!(!h.codes().is_empty(), "the chats");
+    assert!(h.has("term-pane:sess-1"), "the terminal");
+    for path in ["src/main.go", "src/side.go"] {
+        assert!(read.lock().contains(&path.to_owned()), "{path}");
+    }
+    assert!(h.has("obs-editor-pane:split"), "the split");
+}
+
+#[gpui::test]
+fn a_restart_before_the_machine_connects_is_quiet_and_catches_up(cx: &mut TestAppContext) {
+    restarts_out_of_reach(cx, false);
+}
+
+#[gpui::test]
+fn a_restart_with_tabs_kept_at_quit_is_quiet_and_catches_up(cx: &mut TestAppContext) {
+    restarts_out_of_reach(cx, true);
 }

@@ -6,13 +6,14 @@
 use recur_ui::guard::Guarded;
 use recur_view_core::{ObserveState as _, Topics};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::time::Duration;
 
 use gpui_kit::{App, AppContext as _, Context, Task, Window};
 use recur_editor::session::{
     Session, StashedBuffer, max_scratch_seq, prune_scratch_docs, unique_open_files,
 };
 use recur_editor::view_state::{EDITOR_BODY_CAP, EditorViewMode, editor_text_eq, prune_file_views};
-use recur_services::AppEvent;
+use recur_services::{AppEvent, ErrorKind};
 use recur_textmate::OrderedMap;
 use recur_view_core::ShellEvent;
 use recur_view_core::prefs::CodePanelKey;
@@ -760,6 +761,7 @@ impl Observatory {
             show_side: Some(self.show_side),
             split_open: self.split_open,
             split_path: self.split_path.clone(),
+            split_unread: self.split_unread.clone(),
             split_draft: if slim_split {
                 String::new()
             } else {
@@ -844,6 +846,7 @@ impl Observatory {
         }
         self.split_open = snap.split_open;
         self.split_path = snap.split_path.clone();
+        self.split_unread = snap.split_unread.clone();
         self.split_draft = snap.split_draft.clone();
         self.split_saved = snap.split_saved.clone();
         self.split_writable = snap.split_writable;
@@ -959,17 +962,27 @@ impl Observatory {
             && snap.split_saved.is_empty()
         {
             self.restore_split_buffer(snap.split_path, cx);
+        } else if !snap.split_unread.is_empty() {
+            self.restore_split_buffer(snap.split_unread, cx);
         }
     }
 
     fn restore_split_buffer(&mut self, path: String, cx: &mut Context<Self>) {
+        self.split_unread = path.clone();
+        self.split_writable = false;
         let read = self.read_editor_file(&path, cx);
         cx.spawn(async move |this, cx| {
-            let Ok(f) = read.await else { return };
+            let read = read.await;
             let _ = this.update(cx, |o, cx| {
-                if o.split_path != path {
+                if o.split_unread != path
+                    || matches!(&read, Err(e) if e.kind == ErrorKind::Unreached)
+                {
                     return;
                 }
+                o.split_unread.clear();
+                let Ok(f) = read else { return };
+                o.split_open = true;
+                o.split_path = path.clone();
                 o.split_draft = f.content.clone();
                 o.split_saved = f.content.clone();
                 o.split_editor_dirty = false;
@@ -1086,6 +1099,7 @@ impl Observatory {
                     None => finish(o, window, cx),
                 }
                 if let Some(sp) = sess.split_path.clone() {
+                    o.split_unread = sp.clone();
                     let t =
                         o.open_in_split(&sp, 0, 0, ExplorerReveal::Reveal, false, 0, 0, window, cx);
                     cx.spawn_in(window, async move |this, cx| {
@@ -1180,10 +1194,14 @@ impl Observatory {
         {
             return;
         }
+        let split = if self.split_open {
+            &self.split_path
+        } else {
+            &self.split_unread
+        };
+        let split_path = (!split.is_empty()).then(|| split.clone());
         let mut keep: Vec<String> = self.open_files.clone();
-        if self.split_open && !self.split_path.is_empty() {
-            keep.push(self.split_path.clone());
-        }
+        keep.extend(split_path.clone());
         if !self.restoring_session_views
             && flush
             && let Some(w) = window
@@ -1206,8 +1224,7 @@ impl Observatory {
         let session = Session {
             open_files: self.open_files.clone(),
             selected_path: self.selected_path.clone(),
-            split_path: (self.split_open && !self.split_path.is_empty())
-                .then(|| self.split_path.clone()),
+            split_path,
             scratch_docs: Some(prune_scratch_docs(
                 &self.scratch_docs,
                 keep.iter().map(String::as_str),
@@ -1315,10 +1332,39 @@ impl Observatory {
             AppEvent::MachinesChanged(m) => {
                 let id = &self.props.workspace_id;
                 let moved = !id.is_empty() && m.workspace_id == *id;
-                if moved
-                    || m.missed && self.services.machines.place(id).as_ref() == Some(&m.machine)
-                {
+                let at = if id.is_empty() {
+                    &self.props.project_id
+                } else {
+                    id
+                };
+                let missed =
+                    m.missed && self.services.machines.place(at).as_ref() == Some(&m.machine);
+                if moved || missed {
                     self.schedule_live_refresh(cx);
+                }
+                if missed {
+                    if !self.session_load_settled && !self.loaded_root.is_empty() {
+                        let root = self.loaded_root.clone();
+                        self.restore_session_from_backend(root, self.root_token, window, cx);
+                    }
+                    let path = self.selected_path.clone();
+                    if !path.is_empty() && self.hydrate_failed_path == path {
+                        self.hydrate_failed_path.clear();
+                        self.load_base_doc(&path, cx).detach();
+                        self.pending_rehydrate = Some(path);
+                        cx.notify();
+                    }
+                    if !self.split_unread.is_empty() {
+                        self.restore_split_buffer(self.split_unread.clone(), cx);
+                    }
+                    if let Some(p) = &self.artifacts_panel {
+                        p.update(cx, |p, cx| p.refresh(cx));
+                    }
+                    self.load_findings(cx).detach();
+                    if !self.loaded_dirs.contains("") {
+                        self.tree_failures = 0;
+                        self.retry_tree_in(Duration::ZERO, cx);
+                    }
                 }
                 if moved && self.props.shell_active {
                     // Unsaved text that was typed while it was held.

@@ -246,6 +246,9 @@ impl Observatory {
             if self.editor_path == *path {
                 self.editor_path.clear();
             }
+            if self.split_unread == *path {
+                self.split_unread.clear();
+            }
             if self.tree_path == *path && was_selected {
                 self.tree_path.clear();
             }

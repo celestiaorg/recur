@@ -1196,6 +1196,10 @@ async fn transcripts_come_in_pages_without_tool_bodies() {
                 )
             })
             .collect();
+        items[0] = ChatItem {
+            ts: 1234,
+            ..item("user", "text", "go")
+        };
         items.push(ChatItem {
             tool: "Bash".into(),
             tool_id: "t".into(),
@@ -1223,6 +1227,7 @@ async fn transcripts_come_in_pages_without_tool_bodies() {
     assert_eq!(page["rows"].as_array().unwrap().len(), 50);
     assert!(page.to_string().len() < 20_000, "no tool bodies");
     assert_eq!(page["rows"][0]["i"], 451);
+    assert_eq!(page["since"], 1234, "its message is on an earlier page");
     let html = page["rows"][0]["html"].as_str().unwrap();
     assert!(
         html.contains("<em>451</em>") && !html.contains("<img"),

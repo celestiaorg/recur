@@ -13,6 +13,8 @@ import {
 } from "./ui.js";
 
 const PAGE = 60;
+/** The most rows a running turn reloads, under the host's 200 a page so what arrives meanwhile fits. */
+const TAIL = 150;
 const TAIL_DELAY = 250;
 const RENDER_GAP = 150;
 /** Longer live text shows unrendered until its block is done. */
@@ -370,7 +372,7 @@ class Chat {
     frame.foot.append(this.latest, this.away, this.cards, this.queue, this.slash, this.card);
 
     this.scroller.addEventListener("scroll", () => {
-      if (this.scroller.scrollTop < 900) this.loadOlder();
+      this.fill();
       if (this.nearBottom()) this.unread = 0;
       this.drawLatest();
     }, { passive: true });
@@ -543,6 +545,7 @@ class Chat {
     }
     this.rows = [...this.rows.filter((r) => r.i < page.start), ...page.rows];
     this.total = page.total;
+    this.since = page.since;
     this.loaded = true;
     const pick = JSON.stringify(page.pick);
     if (pick !== JSON.stringify(this.pick)) {
@@ -562,6 +565,7 @@ class Chat {
     else if (stick) this.toBottom();
     else this.unread += this.rows.filter((r) => r.i > had && ["text", "user"].includes(r.k)).length;
     this.drawLatest();
+    this.fill();
   }
 
   /** A chat with an unseen turn opens where that turn starts. */
@@ -576,26 +580,37 @@ class Chat {
     this.stick = this.nearBottom();
   }
 
+  /** Loads older rows near the top. A page of steps folds to a line, which leaves nothing to scroll. */
+  fill() {
+    if (this.scroller.scrollTop < 900) this.loadOlder();
+  }
+
   async loadOlder() {
     if (!this.loaded || this.loadingOlder || this.start === 0 || !app.online()) return;
+    const { start } = this;
     this.loadingOlder = true;
     this.older.hidden = false;
     try {
       const page = await app.call("phone.chat", {
-        workspace_id: this.ws, code: this.code, before: this.start, limit: PAGE,
+        workspace_id: this.ws, code: this.code, before: start, limit: PAGE,
       });
       if (this.gone) return;
-      const { scrollHeight, scrollTop } = this.scroller;
-      this.rows = [...page.rows, ...this.rows];
-      this.start = page.start;
-      this.older.hidden = this.start === 0;
-      this.draw();
-      this.scroller.scrollTop = scrollTop + this.scroller.scrollHeight - scrollHeight;
+      // Another chat or a reset transcript may have taken its place.
+      if (this.start === start) {
+        const { scrollHeight, scrollTop } = this.scroller;
+        this.rows = [...page.rows, ...this.rows];
+        this.start = page.start;
+        this.older.hidden = this.start === 0;
+        this.draw();
+        this.scroller.scrollTop = scrollTop + this.scroller.scrollHeight - scrollHeight;
+      } else this.older.hidden = this.start === 0;
     } catch {
-      // The next scroll tries again.
+      // The next scroll or reload tries again.
+      return;
     } finally {
       this.loadingOlder = false;
     }
+    this.fill();
   }
 
   /** Reloads from the last user message or the first working specialist on: what came before is settled. */
@@ -606,7 +621,8 @@ class Chat {
       if (this.gone || !this.loaded) return;
       const last = this.rows.findLast((r) => r.k === "user");
       const working = this.rows.find((r) => r.k === "agent" && r.live);
-      this.loadRows({ from: Math.min(last ? last.i : this.start, working ? working.i : Infinity) });
+      const from = Math.min(last ? last.i : this.start, working ? working.i : Infinity);
+      this.loadRows({ from: Math.max(from, this.total - TAIL) });
     }, TAIL_DELAY);
   }
 
@@ -955,7 +971,7 @@ class Chat {
   }
 
   elapsed() {
-    const ts = this.rows.findLast((r) => r.k === "user")?.ts;
+    const ts = this.since ?? this.rows.findLast((r) => r.k === "user")?.ts;
     return hms(ts ? (Date.now() - ts) / 1000 : 0);
   }
 
@@ -1052,7 +1068,7 @@ class Chat {
   /** Ask Recur's screen stays in the tab bar: another of its chats opens in it. */
   retab(code) {
     Object.assign(this, {
-      code, info: null, rows: [], start: 0, total: 0, loaded: false, pick: null, notes: [], live: null, unread: 0,
+      code, info: null, rows: [], start: 0, total: 0, since: null, loaded: false, pick: null, notes: [], live: null, unread: 0,
       blocks: new Map(), openGroups: new Map(), sending: [], docked: undefined,
     });
     this.list.replaceChildren(...skeleton(4, "div.skel.prose"));

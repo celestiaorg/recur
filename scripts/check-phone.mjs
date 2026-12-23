@@ -596,6 +596,20 @@ try {
   assert.equal(await scroller.evaluate((el) => el.scrollTop), before);
   await at(".latest").click();
   await expect(at(".latest")).toBeHidden();
+  // A long running turn folds to a line: what came before loads with nothing to scroll, and the clock counts.
+  await cmd("items", { ws: "LOOP-2231", code: "PA2", items: [
+    { role: "user", kind: "text", text: "Before", ts: 1 },
+    { role: "assistant", kind: "text", text: "Done before." },
+    { role: "user", kind: "text", text: "Work for long", ts: Date.now() - 3_600_000 },
+    ...Array.from({ length: 250 }, (_, n) => ({ role: "assistant", kind: "tool", tool: "Read", toolId: `l${n}`, input: JSON.stringify({ file_path: `src/${n}.rs` }) })),
+  ] });
+  await cmd("busy", { ws: "LOOP-2231", code: "PA2", on: true });
+  await go("#/ws/LOOP-2231/PA2");
+  await expect(at(".user")).toHaveText(["Before", "Work for long"]);
+  await expect(at(".steps-head")).toContainText("249");
+  await expect(at(".clock")).toContainText("1h");
+  await cmd("busy", { ws: "LOOP-2231", code: "PA2", on: false });
+  await go("#/workspaces");
   // An unseen chat opens where its last turn starts.
   await cmd("unseen", { ws: "LOOP-2231", code: "PA2" });
   await cmd("items", { ws: "LOOP-2231", code: "PA2", items: [

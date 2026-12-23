@@ -1080,6 +1080,13 @@ async fn chat(
             "compacted": u.compacted,
         })
     });
+    // The last user message may be pages above a long turn's end.
+    let since = items
+        .iter()
+        .rev()
+        .filter(|i| i.role == "user")
+        .find_map(|i| row(i, &root, &mut std::iter::empty()).filter(|r| r["k"] == "user"))
+        .map(|r| r["ts"].clone());
     let total = items.len();
     let end = before.unwrap_or(total).min(total);
     let start = match from {
@@ -1128,6 +1135,7 @@ async fn chat(
         "total": total,
         "rows": rows,
         "running": running,
+        "since": since,
         "background": background,
         "wakeup": wakeup(&items, chrono::Utc::now().timestamp_millis()),
         "context": context,

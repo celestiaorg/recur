@@ -1639,6 +1639,22 @@ async fn branch_rules_bypassable_pr_rule() {
 }
 
 #[tokio::test]
+async fn branch_rules_not_in_plan() {
+    let (_d, repo) = repo_with_remote("origin", "acme/app");
+    let fake = FakeGh::new(
+        "#!/bin/sh\ncase \"$*\" in\n  *repos/acme/app/*) echo 'gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)' >&2; exit 1 ;;\nesac\necho 'gh: API rate limit exceeded for user ID 1234. (HTTP 403)' >&2\nexit 1\n",
+    );
+    assert_eq!(
+        fake.gh.branch_requires_pr(&repo, "acme/app", "main").await,
+        Some(false)
+    );
+    assert_eq!(
+        fake.gh.branch_requires_pr(&repo, "acme/lib", "main").await,
+        None
+    );
+}
+
+#[tokio::test]
 async fn close_runs_gh_pr_close() {
     let fake = FakeGh::new("#!/bin/sh\nprintf '%s\\0' \"$@\" >> \"$0.args\"\n");
     fake.gh.close(Path::new(""), 12).await.unwrap();

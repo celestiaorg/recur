@@ -70,10 +70,12 @@ pub(crate) fn ruleset_bypass_always(raw: &str) -> bool {
         .is_ok_and(|r| matches!(r.current_user_can_bypass.as_str(), "always" | "exempt"))
 }
 
-/// Classic protection with required reviews. A 404 means unprotected.
+/// Classic protection with required reviews. A 404 means unprotected, as does a plan
+/// without branch rules.
 pub(crate) fn classic_protection_requires_pr(raw: &str, err: Option<&CmdError>) -> Option<bool> {
     if let Some(e) = err {
-        return http_not_found(&e.to_string()).then_some(false);
+        let e = e.to_string();
+        return (http_not_found(&e) || rules_not_in_plan(&e)).then_some(false);
     }
     let raw = raw.trim();
     if raw.is_empty() {
@@ -91,6 +93,12 @@ pub(crate) fn classic_protection_requires_pr(raw: &str, err: Option<&CmdError>) 
 
 pub(crate) fn http_not_found(err: &str) -> bool {
     err.contains("(HTTP 404)")
+}
+
+/// GitHub's answer for a private repo on the Free plan, where it enforces no branch rules.
+/// Other 403s (rate limit, SSO, token scope) leave the rules unknown.
+fn rules_not_in_plan(err: &str) -> bool {
+    err.contains("Upgrade to GitHub Pro") && err.contains("(HTTP 403)")
 }
 
 /// Required when either source says so; not required only when both answered.
@@ -129,7 +137,7 @@ impl GitHub {
                 Some(ids) => Some(!self.bypasses_all(repo, &owner, &name, &ids).await),
                 None => None,
             },
-            Err(_) => None,
+            Err(e) => rules_not_in_plan(&e.to_string()).then_some(false),
         };
         if rules == Some(true) {
             return Some(true);

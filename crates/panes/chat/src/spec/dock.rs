@@ -181,6 +181,7 @@ async fn ask_sends_carry_pasted_images(cx: &mut TestAppContext) {
         name: "shot.png".into(),
         mime: "image/png".into(),
         data_url: "data:image/png;base64,aGVsbG8=".into(),
+        capture: String::new(),
     };
     a.cx.update(|window, cx| {
         chat.update(cx, |c, cx| {

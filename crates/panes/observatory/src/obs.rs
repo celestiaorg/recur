@@ -129,6 +129,8 @@ pub enum ObservatoryEvent {
         start_col: usize,
         end_col: usize,
     },
+    /// A browser capture's image chip for the composer, its page context in `capture`.
+    AddBrowserCapture(recur_engine::view::chat::ChatAttachmentDraft),
     /// A terminal tab for the draft, with its selected text (empty: just the tab).
     AddTerminalMention {
         id: String,
@@ -658,6 +660,8 @@ pub struct Observatory {
     pub(crate) window: Option<AnyWindowHandle>,
 
     pub(crate) weak: WeakEntity<Observatory>,
+    /// The browser surface whose captures this shell forwards.
+    pub(crate) browser_sub: Option<(gpui_kit::EntityId, Subscription)>,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
 
@@ -938,6 +942,7 @@ impl Observatory {
             anim_epoch: Instant::now(),
             window: Some(window.window_handle()),
             weak: cx.entity().downgrade(),
+            browser_sub: None,
             _subscriptions: Vec::new(),
             state,
         };
@@ -1039,13 +1044,18 @@ impl Observatory {
     }
 
     /// The view has something to show: the review for git roots, the pull request while there
-    /// is one, the plan where the host has one.
+    /// is one, the plan where the host has one, the browser in a workspace.
     pub(crate) fn surface_available(&self, s: MainSurface, cx: &App) -> bool {
         match s {
             MainSurface::Editor => true,
             MainSurface::Review => self.is_git(cx),
             MainSurface::Pr => self.has_pr(cx),
             MainSurface::Plan => self.slots.plan_panel.is_some(),
+            MainSurface::Browser => self
+                .state
+                .read(cx)
+                .workspace(&self.props.workspace_id)
+                .is_some(),
         }
     }
 

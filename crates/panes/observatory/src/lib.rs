@@ -46,6 +46,8 @@
 //! [`lsp::problems::LspProblems`].
 
 pub mod artifacts_panel;
+mod browser;
+mod browser_capture;
 pub mod dock;
 mod dock_ports;
 mod editor_host;
@@ -81,6 +83,8 @@ use std::collections::BTreeMap;
 use gpui_kit::{App, AppContext as _, Global};
 use recur_view_core::{OverlaySlot, ViewContext, ViewName, ViewRegistry};
 
+pub use browser::server_ports;
+pub use browser_capture::capture_browser;
 pub use model::{FocusZone, MainSurface};
 pub use obs::{
     ExplorerReveal, Observatory, ObservatoryEvent, ObservatoryProps, ObservatorySlots, OpenRequest,

@@ -169,6 +169,7 @@ observatory.add_finding_note desktop
 observatory.create_finding desktop
 observatory.delete_finding_note desktop
 observatory.list_findings desktop
+observatory.recur_server_ports none local
 observatory.set_finding_status desktop
 permissions.answer_permission phone
 permissions.list_pending_permissions desktop custom

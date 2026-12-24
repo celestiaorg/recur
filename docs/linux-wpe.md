@@ -1,6 +1,6 @@
 # Linux web content on WPE WebKit (tabled)
 
-Status: spike landed, follow-up tabled. Nothing here blocks the Rust port. Pick it up before in-app browsing (dev sites) ships, since that has to work on Linux.
+Status: spike landed, follow-up tabled. Nothing here blocks the Rust port. The workspace browser ships on Linux without it, as a WebKitGTK window of its own (`crates/content/src/browser_gtk.rs`); WPE is what would draw it inside the Observatory as on macOS.
 
 ## Why
 

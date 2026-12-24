@@ -291,6 +291,9 @@ pub struct Engine {
     pub(crate) watchers: Mutex<crate::schedules::watch::Watchers>,
     pub(crate) own: crate::saves::Ownership,
 
+    /// The UI's browser_screenshot renderer.
+    pub(crate) browser_capture: Mutex<Option<crate::browser::BrowserHook>>,
+
     pub tasks: Tasks,
     pub(crate) hooks: Mutex<TestHooks>,
 }
@@ -409,6 +412,7 @@ impl Engine {
                 prs: crate::prs::PrState::default(),
                 interrupted_chats: Mutex::new(Vec::new()),
                 schedule_wait: Mutex::new(HashSet::new()),
+                browser_capture: Mutex::new(None),
                 watchers: Mutex::default(),
                 own: crate::saves::Ownership::default(),
                 tasks: Tasks::default(),

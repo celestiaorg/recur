@@ -60,15 +60,41 @@ impl AppState {
         let elsewhere = self.place(workspace).is_some();
         match local_url(href) {
             Some((url, port)) if elsewhere => {
-                let own = self.workspace(workspace).map(|w| w.port);
-                let port = match own == Some(i64::from(port)) {
-                    true => 0,
-                    false => port,
-                };
+                let port = self.port_key(workspace, port);
                 self.open_port(workspace, port, Some(url), cx);
             }
             _ => cx.open_url(href.trim()),
         }
+    }
+
+    /// What `port` of a workspace is forwarded as ([`forward_key`]).
+    fn port_key(&self, workspace: &str, port: u16) -> u16 {
+        match self.workspace(workspace).map(|w| w.port) == Some(i64::from(port)) {
+            true => 0,
+            false => port,
+        }
+    }
+
+    /// `url` as this machine reaches it: a `localhost` address of a workspace on another machine
+    /// is forwarded first, unless it is a forward's address here already.
+    pub fn url_from_here(
+        &self,
+        workspace: &str,
+        url: &str,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String, String>> {
+        let there = local_url(url).filter(|(_, port)| {
+            let forwards = self.services().machines.forwards();
+            self.place(workspace).is_some()
+                && !forwards
+                    .iter()
+                    .any(|f| f.workspace_id == workspace && f.local == *port)
+        });
+        let Some((there, port)) = there else {
+            return Task::ready(Ok(url.to_owned()));
+        };
+        let forward = self.forward(workspace, self.port_key(workspace, port), false, cx);
+        cx.background_spawn(async move { Ok(here(&there, forward.await?.local)) })
     }
 
     /// Opens a port of a workspace on another machine.

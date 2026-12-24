@@ -195,6 +195,7 @@ pub fn chat_mode_shape(mode: &str, set: &Settings, child: bool) -> ChatTurnShape
                 mcp::RENAME_BRANCH,
                 mcp::RUN_BACKGROUND,
                 mcp::STOP_TERMINAL,
+                mcp::BROWSER_SCREENSHOT,
                 mcp::INSTALL_BUNDLE,
                 mcp::RELOAD_BUNDLES,
             ]));

@@ -357,6 +357,28 @@ fn main() {
         })
         .detach();
 
+        if let Some(svc) = &real {
+            let (main_tx, services) = (main_tx.clone(), services.clone());
+            svc.set_browser_capture(Arc::new(move |mut req| -> recur_services::BrowserFuture {
+                let (main_tx, services) = (main_tx.clone(), services.clone());
+                Box::pin(async move {
+                    req.blocked_ports = recur_view_observatory::server_ports(&services)
+                        .await
+                        .map_err(|e| e.message)?;
+                    let (tx, rx) = futures::channel::oneshot::channel();
+                    let _ = main_tx.unbounded_send(Box::new(move |cx: &mut App| {
+                        let shots = recur_view_observatory::capture_browser(req, cx);
+                        cx.spawn(async move |_| {
+                            let _ = tx.send(shots.await);
+                        })
+                        .detach();
+                    }));
+                    rx.await
+                        .unwrap_or_else(|_| Err(recur_services::BROWSER_UNAVAILABLE.into()))
+                })
+            }));
+        }
+
         hub.set_hooks(
             Some({
                 let services = services.clone();

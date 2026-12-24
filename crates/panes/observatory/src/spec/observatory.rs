@@ -2070,3 +2070,100 @@ async fn the_left_group_is_the_toggle_alone_while_only_the_chat_is_on_the_left(
     );
     assert!(tog.right() <= chat.left());
 }
+
+#[gpui::test]
+async fn the_browser_is_a_view_of_the_center_one_per_workspace(cx: &mut TestAppContext) {
+    let mut h = mount(cx, Overrides::default(), |_| {}, |_| {});
+    h.state_update(|s, cx| {
+        if let Some(p) = s.projects.iter_mut().find(|p| p.id == PROJECT) {
+            p.app_url = "http://localhost:$RECUR_PORT/app".into();
+        }
+        if let Some(w) = s.workspaces.iter_mut().find(|w| w.id == WS) {
+            w.port = 5173;
+        }
+        cx.notify();
+    });
+    let browser = |h: &mut H| h.read(|_, cx| crate::browser::existing_browser(WS, cx));
+    assert!(browser(&mut h).is_none(), "created the first time it shows");
+    h.click("obs-browser-toggle");
+    h.settle();
+    assert_eq!(h.read(|o, cx| o.main_surface(cx)), MainSurface::Browser);
+    assert!(h.has("obs-browser") && h.has("browser-address") && !h.has("obs-editors"));
+    assert!(h.has("browser-capture"));
+    let first = browser(&mut h).expect("the workspace's browser");
+    let requested = h.read(|_, cx| first.read(cx).requested(cx));
+    assert_eq!(
+        requested, "http://localhost:5173/app",
+        "the app URL at the port"
+    );
+
+    h.click("obs-editor-toggle");
+    assert!(h.has("obs-editors") && !h.has("obs-browser"));
+    h.click("obs-browser-toggle");
+    let again = browser(&mut h).expect("still there");
+    assert_eq!(
+        first.entity_id(),
+        again.entity_id(),
+        "one per workspace, kept"
+    );
+
+    h.state_update(|s, cx| s.drop_workspace(WS, cx));
+    h.settle();
+    assert!(browser(&mut h).is_none(), "gone with the workspace");
+}
+
+/// `localhost` of a workspace on another machine is that machine's: the page opens where it is
+/// forwarded to here, and a forward's own address is not forwarded again.
+#[gpui::test]
+async fn the_browser_of_a_workspace_elsewhere_opens_its_port_here(cx: &mut TestAppContext) {
+    use recur_services::machines::MachineState;
+
+    let mut h = mount(cx, Overrides::default(), |_| {}, |_| {});
+    let mini = h
+        .fake
+        .add_machine("mini", MachineState::Connected, Default::default());
+    h.fake.machines().put(&mini, WS);
+    h.fake.set_machine_state(&mini, MachineState::Connected);
+    h.wait(100);
+    h.state_update(|s, cx| {
+        if let Some(p) = s.projects.iter_mut().find(|p| p.id == PROJECT) {
+            p.app_url = "http://localhost:$RECUR_PORT/app".into();
+        }
+        if let Some(w) = s.workspaces.iter_mut().find(|w| w.id == WS) {
+            w.port = 5173;
+        }
+        cx.notify();
+    });
+    let forwards = |h: &H| {
+        let all = h.fake.machines().forwards.lock().clone();
+        all.iter().map(|f| (f.port, f.local)).collect::<Vec<_>>()
+    };
+    *h.fake.machines().forward_as.lock() = Some(Ok(50123));
+    h.click("obs-browser-toggle");
+    h.wait(100);
+    let browser = h
+        .read(|_, cx| crate::browser::existing_browser(WS, cx))
+        .expect("the workspace's browser");
+    let requested = |h: &mut H| h.read(|_, cx| browser.read(cx).requested(cx));
+    assert_eq!(requested(&mut h), "http://localhost:50123/app");
+    assert_eq!(
+        forwards(&h),
+        [(0, 50123)],
+        "its own port, which moves with it"
+    );
+
+    let state = h.state.clone();
+    let here = h.cx.update(|_, cx| {
+        state.update(cx, |s, cx| {
+            s.url_from_here(WS, "http://localhost:50123/app", cx)
+        })
+    });
+    assert_eq!(here.await.as_deref(), Ok("http://localhost:50123/app"));
+    assert_eq!(forwards(&h).len(), 1);
+    let state = h.state.clone();
+    let away = h
+        .cx
+        .update(|_, cx| state.update(cx, |s, cx| s.url_from_here(WS, "https://example.com/", cx)));
+    assert_eq!(away.await.as_deref(), Ok("https://example.com/"));
+    assert_eq!(forwards(&h).len(), 1);
+}

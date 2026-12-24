@@ -757,6 +757,7 @@
           "mcp__recur__rename_branch",
           "mcp__recur__run_background",
           "mcp__recur__stop_terminal",
+          "mcp__recur__browser_screenshot",
           "mcp__recur__install_bundle",
           "mcp__recur__reload_bundles",
           "mcp__recur__open_pr",
@@ -810,6 +811,7 @@
           "mcp__recur__rename_branch",
           "mcp__recur__run_background",
           "mcp__recur__stop_terminal",
+          "mcp__recur__browser_screenshot",
           "mcp__recur__install_bundle",
           "mcp__recur__reload_bundles"
         ]
@@ -855,6 +857,7 @@
           "mcp__recur__rename_branch",
           "mcp__recur__run_background",
           "mcp__recur__stop_terminal",
+          "mcp__recur__browser_screenshot",
           "mcp__recur__install_bundle",
           "mcp__recur__reload_bundles",
           "mcp__recur__open_pr",
@@ -908,6 +911,7 @@
           "mcp__recur__rename_branch",
           "mcp__recur__run_background",
           "mcp__recur__stop_terminal",
+          "mcp__recur__browser_screenshot",
           "mcp__recur__install_bundle",
           "mcp__recur__reload_bundles"
         ]

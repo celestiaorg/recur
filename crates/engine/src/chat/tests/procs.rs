@@ -171,13 +171,16 @@ async fn the_next_turn_hears_about_processes_recur_quit_stopped() {
 #[tokio::test(flavor = "multi_thread")]
 async fn exits_coalesce_and_stops_or_quiet_processes_send_nothing() {
     let p = ProcFx::new(true).await;
-    let (a, b, quiet, long) = tokio::join!(
+    let (a, b, quiet, long, typed) = tokio::join!(
         p.run("sleep 3.2; exit 1", true),
         p.run("sleep 3.6; exit 2", true),
         p.run("sleep 3.2; exit 5", false),
         p.run("sleep 30", true),
+        p.run("sleep 31", true),
     );
     let (a, b, quiet, long) = (a.unwrap(), b.unwrap(), quiet.unwrap(), long.unwrap());
+    let typed = typed.unwrap();
+    p.term.write(&typed, [3u8]).unwrap();
     assert!(
         p.fx.eng()
             .stop_terminal_from_chat(&p.ws.id, &long)
@@ -194,7 +197,7 @@ async fn exits_coalesce_and_stops_or_quiet_processes_send_nothing() {
     let prompt = &turns[0].prompt;
     assert!(prompt.contains(&a) && prompt.contains(&b), "{prompt}");
     assert!(
-        !prompt.contains(&quiet) && !prompt.contains(&long),
+        !prompt.contains(&quiet) && !prompt.contains(&long) && !prompt.contains(&typed),
         "{prompt}"
     );
     p.close().await;

@@ -965,6 +965,44 @@ fn exit_hook_tells_a_natural_exit_from_a_stop() {
     wait_for("stopped exit", || seen.lock().len() == 2);
     assert_eq!(seen.lock()[1].0, long.info.id);
     assert!(seen.lock()[1].2, "close must report stopped");
+    let typed = open_background(&m, "ws-1", "echo up; sleep 30", logs.path());
+    let up = |id: &str| m.read_plain(id, 10).unwrap().contains("up");
+    wait_for("start", || up(&typed.info.id));
+    m.write(&typed.info.id, [3u8]).unwrap();
+    wait_for("^C exit", || seen.lock().len() == 3);
+    assert!(seen.lock()[2].2, "a typed ^C must report stopped");
+    let survivor = open_background(
+        &m,
+        "ws-1",
+        "trap '' INT; echo up; read x; exit 4",
+        logs.path(),
+    );
+    let id = &survivor.info.id;
+    wait_for("start", || up(id));
+    m.write(id, [3u8]).unwrap();
+    m.session(id).st.lock().ctrl_c_at = Instant::now().checked_sub(CTRL_C_WINDOW);
+    m.write(id, "\n").unwrap();
+    wait_for("later exit", || seen.lock().len() == 4);
+    assert_eq!(seen.lock()[3], (id.clone(), Some(4), false));
+    m.close_all();
+}
+
+#[test]
+fn ctrl_c_ends_a_background_process_and_its_viewers_see_that() {
+    let c = Arc::new(Collector::default());
+    let m = c.manager();
+    let logs = tempfile::tempdir().unwrap();
+    let s = open_background(&m, "ws-1", "echo up; sleep 30", logs.path());
+    let id = &s.info.id;
+    m.attach(V, id).unwrap();
+    wait_for("start", || m.read_plain(id, 10).unwrap().contains("up"));
+    m.write(id, [3u8]).unwrap();
+    wait_for("exit", || c.exited(id).is_some());
+    let line = "[Process ended by a signal]";
+    assert!(c.output(id).contains(line), "{:?}", c.output(id));
+    let again = String::from_utf8(m.attach(V, id).unwrap()).unwrap();
+    assert_eq!(again.matches(line).count(), 1, "{again:?}");
+    assert!(!m.read_plain(id, 10).unwrap().contains(line));
     m.close_all();
 }
 

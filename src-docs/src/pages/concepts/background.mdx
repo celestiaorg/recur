@@ -23,6 +23,8 @@ Closing the tab of a running process only **hides** it. The process keeps runnin
 
 To **stop** a process, select its tab and click **Stop** in the terminal dock. The agent can stop it too, but not a tab you opened yourself. Stopping a process does not start a turn.
 
+The tab also takes keyboard input, so **Ctrl+C** ends the process too, and the terminal says so. There is no shell underneath to return to: open a new tab for one. Like **Stop**, this does not start a turn. If the process takes more than 15 seconds to end after Ctrl+C, it counts as exiting on its own.
+
 ### When they stop
 
 Background processes stop when Recur quits on the machine they run on, when the workspace moves, and when you archive or delete the workspace. They do not come back after a restart. On its next turn, the chat that started them is told which ones the quit stopped, so the agent can start them again if they are still needed.

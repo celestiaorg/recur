@@ -66,6 +66,10 @@ const CWD_REFRESH_MIN: Duration = Duration::from_secs(2);
 const IDLE_POLL: Duration = Duration::from_millis(25);
 const IDLE_POLL_MAX: Duration = Duration::from_secs(1);
 const INTERRUPT_GRACE: Duration = Duration::from_secs(2);
+/// How long after a typed ^C an exit still counts as the user stopping the process. Longer than
+/// the 10s `docker compose` gives its containers to shut down.
+/// simplify: a slower shutdown counts as the process's own exit; raise this if one matters.
+const CTRL_C_WINDOW: Duration = Duration::from_secs(15);
 const INTERRUPT_POLL: Duration = Duration::from_millis(20);
 /// Per background session output log.
 const LOG_CAP: u64 = 20 << 20;
@@ -323,8 +327,8 @@ impl Manager {
     }
 
     /// Registers a hook fired after `term.exit` with the session's final info and whether a
-    /// close (Stop, workspace removal, quit) ended it rather than the process itself. Runs on
-    /// the session's reader thread, so it must not block.
+    /// close (Stop, workspace removal, quit) or a typed ^C ended it rather than the process
+    /// itself. Runs on the session's reader thread, so it must not block.
     pub fn set_on_exit(&self, hook: impl Fn(&Info, bool) + Send + Sync + 'static) {
         *self.0.on_exit.lock() = Some(Arc::new(hook));
     }
@@ -645,7 +649,11 @@ impl Manager {
             st.viewers.retain(|v| v.id != viewer);
             st.viewers.push(Viewer::new(viewer));
             st.hidden = false;
-            st.replay.snapshot()
+            let mut snap = st.replay.snapshot();
+            if st.exited {
+                snap.extend_from_slice(&exit_line(st.exit_code));
+            }
+            snap
         };
         s.cond.notify_all();
         Ok(snap)
@@ -692,6 +700,9 @@ impl Manager {
     /// Forwards keystrokes (or pasted text, mouse reports, terminal replies) to the shell.
     pub fn write(&self, id: &str, data: impl AsRef<[u8]>) -> Result<(), Error> {
         let s = self.get(id)?;
+        if data.as_ref().contains(&0x03) {
+            s.st.lock().ctrl_c_at = Some(Instant::now());
+        }
         s.write_pty(data.as_ref())?;
         s.kick_idle_watch();
         Ok(())
@@ -1098,8 +1109,9 @@ struct State {
     pending: Vec<u8>,
     replay: Ring,
     closed: bool,
-    /// `terminate` ended the session (Stop, removal, quit), not the process itself.
+    /// `terminate` (Stop, removal, quit) or a typed ^C ended the session, not the process itself.
     stopped: bool,
+    ctrl_c_at: Option<Instant>,
     /// Let go to the PTY owner, still running: no exit to report.
     released: bool,
     hidden: bool,
@@ -1120,6 +1132,7 @@ impl State {
             replay,
             closed: false,
             stopped: false,
+            ctrl_c_at: None,
             released: false,
             hidden: false,
             exited: false,
@@ -1453,7 +1466,12 @@ impl Session {
             st.exited_at = Some(Instant::now());
             st.exit_code = code;
             st.closed = true;
+            st.stopped |= st.ctrl_c_at.is_some_and(|t| t.elapsed() < CTRL_C_WINDOW);
+            if !st.viewers.is_empty() {
+                st.pending.extend_from_slice(&exit_line(code));
+            }
         }
+        self.flush();
         self.cond.notify_all();
         let shared = shared.upgrade();
         // Prune before term.exit so listeners that list on that event see the cap.
@@ -1595,6 +1613,17 @@ impl Session {
             }
         }
     }
+}
+
+/// What viewers see below the last output of an ended session. It is not in the replay ring, so
+/// agents reading the terminal get only what the process printed.
+fn exit_line(code: i32) -> Vec<u8> {
+    let how = match code {
+        0 => "exited".to_string(),
+        c if c < 0 => "ended by a signal".to_string(),
+        c => format!("exited with code {c}"),
+    };
+    format!("\r\n\x1b[0;2m[Process {how}]\x1b[0m\r\n").into_bytes()
 }
 
 fn refresh_cwd(st: &Mutex<State>, pid: i32) {

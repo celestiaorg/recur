@@ -34,13 +34,12 @@ export HOME=/home/me RECUR_DATA_DIR=/home/me/data RECUR_WORKTREES_DIR=/home/me/w
 recur host > "$HOME/host.out" 2>&1 &
 PID=$!
 i=0
-until recur host status > "$HOME/status.out" 2>&1; do
-  i=$((i + 1)); [ $i -gt 120 ] && { echo "never answered"; exit 1; }
+until recur host status > "$HOME/status.out" 2>&1 && grep -q '127.0.0.1:7391' "$HOME/status.out"; do
+  i=$((i + 1)); [ $i -gt 120 ] && { cat "$HOME/status.out"; echo "never listened"; exit 1; }
   kill -0 $PID 2>/dev/null || { echo "host exited"; exit 1; }
   sleep 0.5
 done
 cat "$HOME/status.out"
-grep -q '127.0.0.1:7391' "$HOME/status.out"
 curl -fsS http://127.0.0.1:7391/health | grep -q '"product":"recur"'
 CODE=$(recur host pair | sed -n 's/^Pairing code for .*: //p')
 curl -fsS -d "{\"code\":\"$CODE\",\"name\":\"Smoke\",\"kind\":\"desktop\"}" http://127.0.0.1:7391/pair | grep -q '"token"'

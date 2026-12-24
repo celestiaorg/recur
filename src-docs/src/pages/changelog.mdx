@@ -7,6 +7,19 @@ description: What changed in each Recur release
 
 Notable changes in each Recur release. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Downloads for every version are on [GitHub releases](https://github.com/celestiaorg/recur/releases).
 
+## [0.9.8](https://github.com/celestiaorg/recur/releases/tag/v0.9.8) - 2026-12-23
+
+### Fixed
+
+- A workspace's +/− line counts in the sidebar no longer include everything on the base branch while a merge is in progress, and they refresh when a chat turn ends in a workspace you are not looking at.
+- On the phone, a chat whose agent has been working for a while shows its earlier messages and the right elapsed time. It used to show only the latest steps and a timer stuck at 0s until the turn ended.
+- Removing a workspace from the sidebar no longer needs extra clicks. The red confirm button stays ready while the pointer is on the row, instead of quietly resetting after three seconds.
+- Two quick clicks on Remove now always count: moving the pointer away, or going on to remove another workspace, no longer cancels a removal that is still checking for unsaved work. If it finds some you had not been shown, Recur says so instead of doing nothing.
+- Opening Recur on a workspace of another machine before the connection is up no longer leaves its chats, terminals and files unloaded after it connects.
+- The composer no longer shows an empty "New chat" that is really one of the workspace's existing chats. It stays on the chat you last had open there, and nothing is sent until the machine has listed its chats.
+- A machine that is not connected yet no longer piles up "not connected to the host" errors. The strip at the top and the terminal panel say that Recur is connecting.
+- You can pick an SVG file as a project's avatar image. It used to fail with "Could not read that image".
+
 ## [0.9.7](https://github.com/celestiaorg/recur/releases/tag/v0.9.7) - 2026-12-22
 
 ### Added

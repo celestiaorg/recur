@@ -7,7 +7,12 @@ description: What changed in each Recur release
 
 Notable changes in each Recur release. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Downloads for every version are on [GitHub releases](https://github.com/celestiaorg/recur/releases).
 
-## [0.9.8](https://github.com/celestiaorg/recur/releases/tag/v0.9.8) - 2026-12-23
+## [0.9.8](https://github.com/celestiaorg/recur/releases/tag/v0.9.8) - 2026-12-24
+
+### Changed
+
+- Review & fix, Review & fix to a PR and Security review & fix now commit the result when the review passes on the **Working copy**, as they already did in task workspaces. Other workflows still leave working copy changes uncommitted.
+- Pressing Ctrl+C in an agent's background process counts as stopping it, like the Stop button: the agent no longer gets a turn about the exit.
 
 ### Fixed
 
@@ -19,6 +24,8 @@ Notable changes in each Recur release. The format follows [Keep a Changelog](htt
 - The composer no longer shows an empty "New chat" that is really one of the workspace's existing chats. It stays on the chat you last had open there, and nothing is sent until the machine has listed its chats.
 - A machine that is not connected yet no longer piles up "not connected to the host" errors. The strip at the top and the terminal panel say that Recur is connecting.
 - You can pick an SVG file as a project's avatar image. It used to fail with "Could not read that image".
+- The merge button now shows for private repositories on GitHub's Free plan, where Recur wrongly assumed the base branch required a pull request.
+- A terminal now says when its process has ended. Pressing Ctrl+C in an agent's background process stopped it but left only `^C` on screen, as if nothing had happened.
 
 ## [0.9.7](https://github.com/celestiaorg/recur/releases/tag/v0.9.7) - 2026-12-22
 

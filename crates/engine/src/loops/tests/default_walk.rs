@@ -13,6 +13,7 @@ use recur_domain::{
 
 use crate::loops::test_support::*;
 use crate::permissions::PERMISSION_SURFACE_LOOP;
+use crate::roles::{WORKING_COPY_REVIEW_FIRST_NOTE, WORKING_COPY_REVIEWER_NOTE};
 use crate::testing::{TestEngine, add_project, git_out, init_repo, wait_for};
 
 fn agent_codes(t: &TestEngine, id: &str) -> HashSet<String> {
@@ -462,11 +463,21 @@ async fn shipped_coder_installs_a_bundle_after_approval() {
     t.close().await;
 }
 
+fn reviewer_prompts(runner: &ConvergeRunner) -> Vec<String> {
+    let state = runner.state.lock();
+    state
+        .specs
+        .iter()
+        .filter(|r| r.role == AgentRole::Reviewer)
+        .map(|r| r.system_prompt.clone())
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn working_copy_walk_settles_uncommitted_without_pr() {
+async fn working_copy_review_commits_once_on_convergence_without_pr() {
     let repo = init_repo();
     let runner = std::sync::Arc::new(ConvergeRunner {
-        findings_per_iter: vec![0],
+        findings_per_iter: vec![1, 0],
         commit_text: "Add human.txt".into(),
         ..ConvergeRunner::default()
     });
@@ -534,11 +545,67 @@ async fn working_copy_walk_settles_uncommitted_without_pr() {
     assert_eq!(w.phase, "Done: the changes are in the working copy");
     assert_eq!(w.worktree_path, ws.worktree_path);
     assert!(t.store.pr_by_workspace(&ws.id).is_none());
-    assert_eq!(git_out(&repo.path, &["rev-parse", "HEAD"]).unwrap(), head);
+    assert_eq!(runner.counts(), (1, 2), "one fix, two reviews");
+    assert!(
+        reviewer_prompts(&runner)
+            .iter()
+            .all(|p| p.contains(WORKING_COPY_REVIEW_FIRST_NOTE))
+    );
+    let range = format!("{}..HEAD", head.trim());
+    let log = git_out(&repo.path, &["log", "--format=%s", &range]).unwrap();
+    assert_eq!(log.trim(), "Add human.txt");
     let status = git_out(&repo.path, &["status", "--porcelain"]).unwrap();
-    assert!(status.contains("human.txt"), "{status}");
+    assert!(status.trim().is_empty(), "{status}");
     let open = t.store.open_findings(&ws.id).unwrap_or_default();
     assert_eq!(open.len(), 1, "{open:?}");
     assert_eq!(open[0].id, stale.id);
+    t.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn working_copy_build_walk_leaves_changes_uncommitted() {
+    let repo = init_repo();
+    let runner = ConvergeRunner::new(&[0]);
+    let t = TestEngine::new(Some(runner.provider()));
+    t.install_fixture_pack();
+    let proj = add_project(&t.store, &repo.path);
+    let ws = t.engine.open_main_workspace(&proj).await.unwrap();
+    let head = git_out(&repo.path, &["rev-parse", "HEAD"]).unwrap();
+    std::fs::write(
+        std::path::Path::new(&repo.path).join("human.txt"),
+        "unrelated\n",
+    )
+    .unwrap();
+    t.engine
+        .remember_chat_loop_policy(&ws.id, "PA", "test.loops.docs", "")
+        .await;
+    let reply = t
+        .engine
+        .send_loop_chat_message(
+            t.store.workspace(&ws.id).unwrap(),
+            "PA",
+            "build it",
+            &[],
+            "Build it",
+        )
+        .await;
+    assert!(!reply.contains("I couldn't engage"), "{reply}");
+    wait_for(Duration::from_secs(15), "working-copy completion", || {
+        t.store
+            .feed(&ws.id)
+            .unwrap_or_default()
+            .iter()
+            .any(|it| it.text.starts_with("Completed"))
+    })
+    .await;
+    assert_eq!(runner.counts(), (1, 1), "one build, one review");
+    assert!(
+        reviewer_prompts(&runner)
+            .iter()
+            .all(|p| p.contains(WORKING_COPY_REVIEWER_NOTE))
+    );
+    assert_eq!(git_out(&repo.path, &["rev-parse", "HEAD"]).unwrap(), head);
+    let status = git_out(&repo.path, &["status", "--porcelain"]).unwrap();
+    assert!(status.contains("human.txt"), "{status}");
     t.close().await;
 }

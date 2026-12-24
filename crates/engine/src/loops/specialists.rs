@@ -20,9 +20,9 @@ use crate::loops::handoff::handoff_section;
 use crate::loops::{TurnScope, Walk};
 use crate::plan::first_paragraph;
 use crate::roles::{
-    RoleSpec, WORKING_COPY_CODER_NOTE, WORKING_COPY_REVIEWER_NOTE, coder_conflict_prompt,
-    coder_dispatch_display, coder_disputed_findings_section, coder_fix_prompt,
-    coder_open_findings_nudge_prompt, coder_resume_prompt, coder_system_prompt,
+    RoleSpec, WORKING_COPY_CODER_NOTE, WORKING_COPY_REVIEW_FIRST_NOTE, WORKING_COPY_REVIEWER_NOTE,
+    coder_conflict_prompt, coder_dispatch_display, coder_disputed_findings_section,
+    coder_fix_prompt, coder_open_findings_nudge_prompt, coder_resume_prompt, coder_system_prompt,
     maestro_plan_system_prompt, maestro_plan_tools, plan_section, reviewer_prompt_for, role_spec,
 };
 use crate::text::{html_escape, truncate};
@@ -685,7 +685,11 @@ impl Walk {
         drop(permit);
         self.eng.update_agent_status(&self.id, &rs.code, "idle");
 
-        self.commit_worktree(&rs.code, &rs.name, "").await?;
+        // Working-copy reviews read the uncommitted diff, so rounds there
+        // stay uncommitted until convergence.
+        if !self.on_main() {
+            self.commit_worktree(&rs.code, &rs.name, "").await?;
+        }
         let notes = self.h.take_done_notes();
         self.record_handoff(&rs.code, &rs.name, &notes);
         Ok(())
@@ -693,17 +697,13 @@ impl Walk {
 
     /// Stages and commits through the walk's own manager as the user's git
     /// identity (D17). Clean trees are a no-op. An empty `msg` is built from
-    /// the Coder's done summary or the goal. The working copy is left
-    /// uncommitted for the user.
+    /// the Coder's done summary or the goal.
     pub(crate) async fn commit_worktree(
         &self,
         code: &str,
         name: &str,
         msg: &str,
     ) -> Result<(), LoopError> {
-        if self.on_main() {
-            return Ok(());
-        }
         let msg = if msg.is_empty() {
             loop_commit_message(
                 &self.h.take_done_summary(),
@@ -844,7 +844,11 @@ impl Walk {
         }
         sys.push_str(&handoff_section(&self.review_handoff()));
         if self.on_main() {
-            sys.push_str(WORKING_COPY_REVIEWER_NOTE);
+            sys.push_str(if self.review_first() {
+                WORKING_COPY_REVIEW_FIRST_NOTE
+            } else {
+                WORKING_COPY_REVIEWER_NOTE
+            });
         }
         let mut review_user = format!("Review the current diff for iteration {iter} of: {goal}");
         let mut review_display =

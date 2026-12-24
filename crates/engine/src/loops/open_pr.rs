@@ -463,7 +463,7 @@ impl Walk {
             self.emit_feed(
                 "MA",
                 "Maestro",
-                "Done. The working copy opens no PR: review, commit or push the changes from here.",
+                "Done. The working copy opens no PR: the changes are in your checkout.",
             );
             return Ok(String::new());
         }

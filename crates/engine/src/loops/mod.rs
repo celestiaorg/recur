@@ -448,6 +448,11 @@ impl Walk {
         self.guard.loop_def.phase_by_id(&id).cloned()
     }
 
+    /// Whether the current phase opens on a review of the existing diff.
+    pub(crate) fn review_first(&self) -> bool {
+        self.walk_phase().is_some_and(|ph| ph.start == "review")
+    }
+
     /// Sets the phase the walker is inside (and the role view done/finding
     /// attribution reads).
     pub(crate) fn set_current_phase(&self, ph: &LoopPhase) {

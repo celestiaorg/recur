@@ -192,4 +192,6 @@ install it (the human approves; it reloads). Otherwise a bad pack is
 skipped at discover (Settings can show why): reload with
 Navigate > Reload Bundles or `reload_bundles`. The workflow picker is
 name-sorted from the catalog. On the main working copy a run edits the
-checkout in place and skips the PR door.
+checkout in place and skips the PR door. It commits once, when a
+`converge` phase with `start = "review"` passes; other runs leave their
+changes uncommitted.

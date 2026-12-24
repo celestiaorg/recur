@@ -221,8 +221,15 @@ impl Walk {
 
             if self.converge_bar_passed() {
                 // start=review skipped the only commit site: commit the
-                // reviewed tree before ensure_pr / the PR diff.
-                if skipped_coder && !self.on_main() {
+                // reviewed tree before ensure_pr / the PR diff. The working
+                // copy commits only here, and only when the run took on the
+                // existing diff: other runs may sit beside unrelated edits.
+                let commit = if self.on_main() {
+                    self.review_first()
+                } else {
+                    skipped_coder
+                };
+                if commit {
                     let msg = self.reviewed_commit_message(cancel).await;
                     self.commit_worktree("MA", "Maestro", &msg).await?;
                 }
